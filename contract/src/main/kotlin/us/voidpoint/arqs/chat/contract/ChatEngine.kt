@@ -1,0 +1,169 @@
+package us.voidpoint.arqs.chat.contract
+
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+const val CONTRACT_VERSION = 1
+const val APPLICATION_CONTEXT = "us.voidpoint.arqs.chat"
+
+@JvmInline value class ContactId(val value: UUID)
+@JvmInline value class ConversationId(val value: UUID)
+@JvmInline value class MessageId(val value: UUID)
+@JvmInline value class OperationId(val value: UUID)
+@JvmInline value class SessionId(val value: UUID)
+@JvmInline value class ReviewHandle(val value: UUID)
+@JvmInline value class ForegroundToken(val value: UUID)
+@JvmInline value class AvatarRef(val value: String)
+
+enum class ErrorCode {
+    SetupRequired, KeyUnavailable, IdentityLost, Invalid, Oversize, Unsupported,
+    Expired, Cancelled, PairingMismatch, VerificationRequired, ReplacementRequired,
+    WrongOrigin, NicknameConflict, Blocked, RouteUnavailable, CleanupPending,
+    Temporary, RateLimited, Uncertain, TerminalSend, StorageUnavailable, Permission
+}
+
+enum class NextAction { None, Retry, Review, OpenSettings, RestoreRoute, ConfirmReset }
+
+data class ChatError(val code: ErrorCode, val retryable: Boolean, val nextAction: NextAction)
+
+sealed interface Admission<out T> {
+    data class Accepted<T>(val value: T, val operation: OperationId? = null) : Admission<T>
+    data class Rejected(val error: ChatError) : Admission<Nothing>
+}
+
+sealed interface Load<out T> {
+    data object Loading : Load<Nothing>
+    data class Data<T>(val value: T) : Load<T>
+    data class Failed(val error: ChatError) : Load<Nothing>
+}
+
+enum class IdentityStatus { Uninitialized, Available, TemporarilyUnavailable, Lost }
+enum class EnrollmentStatus { Unconfigured, Pending, Active, Unreachable, Uncertain }
+enum class Appearance { System, Light, Dark }
+enum class Trust { Unverified, Verified, ReplacementRequired, Revoked }
+enum class Route { Missing, Pending, Active, Disconnected, CleanupPending, Revoked }
+enum class Direction { Incoming, Outgoing }
+enum class Evidence { Queued, ServerAccepted, PeerAccepted, Read }
+enum class SendStatus { Queued, Sending, Waiting, Failed, ConfirmationUnknown, Settled }
+enum class ReplyAvailability { Available, Missing, Deleted }
+
+data class Installation(
+    val identity: IdentityStatus,
+    val enrollment: EnrollmentStatus,
+    val displayName: String?,
+    val fingerprint: String?,
+    val avatar: AvatarRef?,
+    val serverOrigin: String?,
+    val error: ChatError? = null,
+)
+
+data class Preferences(
+    val appearance: Appearance,
+    val accent: Int?,
+    val sendReadReceipts: Boolean,
+    val notificationPreviews: Boolean,
+)
+
+data class ConversationSummary(
+    val id: ConversationId,
+    val contact: ContactId,
+    val title: String,
+    val avatar: AvatarRef?,
+    val preview: String?,
+    val updatedAt: Instant?,
+    val unread: Int,
+    val muted: Boolean,
+    val trust: Trust,
+    val route: Route,
+    val draft: Draft?,
+    val outgoingEvidence: Evidence?,
+)
+
+data class ContactView(
+    val id: ContactId,
+    val conversation: ConversationId,
+    val peerName: String?,
+    val nickname: String?,
+    val avatar: AvatarRef?,
+    val fingerprint: String?,
+    val trust: Trust,
+    val route: Route,
+    val routeOrigin: String?,
+    val blocked: Boolean,
+    val muted: Boolean,
+)
+
+data class Reply(val target: MessageId, val preview: String?, val availability: ReplyAvailability)
+
+data class Message(
+    val id: MessageId,
+    val direction: Direction,
+    val text: String,
+    val order: Long,
+    val timestamp: Instant,
+    val reply: Reply?,
+    val evidence: Evidence?,
+    val sendStatus: SendStatus?,
+    val retryable: Boolean = false,
+    val error: ChatError? = null,
+)
+
+data class Draft(val text: String, val replyTo: MessageId?)
+data class HistoryWindow(val beforeOrder: Long?, val limit: Int)
+data class MessagePage(val messages: List<Message>, val nextBeforeOrder: Long?)
+data class SearchQuery(val text: String, val after: String?, val limit: Int)
+data class SearchHit(val conversation: ConversationId, val message: MessageId?, val preview: String)
+data class SearchPage(val hits: List<SearchHit>, val next: String?)
+data class Diagnostics(val enrollment: EnrollmentStatus, val lastActivity: Instant?, val error: ChatError?)
+
+enum class PairingMode { IdentityOnly, Combined, RouteOnly }
+enum class PairingRole { Initiator, Responder }
+enum class PairingSource { Camera, Paste, File }
+enum class Verification { InPerson, IndependentFingerprint }
+enum class PairingStage { Invitation, Review, Response, IdentityOnly, Paired, Expired, Cancelled }
+
+data class PairingView(
+    val id: SessionId,
+    val mode: PairingMode,
+    val role: PairingRole,
+    val stage: PairingStage,
+    val expiresAt: Instant?,
+    val fingerprint: String?,
+    val source: PairingSource?,
+    val review: ReviewHandle?,
+    val route: Route,
+    val remoteCompletionKnown: Boolean,
+    val displayHint: String? = null,
+    val error: ChatError? = null,
+)
+
+class PairingBytes(bytes: ByteArray) {
+    init { require(bytes.size in 1..16_384) }
+    private val data = bytes.copyOf()
+    fun copyBytes(): ByteArray = data.copyOf()
+}
+
+class AvatarInput(bytes: ByteArray) {
+    init { require(bytes.size in 1..8_388_608) }
+    private val data = bytes.copyOf()
+    fun copyBytes(): ByteArray = data.copyOf()
+}
+
+data class SendText(val requestId: UUID, val conversation: ConversationId, val text: String, val replyTo: MessageId?)
+
+interface ChatEngine {
+    val installation: StateFlow<Installation>
+    val preferences: StateFlow<Preferences>
+    val conversations: StateFlow<List<ConversationSummary>>
+    val diagnostics: StateFlow<Diagnostics>
+    fun contact(id: ContactId): Flow<Load<ContactView>>
+    fun history(id: ConversationId, window: HistoryWindow): Flow<Load<MessagePage>>
+    fun search(query: SearchQuery): Flow<Load<SearchPage>>
+    fun pairing(id: SessionId): Flow<Load<PairingView>>
+    suspend fun send(action: SendText): Admission<MessageId>
+    suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
+    suspend fun exportPairing(id: SessionId): Admission<PairingBytes>
+    suspend fun <T> submit(command: Command<T>): Admission<T>
+}

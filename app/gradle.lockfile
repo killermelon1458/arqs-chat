@@ -1,0 +1,9 @@
+# This is a Gradle generated file for dependency locking.
+# Manual edits can break the build and are not advised.
+# This file is expected to be part of source control.
+org.jetbrains.kotlin:kotlin-stdlib:2.2.10=debugCompileClasspath,debugRuntimeClasspath
+org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.10.2=debugCompileClasspath,debugRuntimeClasspath
+org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2=debugCompileClasspath,debugRuntimeClasspath
+org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2=debugCompileClasspath,debugRuntimeClasspath
+org.jetbrains:annotations:23.0.0=debugCompileClasspath,debugRuntimeClasspath
+empty=androidApis,debugAnnotationProcessorClasspath,debugReverseMetadataValues

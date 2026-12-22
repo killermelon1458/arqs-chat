@@ -1,0 +1,43 @@
+package us.voidpoint.arqs.chat.contract
+
+sealed interface Command<T> {
+    data class Initialize(val displayName: String) : Command<OperationId>
+    data class SetServer(val httpsOrigin: String) : Command<OperationId>
+    data class ConfirmServerSwitch(val httpsOrigin: String) : Command<OperationId>
+    data object RetryEnrollment : Command<OperationId>
+    data object ConfirmReset : Command<OperationId>
+    data class SetOwnName(val name: String) : Command<Unit>
+    data class SetOwnAvatar(val avatar: AvatarInput?) : Command<Unit>
+    data class UpdatePreferences(val preferences: Preferences) : Command<Unit>
+    data class SaveDraft(val conversation: ConversationId, val draft: Draft?) : Command<Unit>
+    data class MarkShown(
+        val conversation: ConversationId,
+        val messages: Set<MessageId>,
+        val foreground: ForegroundToken,
+    ) : Command<Unit>
+    data class RetryMessage(val conversation: ConversationId, val message: MessageId) : Command<OperationId>
+    data class ConfirmDelete(val conversation: ConversationId, val message: MessageId?) : Command<Unit>
+    data class StartPairing(val mode: PairingMode, val contact: ContactId?) : Command<SessionId>
+    data class ResumePairing(val session: SessionId) : Command<Unit>
+    data class ClosePairing(val session: SessionId) : Command<Unit>
+    data class CancelPairing(val session: SessionId) : Command<Unit>
+    data class ApprovePairing(
+        val session: SessionId,
+        val review: ReviewHandle,
+        val verification: Verification,
+        val matchedFingerprint: String?,
+        val replace: ContactId?,
+    ) : Command<OperationId>
+    data class DeclinePairing(val session: SessionId) : Command<Unit>
+    data class RetryPairingRoute(val session: SessionId) : Command<OperationId>
+    data class KeepIdentityOnly(val session: SessionId) : Command<Unit>
+    data class DiscardPending(val session: SessionId) : Command<Unit>
+    data class SetNickname(val contact: ContactId, val name: String?) : Command<Unit>
+    data class SetContactAvatar(val contact: ContactId, val avatar: AvatarInput?) : Command<Unit>
+    data class SetMute(val contact: ContactId, val muted: Boolean) : Command<Unit>
+    data class Disconnect(val contact: ContactId) : Command<OperationId>
+    data class RepairRoute(val contact: ContactId) : Command<SessionId>
+    data class SetBlocked(val contact: ContactId, val blocked: Boolean) : Command<Unit>
+    data class ConfirmRemove(val contact: ContactId, val deleteHistory: Boolean) : Command<OperationId>
+    data class RetryCleanup(val contact: ContactId) : Command<OperationId>
+}

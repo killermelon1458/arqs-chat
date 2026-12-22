@@ -1,0 +1,9 @@
+# ARQS Chat implementation
+
+Start with [the task registry](docs/implementation/tasks/README.md). The registry is the source of readiness, ownership and progress. Select a Ready task only when the owner assigns that task or authorizes choosing from Ready tasks. Use the task's prerequisites, paths and acceptance criteria. Read the referenced canonical sections before editing.
+
+- Confirm the reviewed prerequisite revisions are ancestors of the task base. Start clean in an isolated worktree, using the recipe in the registry. Claim the ID using its branch name. If its branch already exists, inspect the corresponding worktree and coordinate before proceeding. Never overwrite, stash or reset another agent's work.
+- Own only the task paths. Keep build files, dependency locks and shared interfaces with the coordinator unless the package explicitly owns them. Escalate overlapping ownership, contract or library incompatibility, and material trust, privacy, durability, cost or product decisions. Record the affected task and continue independent work within scope.
+- Run the task's exact validation, including negative cases. Record exact commands and actual outcomes with reasons for skips. Use disposable fixtures. Live server and device checks follow recorded authorization and host procedures.
+- Review and stage exact task paths. Commit locally. Do not push, merge, deploy or start another task without authorization. Keep task branches free of registry status edits so parallel work stays disjoint.
+- Hand off task ID, base and head commit, paths, decisions, validation, defects and resume point. The coordinator updates the registry upon claim/review/handoff, reviews the diff and reproducible evidence, and records the accepted integrated revision. A worker report or compile-only result cannot unblock dependents.
