@@ -2,14 +2,14 @@
 
 This registry controls readiness and records progress. A prerequisite counts only after review, reproducible validation and integration onto the approved local baseline. The coordinator updates rows using the accepted commit, claims and delivery evidence. Allowed states are Planned, Blocked, Ready, In progress, Review and Accepted.
 
-Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`**. WIRE and NET share execution base **`382b0e300cb7db64cbbb9013bf1bfa5f7cd7b881`**, which contains FND and both task documents. Before marking another row Ready, record the exact execution base and verify that each accepted prerequisite is an ancestor.
+Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`**. WIRE and NET submissions started from **`382b0e300cb7db64cbbb9013bf1bfa5f7cd7b881`**, which contains FND and both task documents. The correction bases are the submitted branch heads recorded below. Before marking another row Ready, record the exact execution base and verify that each accepted prerequisite is an ancestor.
 
 | ID | Direct prerequisites | Status / blocker | Implementation and review |
 | --- | --- | --- | --- |
 | [FND](FND.md) | Owner Gate B authorization | Accepted · revision above | Coordinator |
-| [WIRE](WIRE.md) | FND | Ready · execution base above | Free/local worker; protocol review |
-| [NET](NET.md) | FND | Ready · execution base above | Free/local worker; independent transport review |
-| [DB](DB.md) | FND | Blocked · Room compiler/DAO fixture lane still needs verified commands | Persistence worker; independent durability review |
+| [WIRE](WIRE.md) | FND | Review · corrections required at `0fe343413bf408bd2b7b7f46a8da4aee896be34a` | Free/local worker; protocol review |
+| [NET](NET.md) | FND | Review · corrections required at `ff4a20bd6993a0b4267abe3e4948c49ea360b1df` | Free/local worker; independent transport review |
+| [DB](DB.md) | FND | Ready · Room tooling and verified base below | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Blocked · NET and authorized disposable server | Transport worker; independent transport review |
 | [PAIR](PAIR.md) | DB, NET | Blocked · prerequisites and route-only design review | Security integration worker; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
@@ -20,13 +20,24 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [UI](UI.md) | FND | Blocked · owner UI activation and Compose build pins | Claude; UI and accessibility review |
 | [WIREUP](WIREUP.md) | UI, INT | Blocked · prerequisites | Coordinator; independent app and security review |
 
-## Claim and execute
+## Coordinator worktree workflow
 
-Follow [AGENTS.md](../../../AGENTS.md). WIRE and NET can run concurrently because their file ownership is disjoint. Run from the main project directory with `TASK` set to the authorized task ID and `BASE` set to that row's immutable execution base.
+Follow [AGENTS.md](../../../AGENTS.md). The coordinator verifies readiness and creates the worktree before assigning the worker. Set `TASK` to the task ID and `BASE` to its verified execution base.
 
 ```bash
-git worktree add -b "task/${TASK}" "../arqs-chat-${TASK}" "$BASE"
-git -C "../arqs-chat-${TASK}" status --short --branch
+git worktree add -b "task/${TASK}" "/home/obtuse/git-worktrees/arqs-chat-${TASK}" "$BASE"
+git -C "/home/obtuse/git-worktrees/arqs-chat-${TASK}" status --short --branch
 ```
 
-Leave an existing branch/worktree with its current owner. Record claims and evidence here on the coordinating branch using task ID, worker, base, head, validation result and accepted integration commit. No task claims yet. WIRE and NET consume the frozen core ports and may proceed without tests on a live ARQS server. UI may start against the accepted fake before headless integration finishes after its own blockers clear.
+For the existing WIRE correction, use its legacy checkout at `/home/obtuse/git/arqs-chat-WIRE`. NET is already at the standard location. Leave both worktrees and branches intact while under review. After acceptance, verify that the worker checkout is clean, the branch tip is preserved in local integration and the combined suite passes. Check for untracked or ignored user artifacts before removing the worktree. Use ordinary `git worktree remove` after these checks.
+
+Record the worker, base, submitted head, actual validation and accepted integration revision here. WIRE and NET corrections can proceed concurrently. Downstream prerequisites remain unsatisfied during review.
+
+## WIRE and NET submission review
+
+Both submitted branch tips descend directly from the recorded base and change only their assigned paths. Independent combined validation of the unmodified submissions passed 23 WIRE, 11 NET and 3 contract tests and assembled the Android APK in a disposable review checkout. Five additional targeted tests failed. WIRE accepted malformed reply UUID and empty outbound text and rejected a legal numeric extension. NET exposed a synthetic credential in config diagnostics and returned a whole-poll failure for a supported delivery with a structured extension header. Comparing NET's explicit ACK test against the pinned client's default and the carrier mapping revealed the incorrect `handled` ACK. See the correction scopes in the task pages before resuming either branch.
+
+
+## DB handoff
+
+DB execution base is `1f125110e6d079cce488f6553d80f6f96d04364e`. The coordinator prepared branch `task/DB` at `/home/obtuse/git-worktrees/arqs-chat-DB`. No worker has started. KSP 2.3.15 and Room 2.7.2 generated the test DAO, and API 26 Robolectric passed the rollback smoke test. The locked clean library build passed the 3 contract tests, the Room smoke test and APK assembly. The scaffold-only profile also assembled. No SDK or toolchain was installed. DB can proceed concurrently with both corrections.
