@@ -11,7 +11,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [NET](NET.md) | FND | Accepted · `793acd634a0026cb9a7ec28f01a5943ab84fdd68` | Free/local worker; independent transport review |
 | [DB](DB.md) | FND | Accepted · `5e49b1e4908df9126f7a2e4f67ceb6380b3aebff` | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Blocked · disposable server authorization | Transport worker; independent transport review |
-| [PAIR](PAIR.md) | DB, NET | In progress · Kilo Auto Free at `c39db79` | Security integration worker; independent capable review |
+| [PAIR](PAIR.md) | DB, NET | Review · partial adapter and fixture at `129855a85eca5363222b426e163e1db7d0c16ab6` | Security integration worker; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and bounded retry policy | Engine worker; independent capable review |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
@@ -59,4 +59,9 @@ The larger NET attempt exited on an existing external-directory permission denia
 
 NET correction tip `f0c25e3` enforces HTTPS, local endpoint binding, uniform ACK and typed uncertainty, including malformed success responses and cancelled polls. DB correction tip `af44b65` closes identity-scope, custody and late-result gaps. The KSP lock change is the previously reproduced generated delta. Clean integrated validation passed 86 tests and assembled the API 26 APK. Removed worktrees after confirming clean status and preserved commits.
 
-Earlier Auto Free exit 124 came from the coordinator's GNU `timeout` wrappers (WIRE 480 s, DB 360 s, NET retry 300 s). The 360 s NET attempt exited 1 before its deadline because non-interactive Kilo rejected `external_directory (/home/obtuse/git/arqs-chat/*)` when the worker entered the main checkout. Existing narrow Maven and documentation permissions remain. Use self-contained prompts and pass Maven only to Gradle. PAIR is the only ready implementation package. NETQ still requires live-qualification authorization.
+Earlier Auto Free exit 124 came from the coordinator's GNU `timeout` wrappers (WIRE 480 s, DB 360 s, NET retry 300 s). The 360 s NET attempt exited 1 before its deadline because non-interactive Kilo rejected `external_directory (/home/obtuse/git/arqs-chat/*)` when the worker entered the main checkout. Existing narrow Maven and documentation permissions remain. Use self-contained prompts and pass Maven only to Gradle. PAIR became the only ready implementation package. NETQ still requires live-qualification authorization.
+
+
+## PAIR checkpoint
+
+Kilo Auto Free ran directly in `/home/obtuse/git-worktrees/arqs-chat-PAIR` from `c39db79` with a 720 s wrapper. Exit 0 left only two uncommitted adapter files and no tests. The coordinator fixed compilation and required explicit initialization and context-checked loads in `33968b1`. A single-fixture follow-up under a 420 s wrapper exited 0 and committed the API 26 adapter fixture at `129855a`. The coordinator reproduced the one passing fixture test from a forced offline rerun. Both runs used existing permissions. Preserve the unmerged worktree. Resume the same package with exact artifact approval, route and generation checks, durable recovery, and independent validation under the PAIR assignment.
