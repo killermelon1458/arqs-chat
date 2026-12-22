@@ -397,6 +397,7 @@ class NetQServerQualificationTest {
             val categories = mutableListOf<String>()
             val unauthenticatedClient = ARQSClient(
                 NETQ_ORIGIN,
+                apiKey = UUID.randomUUID().toString(),
                 transportPolicy = TransportPolicy.REQUIRE_HTTPS,
                 allowLocalHttpAuth = false,
             )
@@ -406,7 +407,10 @@ class NetQServerQualificationTest {
                 unauthenticatedClient.close()
             }
             categories.forEach { category ->
-                assertTrue(category in setOf("http-401", "http-403"))
+                assertTrue(
+                    "unexpected sanitized authorization category: $category",
+                    category in setOf("http-401", "http-403"),
+                )
             }
             findings += "sanitized authorization error category: ${categories.single()}"
         } catch (e: CancellationException) {
