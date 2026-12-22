@@ -29,3 +29,7 @@ Follow the sections in order, reading each section from top to bottom.
 
 - [V1 validation plan](planning/ARQS_Chat_V1_Validation_Plan.md). Lists qualification gates, test cases, pass conditions, and reporting evidence.
 - [Implementation planning and agent responsibilities](planning/ARQS_Chat_Implementation_and_Agent_Responsibilities.md). Records proposed responsibilities, sequencing, dependencies, and open decisions.
+
+## Implementation planning
+
+- [Gate A decision record and task registry](implementation/README.md). Records the proposed shared foundation, package dependencies, and acceptance gates.
