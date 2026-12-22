@@ -213,6 +213,72 @@ class ChatCodecTest {
     }
 
     @Test
+    fun decodeRejectsInvalidReplyToUuid() {
+        val bytes = """{"v":1,"type":"text.v1","id":"00000000-0000-0000-0000-000000000001","created_at":"2026-01-01T00:00:00Z","content":{"text":"hi","reply_to":"not-a-uuid"}}""".toByteArray(StandardCharsets.UTF_8)
+        val result = CODEC.decode(bytes, LIMITS)
+        assertTrue("expected Rejected(Invalid) for malformed reply_to, got $result", result is CodecResult.Rejected)
+        assertSame(CodecError.Invalid, (result as CodecResult.Rejected).error)
+    }
+
+    @Test
+    fun decodeRejectsNonCanonicalReplyToUuid() {
+        val bytes = """{"v":1,"type":"text.v1","id":"00000000-0000-0000-0000-000000000001","created_at":"2026-01-01T00:00:00Z","content":{"text":"hi","reply_to":"00000000-0000-0000-0000-00000000000A"}}""".toByteArray(StandardCharsets.UTF_8)
+        val result = CODEC.decode(bytes, LIMITS)
+        assertTrue("expected Rejected(Invalid) for non-canonical reply_to, got $result", result is CodecResult.Rejected)
+        assertSame(CodecError.Invalid, (result as CodecResult.Rejected).error)
+    }
+
+    @Test
+    fun encodeRejectsEmptyText() {
+        val event = ChatEvent(id("0001"), instant("2026-01-01T00:00:00Z"), ChatContent.Text("", null))
+        val result = CODEC.encode(event, LIMITS)
+        assertTrue("expected Rejected(Invalid) for empty text, got $result", result is CodecResult.Rejected)
+        assertSame(CodecError.Invalid, (result as CodecResult.Rejected).error)
+    }
+
+    @Test
+    fun encodeRejectsNegativeProfileRevision() {
+        val event = ChatEvent(id("0001"), instant("2026-01-01T00:00:00Z"), ChatContent.Profile(-1, "x"))
+        val result = CODEC.encode(event, LIMITS)
+        assertTrue("expected Rejected(Invalid) for negative revision, got $result", result is CodecResult.Rejected)
+        assertSame(CodecError.Invalid, (result as CodecResult.Rejected).error)
+    }
+
+    @Test
+    fun encodeRejectsEmptyProfileDisplayName() {
+        val event = ChatEvent(id("0001"), instant("2026-01-01T00:00:00Z"), ChatContent.Profile(1, ""))
+        val result = CODEC.encode(event, LIMITS)
+        assertTrue("expected Rejected(Invalid) for empty display name, got $result", result is CodecResult.Rejected)
+        assertSame(CodecError.Invalid, (result as CodecResult.Rejected).error)
+    }
+
+    @Test
+    fun encodeRejectsOversizeProfileDisplayName() {
+        val event = ChatEvent(id("0001"), instant("2026-01-01T00:00:00Z"), ChatContent.Profile(1, "a".repeat(257)))
+        val result = CODEC.encode(event, LIMITS)
+        assertTrue("expected Rejected(Invalid) for 257-byte display name, got $result", result is CodecResult.Rejected)
+        assertSame(CodecError.Invalid, (result as CodecResult.Rejected).error)
+    }
+
+    @Test
+    fun encodeRejectsOversizeProfileDisplayNameWithSupplementaryCharacters() {
+        val event = ChatEvent(id("0001"), instant("2026-01-01T00:00:00Z"), ChatContent.Profile(1, "a".repeat(253) + "🔗"))
+        val result = CODEC.encode(event, LIMITS)
+        assertTrue("expected Rejected(Invalid) for 257-byte name with supplementary char, got $result", result is CodecResult.Rejected)
+        assertSame(CodecError.Invalid, (result as CodecResult.Rejected).error)
+    }
+
+    @Test
+    fun encodeAcceptsProfileAt256BytesWithSupplementaryCharacter() {
+        val event = ChatEvent(id("0001"), instant("2026-01-01T00:00:00Z"), ChatContent.Profile(1, "a".repeat(252) + "🔗"))
+        val result = CODEC.encode(event, LIMITS)
+        assertTrue("expected value for 256-byte profile with supplementary char, got $result", result is CodecResult.Value)
+        val bytes = (result as CodecResult.Value<*>).value as ByteArray
+        val decoded = CODEC.decode(bytes, LIMITS)
+        assertTrue("encoded profile must round-trip, got $decoded", decoded is CodecResult.Value)
+    }
+
+    @Test
     fun encodeIsDeterministic() {
         val event = ChatEvent(id("0001"), instant("2026-01-01T00:00:00Z"), ChatContent.Text("hello 🌍\nnext", null))
         val first = (CODEC.encode(event, LIMITS) as CodecResult.Value<*>).value as ByteArray

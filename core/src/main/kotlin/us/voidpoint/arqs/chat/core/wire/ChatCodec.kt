@@ -33,6 +33,7 @@ private val HEX = "0123456789abcdef"
 class ChatCodecImpl : ChatCodec {
     override fun encode(event: ChatEvent, limits: CodecLimits): CodecResult<ByteArray> {
         return try {
+            validateContent(event.content)
             val bytes = buildJson(event)
             if (bytes.size > limits.maxBytes) CodecResult.Rejected(CodecError.Oversize)
             else CodecResult.Value(bytes)
@@ -119,6 +120,18 @@ class ChatCodecImpl : ChatCodec {
         is ChatContent.Profile -> "profile.v1"
     }
 
+    private fun validateContent(content: ChatContent) {
+        when (content) {
+            is ChatContent.Text -> if (content.text.isEmpty()) throw CodecFailure(CodecError.Invalid)
+            is ChatContent.Profile -> {
+                if (content.revision < 0) throw CodecFailure(CodecError.Invalid)
+                if (content.displayName.isEmpty()) throw CodecFailure(CodecError.Invalid)
+                if (utf8ByteCount(content.displayName) > 256) throw CodecFailure(CodecError.Invalid)
+            }
+            is ChatContent.Receipt -> Unit
+        }
+    }
+
     private fun validate(json: Json): CodecResult<ChatEvent> = try {
         val obj = if (json is Json.Obj) json else throw CodecFailure(CodecError.Invalid)
         val entries = obj.entries
@@ -177,7 +190,7 @@ class ChatCodecImpl : ChatCodec {
     private fun entriesOptionalUuid(entries: Map<String, Json>, key: String): UUID? =
         when (val value = entries[key]) {
             null -> null
-            is Json.Str -> parseCanonicalUuid(value.value)
+            is Json.Str -> parseCanonicalUuid(value.value) ?: throw CodecFailure(CodecError.Invalid)
             else -> throw CodecFailure(CodecError.Invalid)
         }
 
