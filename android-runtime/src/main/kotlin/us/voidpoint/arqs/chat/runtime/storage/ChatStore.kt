@@ -1,6 +1,5 @@
 package us.voidpoint.arqs.chat.runtime.storage
 
-import android.database.sqlite.SQLiteConstraintException
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -81,7 +80,8 @@ class ChatStore(private val database: ChatDatabase) {
         recipientIdentityId: String,
         message: IncomingMessage,
     ): MessageInsertion {
-        val tombstone = messages.tombstone(message.senderIdentityId, message.messageId)
+        check(database.inTransaction()) { "Message admission requires the caller's transaction" }
+        val tombstone = messages.tombstone(recipientIdentityId, message.senderIdentityId, message.messageId)
         if (tombstone != null) return MessageInsertion.Tombstoned(tombstone)
 
         val existing = messages.dedup(recipientIdentityId, message.senderIdentityId, message.messageId)
@@ -93,30 +93,12 @@ class ChatStore(private val database: ChatDatabase) {
             }
         }
 
-        val dedup = MessageDedupEntity(
-            recipientIdentityId = recipientIdentityId,
-            senderIdentityId = message.senderIdentityId,
-            messageId = message.messageId,
-            contentDigest = message.contentDigest,
-            localOrder = 0L,
-            createdAtMs = message.acceptedAtMs,
-        )
-        try {
-            messages.insertDedup(dedup)
-        } catch (e: SQLiteConstraintException) {
-            val raced = messages.dedup(recipientIdentityId, message.senderIdentityId, message.messageId)
-            return when {
-                raced == null -> throw e
-                raced.contentDigest == message.contentDigest -> MessageInsertion.Duplicate
-                else -> MessageInsertion.Conflict(raced)
-            }
-        }
-
-        messages.insertMessage(
+        val localOrder = messages.insertMessage(
             MessageEntity(
                 localOrder = 0L,
                 messageId = message.messageId,
                 conversationId = message.conversationId,
+                recipientIdentityId = recipientIdentityId,
                 senderIdentityId = message.senderIdentityId,
                 direction = message.direction,
                 contentType = message.contentType,
@@ -132,9 +114,15 @@ class ChatStore(private val database: ChatDatabase) {
                 updatedAtMs = message.updatedAtMs,
             ),
         )
-        val stored = messages.message(message.senderIdentityId, message.messageId)
-            ?: error("inserted message is not readable")
-        return MessageInsertion.Inserted(stored.localOrder)
+        messages.insertDedup(MessageDedupEntity(
+            recipientIdentityId = recipientIdentityId,
+            senderIdentityId = message.senderIdentityId,
+            messageId = message.messageId,
+            contentDigest = message.contentDigest,
+            localOrder = localOrder,
+            createdAtMs = message.acceptedAtMs,
+        ))
+        return MessageInsertion.Inserted(localOrder)
     }
 
     /**
@@ -149,14 +137,16 @@ class ChatStore(private val database: ChatDatabase) {
         retryable: Boolean? = null,
         failureReason: String? = null,
     ): MessageEntity? {
+        check(database.inTransaction()) { "Evidence updates require the caller's transaction" }
         val current = messages.messageByOrder(localOrder) ?: return null
         val advanced = evidence.evidenceRank() > current.evidence.evidenceRank()
+        val applyStatus = updatedAtMs >= current.updatedAtMs && evidence.evidenceRank() >= current.evidence.evidenceRank()
         val merged = current.copy(
             evidence = if (advanced) evidence else current.evidence,
-            sendStatus = sendStatus ?: current.sendStatus,
-            retryable = retryable ?: current.retryable,
-            failureReason = failureReason ?: current.failureReason,
-            updatedAtMs = if (advanced) updatedAtMs else maxOf(current.updatedAtMs, updatedAtMs),
+            sendStatus = if (applyStatus) sendStatus ?: current.sendStatus else current.sendStatus,
+            retryable = if (applyStatus) retryable ?: current.retryable else current.retryable,
+            failureReason = if (applyStatus) failureReason ?: current.failureReason else current.failureReason,
+            updatedAtMs = maxOf(current.updatedAtMs, updatedAtMs),
         )
         messages.updateMessage(merged)
         return merged
@@ -175,21 +165,27 @@ class ChatStore(private val database: ChatDatabase) {
         errorMessage: String? = null,
         terminal: Boolean = false,
     ): OutboxAttemptEntity? {
-        val attempt = outbox.attempts(outboxId).firstOrNull { it.attemptNumber == attemptNumber }
+        check(database.inTransaction()) { "Outbox updates require the caller's transaction" }
+        val attempt = outbox.attempt(outboxId, attemptNumber)
             ?: return null
-        val accepted = evidence != null
+        val mergedEvidence = evidence?.let { maxEvidence(attempt.acceptanceEvidence, it) } ?: attempt.acceptanceEvidence
+        val accepted = mergedEvidence != null
         val mergedAttempt = attempt.copy(
-            acceptanceEvidence = if (evidence != null) maxEvidence(attempt.acceptanceEvidence, evidence) else attempt.acceptanceEvidence,
+            acceptanceEvidence = mergedEvidence,
             errorCode = if (accepted) null else (errorCode ?: attempt.errorCode),
             errorMessage = if (accepted) null else (errorMessage ?: attempt.errorMessage),
-            terminal = terminal,
+            terminal = attempt.terminal || terminal,
         )
         outbox.updateAttempt(mergedAttempt)
 
         val item = outbox.outbox(outboxId) ?: return mergedAttempt
+        if (item.state == OutboxState.Terminal || updatedAtMs < item.updatedAtMs ||
+            outbox.latestAttemptNumber(outboxId) != attemptNumber
+        ) return mergedAttempt
+
         val state = when {
             terminal -> OutboxState.Terminal
-            evidence != null -> OutboxState.Sent
+            accepted -> OutboxState.Sent
             else -> item.state
         }
         val mergedItem = item.copy(
@@ -214,6 +210,7 @@ class ChatStore(private val database: ChatDatabase) {
         conversationId: String,
         nowMs: Long,
     ): ReceiptIntentEntity {
+        check(database.inTransaction()) { "Receipt intent requires the caller's transaction" }
         val existing = outbox.receiptIntentFor(recipientIdentityId, kind.name, targetMessageId)
         if (existing != null) return existing
         val intent = ReceiptIntentEntity(
@@ -230,25 +227,22 @@ class ChatStore(private val database: ChatDatabase) {
             createdAtMs = nowMs,
             updatedAtMs = nowMs,
         )
-        return try {
-            outbox.insertReceiptIntent(intent)
-            intent
-        } catch (e: SQLiteConstraintException) {
-            outbox.receiptIntentFor(recipientIdentityId, kind.name, targetMessageId)
-                ?: throw e
-        }
+        outbox.insertReceiptIntent(intent)
+        return intent
     }
 
-    /**
-     * Evicts expired or terminal quarantine rows, then enforces the bounded entry/byte budget.
-     * Call inside a transaction. Capacity overflow after cleanup raises
-     * [QuarantineCapacityException] and inserts nothing.
-     */
+    /** Admit exact ciphertext without deleting or extending existing custody records. */
     fun addQuarantine(entity: QuarantineEntity, nowMs: Long): QuarantineEntity {
-        cleanupQuarantine(nowMs, StorageLimits.MAX_QUARANTINE_ENTRIES)
+        check(database.inTransaction()) { "Quarantine admission requires the caller's transaction" }
+        require(entity.envelope.isNotEmpty() && entity.sizeBytes == entity.envelope.size)
+        transport.quarantine(entity.id)?.let { current ->
+            require(current.envelope.contentEquals(entity.envelope)) { "Quarantine identity conflict" }
+            return current
+        }
+        require(entity.receivedAtMs <= nowMs && nowMs < entity.deadlineMs)
         val stats = transport.quarantineStats()
         if (stats.count >= StorageLimits.MAX_QUARANTINE_ENTRIES ||
-            stats.bytes + entity.sizeBytes > StorageLimits.MAX_QUARANTINE_BYTES
+            entity.envelope.size > StorageLimits.MAX_QUARANTINE_BYTES - stats.bytes
         ) {
             throw QuarantineCapacityException(
                 "quarantine budget exceeded: ${stats.count} rows/${stats.bytes} bytes",
@@ -258,11 +252,15 @@ class ChatStore(private val database: ChatDatabase) {
         return entity
     }
 
-    /** Deletes expired/terminal quarantine rows and returns the number removed. Call in a transaction. */
-    fun cleanupQuarantine(nowMs: Long, limit: Int = StorageLimits.MAX_QUARANTINE_ENTRIES): Int {
-        val expired = transport.expiredOrTerminal(nowMs, limit)
-        if (expired.isEmpty()) return 0
-        return transport.deleteQuarantine(expired.map { it.id })
+    /** Candidates for custody policy review. Expiry alone does not authorize deletion. */
+    fun expiredQuarantine(nowMs: Long): List<QuarantineEntity> =
+        transport.expiredQuarantine(nowMs, StorageLimits.MAX_QUARANTINE_ENTRIES)
+
+    /** Call in the custody transaction after the caller establishes safe release of each ID. */
+    fun removeReleasedQuarantine(ids: List<String>): Int {
+        check(database.inTransaction()) { "Quarantine release requires the caller's transaction" }
+        require(ids.size <= StorageLimits.MAX_QUARANTINE_ENTRIES)
+        return if (ids.isEmpty()) 0 else transport.deleteQuarantine(ids)
     }
 }
 

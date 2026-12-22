@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "d3fbf1c64073cd7bdc6df8dd29533c1c",
+    "identityHash": "fceda461aaed25732ce62dcd834db87e",
     "entities": [
       {
         "tableName": "installation",
@@ -276,7 +276,7 @@
       },
       {
         "tableName": "message",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`localOrder` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `id` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `senderIdentityId` TEXT NOT NULL, `direction` TEXT NOT NULL, `contentType` TEXT NOT NULL, `content` TEXT NOT NULL, `contentDigest` TEXT NOT NULL, `replyToId` TEXT, `senderTimestampMs` INTEGER NOT NULL, `evidence` TEXT NOT NULL, `sendStatus` TEXT, `retryable` INTEGER NOT NULL, `failureReason` TEXT, `acceptedAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`localOrder` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `id` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `recipientIdentityId` TEXT NOT NULL, `senderIdentityId` TEXT NOT NULL, `direction` TEXT NOT NULL, `contentType` TEXT NOT NULL, `content` TEXT NOT NULL, `contentDigest` TEXT NOT NULL, `replyToId` TEXT, `senderTimestampMs` INTEGER NOT NULL, `evidence` TEXT NOT NULL, `sendStatus` TEXT, `retryable` INTEGER NOT NULL, `failureReason` TEXT, `acceptedAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL)",
         "fields": [
           {
             "fieldPath": "localOrder",
@@ -293,6 +293,12 @@
           {
             "fieldPath": "conversationId",
             "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recipientIdentityId",
+            "columnName": "recipientIdentityId",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -380,14 +386,15 @@
         },
         "indices": [
           {
-            "name": "index_message_senderIdentityId_id",
+            "name": "index_message_recipientIdentityId_senderIdentityId_id",
             "unique": true,
             "columnNames": [
+              "recipientIdentityId",
               "senderIdentityId",
               "id"
             ],
             "orders": [],
-            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_message_senderIdentityId_id` ON `${TABLE_NAME}` (`senderIdentityId`, `id`)"
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_message_recipientIdentityId_senderIdentityId_id` ON `${TABLE_NAME}` (`recipientIdentityId`, `senderIdentityId`, `id`)"
           },
           {
             "name": "index_message_conversationId_localOrder",
@@ -474,8 +481,14 @@
       },
       {
         "tableName": "message_tombstone",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`senderIdentityId` TEXT NOT NULL, `messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `deletedAtMs` INTEGER NOT NULL, `deletionKind` TEXT NOT NULL, `reason` TEXT, PRIMARY KEY(`senderIdentityId`, `messageId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recipientIdentityId` TEXT NOT NULL, `senderIdentityId` TEXT NOT NULL, `messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `deletedAtMs` INTEGER NOT NULL, `deletionKind` TEXT NOT NULL, `reason` TEXT, PRIMARY KEY(`recipientIdentityId`, `senderIdentityId`, `messageId`))",
         "fields": [
+          {
+            "fieldPath": "recipientIdentityId",
+            "columnName": "recipientIdentityId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
           {
             "fieldPath": "senderIdentityId",
             "columnName": "senderIdentityId",
@@ -515,6 +528,7 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
+            "recipientIdentityId",
             "senderIdentityId",
             "messageId"
           ]
@@ -1216,7 +1230,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd3fbf1c64073cd7bdc6df8dd29533c1c')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'fceda461aaed25732ce62dcd834db87e')"
     ]
   }
 }

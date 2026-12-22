@@ -74,13 +74,13 @@ interface AppDao {
 @Dao
 interface MessageDao {
     @Insert
-    fun insertMessage(entity: MessageEntity)
+    fun insertMessage(entity: MessageEntity): Long
 
     @Update
     fun updateMessage(entity: MessageEntity): Int
 
-    @Query("SELECT * FROM message WHERE senderIdentityId = :senderIdentityId AND id = :messageId LIMIT 1")
-    fun message(senderIdentityId: String, messageId: String): MessageEntity?
+    @Query("SELECT * FROM message WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId AND id = :messageId LIMIT 1")
+    fun message(recipientIdentityId: String, senderIdentityId: String, messageId: String): MessageEntity?
 
     @Query("SELECT * FROM message WHERE localOrder = :localOrder")
     fun messageByOrder(localOrder: Long): MessageEntity?
@@ -100,14 +100,14 @@ interface MessageDao {
     )
     fun pageAfter(conversationId: String, afterOrder: Long, limit: Int): List<MessageEntity>
 
-    @Query("SELECT * FROM message_tombstone WHERE senderIdentityId = :senderIdentityId AND messageId = :messageId LIMIT 1")
-    fun tombstone(senderIdentityId: String, messageId: String): MessageTombstoneEntity?
+    @Query("SELECT * FROM message_tombstone WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId AND messageId = :messageId LIMIT 1")
+    fun tombstone(recipientIdentityId: String, senderIdentityId: String, messageId: String): MessageTombstoneEntity?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     fun insertTombstone(entity: MessageTombstoneEntity)
 
-    @Query("DELETE FROM message WHERE senderIdentityId = :senderIdentityId AND id = :messageId")
-    fun deleteMessage(senderIdentityId: String, messageId: String): Int
+    @Query("DELETE FROM message WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId AND id = :messageId")
+    fun deleteMessage(recipientIdentityId: String, senderIdentityId: String, messageId: String): Int
 
     @Query("SELECT * FROM message_dedup WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId AND messageId = :messageId LIMIT 1")
     fun dedup(
@@ -149,6 +149,9 @@ interface OutboxDao {
 
     @Query("SELECT * FROM outbox_attempt WHERE outboxId = :outboxId AND attemptNumber = :attemptNumber LIMIT 1")
     fun attempt(outboxId: String, attemptNumber: Int): OutboxAttemptEntity?
+
+    @Query("SELECT MAX(attemptNumber) FROM outbox_attempt WHERE outboxId = :outboxId")
+    fun latestAttemptNumber(outboxId: String): Int?
 
     @Query("SELECT * FROM outbox_attempt WHERE outboxId = :outboxId ORDER BY attemptNumber ASC")
     fun attempts(outboxId: String): List<OutboxAttemptEntity>
@@ -229,10 +232,10 @@ interface TransportDao {
     fun quarantineStats(): QuarantineStatsEntity
 
     @Query(
-        "SELECT * FROM quarantine WHERE (terminal = 1 OR deadlineMs <= :nowMs) " +
+        "SELECT * FROM quarantine WHERE deadlineMs <= :nowMs " +
             "ORDER BY deadlineMs ASC LIMIT :limit",
     )
-    fun expiredOrTerminal(nowMs: Long, limit: Int): List<QuarantineEntity>
+    fun expiredQuarantine(nowMs: Long, limit: Int): List<QuarantineEntity>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     fun insertQuarantine(entity: QuarantineEntity)

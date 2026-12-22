@@ -28,7 +28,7 @@ class DedupTest : StorageTest() {
 
         assertEquals(1, store.messageDao().history(c.conversationId).size)
         assertEquals(1, store.messageDao().dedupForSender(recipient, peerIdentity).size)
-        val stored = store.messageDao().message(peerIdentity, message.messageId)
+        val stored = store.messageDao().message(recipient, peerIdentity, message.messageId)
         assertNotNull(stored)
         assertEquals((first as MessageInsertion.Inserted).localOrder, stored!!.localOrder)
     }
@@ -48,7 +48,7 @@ class DedupTest : StorageTest() {
         val conflict = accept(recipient, conflicting)
         assertTrue(conflict is MessageInsertion.Conflict)
 
-        val stored = store.messageDao().message(peerIdentity, original.messageId)
+        val stored = store.messageDao().message(recipient, peerIdentity, original.messageId)
         assertNotNull(stored)
         assertEquals(original.content, stored!!.content)
         assertEquals(original.contentDigest, stored.contentDigest)
@@ -156,7 +156,7 @@ class DedupTest : StorageTest() {
         assertEquals(1, inserted.size)
         assertEquals(1, conflicts.size)
         assertEquals(1, store.messageDao().history(c.conversationId).size)
-        val stored = store.messageDao().message(peerIdentity, messageId)
+        val stored = store.messageDao().message(recipient, peerIdentity, messageId)
         assertNotNull(stored)
         assertTrue(stored!!.content == first.content || stored.content == second.content)
         assertEquals(StorageIds.sha256Hex(stored.content), stored.contentDigest)
@@ -174,6 +174,7 @@ class DedupTest : StorageTest() {
         store.inTransaction {
             store.messageDao().insertTombstone(
                 MessageTombstoneEntity(
+                    recipientIdentityId = recipient,
                     senderIdentityId = peerIdentity,
                     messageId = message.messageId,
                     conversationId = c.conversationId,
@@ -182,10 +183,10 @@ class DedupTest : StorageTest() {
                     reason = "deleted by user",
                 ),
             )
-            store.messageDao().deleteMessage(peerIdentity, message.messageId)
+            store.messageDao().deleteMessage(recipient, peerIdentity, message.messageId)
         }
         assertEquals(0, store.messageDao().history(c.conversationId).size)
-        assertNotNull(store.messageDao().tombstone(peerIdentity, message.messageId))
+        assertNotNull(store.messageDao().tombstone(recipient, peerIdentity, message.messageId))
         assertEquals(1, store.messageDao().dedupForSender(recipient, peerIdentity).size)
 
         val reopened = fixture.reopen()
@@ -193,9 +194,30 @@ class DedupTest : StorageTest() {
         val afterReopen = accept(recipient, message)
         assertTrue(afterReopen is MessageInsertion.Tombstoned)
         assertEquals(0, store.messageDao().history(c.conversationId).size)
-        assertNotNull(store.messageDao().tombstone(peerIdentity, message.messageId))
+        assertNotNull(store.messageDao().tombstone(recipient, peerIdentity, message.messageId))
         assertEquals(1, store.messageDao().dedupForSender(recipient, peerIdentity).size)
         assertTrue(inserted.localOrder > 0L)
+    }
+
+    @Test
+    fun messageAndTombstoneAreScopedToLocalIdentity() {
+        val c = contact()
+        val message = incoming(conversationId = c.conversationId)
+        val first = accept(recipient, message) as MessageInsertion.Inserted
+        val second = accept(otherRecipientIdentity, message) as MessageInsertion.Inserted
+        assertNotEquals(first.localOrder, second.localOrder)
+        val dao = store.messageDao()
+        assertEquals(first.localOrder, dao.dedup(recipient, peerIdentity, message.messageId)?.localOrder)
+        assertEquals(second.localOrder, dao.dedup(otherRecipientIdentity, peerIdentity, message.messageId)?.localOrder)
+        store.inTransaction {
+            dao.insertTombstone(MessageTombstoneEntity(
+                recipient, peerIdentity, message.messageId, c.conversationId, 2_000L, "LocalRemoval", null,
+            ))
+            dao.deleteMessage(recipient, peerIdentity, message.messageId)
+        }
+        assertTrue(accept(recipient, message) is MessageInsertion.Tombstoned)
+        assertEquals(MessageInsertion.Duplicate, accept(otherRecipientIdentity, message))
+        assertEquals(second.localOrder, dao.message(otherRecipientIdentity, peerIdentity, message.messageId)?.localOrder)
     }
 
     private fun race(

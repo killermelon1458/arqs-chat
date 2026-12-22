@@ -42,7 +42,7 @@ class SchemaExportTest : StorageTest() {
             primaryKeyColumns("message_dedup"),
         )
         assertEquals(
-            listOf("senderIdentityId", "messageId"),
+            listOf("recipientIdentityId", "senderIdentityId", "messageId"),
             primaryKeyColumns("message_tombstone"),
         )
         assertEquals(
@@ -52,7 +52,7 @@ class SchemaExportTest : StorageTest() {
 
         assertTrue(uniqueIndex("contact", "activeIdentityId").getBoolean("unique"))
         assertTrue(uniqueIndex("contact", "conversationId").getBoolean("unique"))
-        assertTrue(uniqueIndex("message", "senderIdentityId", "id").getBoolean("unique"))
+        assertTrue(uniqueIndex("message", "recipientIdentityId", "senderIdentityId", "id").getBoolean("unique"))
         assertTrue(uniqueIndex("outbox", "recipientIdentityId", "kind", "dedupeKey").getBoolean("unique"))
         assertTrue(uniqueIndex("receipt_intent", "recipientIdentityId", "kind", "targetMessageId").getBoolean("unique"))
         assertTrue(uniqueIndex("route", "linkId").getBoolean("unique"))

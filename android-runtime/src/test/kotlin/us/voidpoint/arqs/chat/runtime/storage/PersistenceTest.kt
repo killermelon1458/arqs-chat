@@ -37,7 +37,7 @@ class PersistenceTest : StorageTest() {
         assertEquals(c.conversationId, reopenedContact!!.conversationId)
         assertEquals(peerIdentity, reopenedContact.identityId)
 
-        val reopenedMessage = reopened.messageDao().message(peerIdentity, message.messageId)
+        val reopenedMessage = reopened.messageDao().message(recipient, peerIdentity, message.messageId)
         assertNotNull(reopenedMessage)
         assertEquals(inserted.localOrder, reopenedMessage!!.localOrder)
         assertEquals(message.content, reopenedMessage.content)
@@ -67,7 +67,7 @@ class PersistenceTest : StorageTest() {
         assertNotNull(reopenedContact)
         assertEquals(c.id, reopenedContact!!.id)
         assertEquals(c.conversationId, reopenedContact.conversationId)
-        val reopenedMessage = reopened.messageDao().message(peerIdentity, message.messageId)
+        val reopenedMessage = reopened.messageDao().message(recipient, peerIdentity, message.messageId)
         assertNotNull(reopenedMessage)
         assertEquals(inserted.localOrder, reopenedMessage!!.localOrder)
         assertEquals(message.messageId, reopenedMessage.messageId)
@@ -96,6 +96,30 @@ class PersistenceTest : StorageTest() {
         assertNotNull(stored)
         assertEquals(Evidence.Read, stored!!.evidence)
         assertEquals(4_000L, stored.updatedAtMs)
+    }
+
+    @Test
+    fun lateOutboxResultsPreserveNewerAndTerminalState() {
+        val c = contact()
+        val item = outboxItem(conversationId = c.conversationId, state = OutboxState.Sending)
+        insertOutbox(item)
+        insertAttempt(attempt(item.id, attemptNumber = 1))
+        insertAttempt(attempt(item.id, attemptNumber = 2))
+        store.inTransaction {
+            store.recordOutboxAcceptance(item.id, 1, Evidence.ServerAccepted, 2_000L)
+        }
+        assertEquals(OutboxState.Sending, store.outboxDao().outbox(item.id)?.state)
+        store.inTransaction {
+            store.recordOutboxAcceptance(item.id, 2, null, 2_100L, "route-revoked", terminal = true)
+            store.recordOutboxAcceptance(item.id, 2, Evidence.ServerAccepted, 2_200L)
+            store.recordOutboxAcceptance(item.id, 2, Evidence.Queued, 2_050L)
+        }
+        val stored = store.outboxDao().outbox(item.id)
+        assertEquals(OutboxState.Terminal, stored?.state)
+        assertEquals("route-revoked", stored?.terminalReason)
+        val attempt = store.outboxDao().attempt(item.id, 2)
+        assertEquals(true, attempt?.terminal)
+        assertEquals(Evidence.ServerAccepted, attempt?.acceptanceEvidence)
     }
 
     @Test

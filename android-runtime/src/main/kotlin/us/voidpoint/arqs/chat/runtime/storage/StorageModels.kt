@@ -202,7 +202,7 @@ data class ConversationEntity(
 @Entity(
     tableName = "message",
     indices = [
-        Index(value = ["senderIdentityId", "id"], unique = true),
+        Index(value = ["recipientIdentityId", "senderIdentityId", "id"], unique = true),
         Index(value = ["conversationId", "localOrder"]),
         Index(value = ["conversationId", "senderTimestampMs"]),
     ],
@@ -211,6 +211,7 @@ data class MessageEntity(
     @PrimaryKey(autoGenerate = true) val localOrder: Long = 0,
     @ColumnInfo(name = "id") val messageId: String,
     val conversationId: String,
+    val recipientIdentityId: String,
     val senderIdentityId: String,
     val direction: Direction,
     val contentType: String,
@@ -242,10 +243,11 @@ data class MessageDedupEntity(
 
 @Entity(
     tableName = "message_tombstone",
-    primaryKeys = ["senderIdentityId", "messageId"],
+    primaryKeys = ["recipientIdentityId", "senderIdentityId", "messageId"],
     indices = [Index(value = ["conversationId"])],
 )
 data class MessageTombstoneEntity(
+    val recipientIdentityId: String,
     val senderIdentityId: String,
     val messageId: String,
     val conversationId: String,

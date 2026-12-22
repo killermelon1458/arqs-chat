@@ -64,13 +64,14 @@ class QuarantineTest : StorageTest() {
         assertNull(store.transportDao().quarantine("overflow-bytes"))
 
         updateQuarantine("bytes-0") { it.copy(deadlineMs = 1L) }
-        assertEquals(1, store.cleanupQuarantine(2_000L))
+        assertEquals(listOf("bytes-0"), store.expiredQuarantine(2_000L).map { it.id })
+        assertEquals(1, store.inTransaction { store.removeReleasedQuarantine(listOf("bytes-0")) })
         insertQuarantine(quarantine(id = "after-cleanup", envelope = ByteArray(1_000), deadlineMs = 100_000L))
         assertEquals(fillCount, store.transportDao().quarantineStats().count)
     }
 
     @Test
-    fun quarantineCleanupRemovesExpiredAndTerminalOnly() {
+    fun quarantineRequiresExplicitReleaseAndPreservesTerminalMarker() {
         val future = quarantine(id = "future", envelope = ByteArray(10), deadlineMs = 100_000L)
         store.inTransaction { store.transportDao().insertQuarantine(future) }
 
@@ -85,15 +86,13 @@ class QuarantineTest : StorageTest() {
         val expired = quarantine(id = "expired", envelope = ByteArray(30), deadlineMs = 1L)
         store.inTransaction { store.transportDao().insertQuarantine(expired) }
 
-        assertEquals(2, store.cleanupQuarantine(2_000L))
+        insertQuarantine(quarantine("unrelated", deadlineMs = 100_000L))
+        assertNotNull(store.transportDao().quarantine("terminal"))
+        assertEquals(listOf("expired"), store.expiredQuarantine(2_000L).map { it.id })
+        assertEquals(1, store.inTransaction { store.removeReleasedQuarantine(listOf("expired")) })
         assertNull(store.transportDao().quarantine("expired"))
-        assertNull(store.transportDao().quarantine("terminal"))
+        assertNotNull(store.transportDao().quarantine("terminal"))
         assertNotNull(store.transportDao().quarantine("future"))
-        assertEquals(1, store.transportDao().quarantineStats().count)
-        assertEquals(10, store.transportDao().quarantineStats().bytes)
-
-        assertEquals(0, store.cleanupQuarantine(2_000L))
-        assertEquals(1, store.transportDao().quarantineStats().count)
     }
 
     @Test
@@ -119,6 +118,20 @@ class QuarantineTest : StorageTest() {
         assertFalse(stored.terminal)
         assertNull(stored.processedAtMs)
         assertNull(stored.lastError)
+    }
+
+    @Test
+    fun rejectFalseSizeAndKeepOriginalCustodyDeadline() {
+        val entry = quarantine("id", ByteArray(40), deadlineMs = 4_000L)
+        assertThrows(IllegalArgumentException::class.java) { insertQuarantine(entry.copy(sizeBytes = 1)) }
+        assertThrows(IllegalArgumentException::class.java) { insertQuarantine(entry, now = 4_000L) }
+        insertQuarantine(entry)
+        val again = insertQuarantine(entry.copy(deadlineMs = 9_000L))
+        assertEquals(4_000L, again.deadlineMs)
+        assertThrows(IllegalArgumentException::class.java) {
+            insertQuarantine(entry.copy(envelope = ByteArray(40) { 1 }))
+        }
+        assertEquals(40, store.transportDao().quarantineStats().bytes)
     }
 
     private fun updateQuarantine(id: String, transform: (QuarantineEntity) -> QuarantineEntity) {

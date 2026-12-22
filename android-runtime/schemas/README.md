@@ -68,3 +68,5 @@ runner; it only provides the seam above.
 
 Generated code (`ChatDatabase_Impl`) and this version-1 schema are produced by Room KSP
 and committed here so schema validation is reproducible.
+
+Message rows and tombstones share the same local-identity, sender and logical-ID scope as dedup. Dedup records the generated message order in the caller transaction. Quarantine admission checks actual bytes, preserves an existing deadline on redelivery, and never evicts rows. The custody owner must establish safe release before calling the explicit removal method. Late outbox outcomes retain newer and terminal item state.
