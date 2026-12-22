@@ -8,8 +8,8 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | --- | --- | --- | --- |
 | [FND](FND.md) | Owner Gate B authorization | Accepted · revision above | Coordinator |
 | [WIRE](WIRE.md) | FND | Accepted · `b5d2cd4298e44a05c29cd2bd287660966e5ecdf2` | Free/local worker; protocol review |
-| [NET](NET.md) | FND | In progress · free-worker follow-up from `4481d14` | Free/local worker; independent transport review |
-| [DB](DB.md) | FND | In progress · quarantine correction from `1d3a550` | Persistence worker; independent durability review |
+| [NET](NET.md) | FND | Review · URI fix at `4481d14`; remaining correction pending | Free/local worker; independent transport review |
+| [DB](DB.md) | FND | Review · quarantine pilot timed out at `1d3a550` | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Blocked · NET and authorized disposable server | Transport worker; independent transport review |
 | [PAIR](PAIR.md) | DB, NET | Blocked · prerequisites and route-only design review | Security integration worker; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
@@ -51,3 +51,5 @@ The combined clean offline check of the three submitted revisions passed 76 test
 WIRE was integrated after the coordinator completed the partial Kilo patch and verified numeric extension parsing, effective nesting bounds and concurrent charset conversion. Combined validation on the integrated revision passed 34 codec tests, 3 contract tests, the API 26 Room fixture and APK assembly. The WIRE worktree was clean and removed after verifying the accepted branch and files are preserved on main.
 
 Direct Auto Free qualification completed on the narrow NET malformed-URI correction at `4481d14`. The non-interactive command exited 0 under the existing permission configuration. The earlier WIRE attempt timed out with a partial edit; the qualification did not establish reliable completion of larger tasks.
+
+The larger NET attempt exited on an existing external-directory permission denial. The self-contained retry and the DB quarantine pilot timed out without tracked changes. Resume with single-invariant prompts and retain independent review of each resulting commit.
