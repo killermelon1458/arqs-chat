@@ -7,9 +7,9 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | ID | Direct prerequisites | Status / blocker | Implementation and review |
 | --- | --- | --- | --- |
 | [FND](FND.md) | Owner Gate B authorization | Accepted · revision above | Coordinator |
-| [WIRE](WIRE.md) | FND | Review · corrections required at `0fe343413bf408bd2b7b7f46a8da4aee896be34a` | Free/local worker; protocol review |
-| [NET](NET.md) | FND | Review · corrections required at `ff4a20bd6993a0b4267abe3e4948c49ea360b1df` | Free/local worker; independent transport review |
-| [DB](DB.md) | FND | Ready · Room tooling and verified base below | Persistence worker; independent durability review |
+| [WIRE](WIRE.md) | FND | Review · follow-up at `4eccef9` | Free/local worker; protocol review |
+| [NET](NET.md) | FND | Review · follow-up at `bc11dc2` | Free/local worker; independent transport review |
+| [DB](DB.md) | FND | Review · follow-up at `1d3a550` | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Blocked · NET and authorized disposable server | Transport worker; independent transport review |
 | [PAIR](PAIR.md) | DB, NET | Blocked · prerequisites and route-only design review | Security integration worker; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
@@ -29,7 +29,7 @@ git worktree add -b "task/${TASK}" "/home/obtuse/git-worktrees/arqs-chat-${TASK}
 git -C "/home/obtuse/git-worktrees/arqs-chat-${TASK}" status --short --branch
 ```
 
-For the existing WIRE correction, use its legacy checkout at `/home/obtuse/git/arqs-chat-WIRE`. NET is already at the standard location. Leave both worktrees and branches intact while under review. After acceptance, verify that the worker checkout is clean, the branch tip is preserved in local integration and the combined suite passes. Check for untracked or ignored user artifacts before removing the worktree. Use ordinary `git worktree remove` after these checks.
+WIRE, NET and DB now use the standard locations. Preserve their worktrees and branches while under review. After acceptance, verify that the worker checkout is clean, the branch tip is preserved in local integration and the combined suite passes. Check for untracked or ignored user artifacts before removing the worktree. Use ordinary `git worktree remove` after these checks.
 
 Record the worker, base, submitted head, actual validation and accepted integration revision here. WIRE and NET corrections can proceed concurrently. Downstream prerequisites remain unsatisfied during review.
 
@@ -40,4 +40,9 @@ Both submitted branch tips descend directly from the recorded base and change on
 
 ## DB handoff
 
-DB execution base is `1f125110e6d079cce488f6553d80f6f96d04364e`. The coordinator prepared branch `task/DB` at `/home/obtuse/git-worktrees/arqs-chat-DB`. No worker has started. KSP 2.3.15 and Room 2.7.2 generated the test DAO, and API 26 Robolectric passed the rollback smoke test. The locked clean library build passed the 3 contract tests, the Room smoke test and APK assembly. The scaffold-only profile also assembled. No SDK or toolchain was installed. DB can proceed concurrently with both corrections.
+DB execution base is `1f125110e6d079cce488f6553d80f6f96d04364e`. The coordinator prepared branch `task/DB` at `/home/obtuse/git-worktrees/arqs-chat-DB`. The initial DB submission is under review. KSP 2.3.15 and Room 2.7.2 generated the test DAO, and API 26 Robolectric passed the rollback smoke test. The locked clean library build passed the 3 contract tests, the Room smoke test and APK assembly. The scaffold-only profile also assembled. No SDK or toolchain was installed. DB can proceed concurrently with both corrections.
+
+
+## Second submission review
+
+The combined clean offline check of the three submitted revisions passed 76 tests and APK assembly. WIRE still needed numeric extension parsing and thread-safe charset conversion. NET and DB follow-ups are scoped in their task pages. DB's lockfile changes add KSP configuration coverage without changing module coordinates. Worker test counts establish the baseline only. Prioritize the remaining regressions before accepting revisions.

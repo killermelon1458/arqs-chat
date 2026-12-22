@@ -13,9 +13,11 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 
 ## Correction assignment
 
-Resume at `0fe343413bf408bd2b7b7f46a8da4aee896be34a` in `/home/obtuse/git/arqs-chat-WIRE`. Keep the original file ownership and public API.
+Resume at `0fe343413bf408bd2b7b7f46a8da4aee896be34a` in `/home/obtuse/git-worktrees/arqs-chat-WIRE`. Keep the original file ownership and public API.
 
 - Use a parser and UTF-8 conversion that are safe for concurrent codec calls. The singleton Java charset encoder and decoder have mutable conversion state. Keep byte and depth limits effective before materialization. Bound encode output as it is constructed, and enforce a safe nesting ceiling even for a caller that supplies a very large limit. Handle expected input errors without catching fatal JVM errors.
 - Validate outbound values with the same invariants as decode. Reject empty text, negative profile revision, invalid names and unpaired surrogates. Reject a present noncanonical or invalid reply UUID. Distinguish absent and null.
 - Parse JSON numbers using ASCII digits and complete JSON syntax. Allow valid fractions and exponents in ignorable fields. Continue to reject them for fields requiring integer tokens. Keep all existing canonical bytes and compare them directly to the foundation fixture files.
 - Add regression tests for the findings above, including shared-instance concurrent calls, nested duplicate keys, byte and nesting boundaries, and valid numeric extensions. The review reproduced unexpected acceptance of invalid outbound text and invalid reply UUID, and unexpected rejection of a valid numeric extension. Run the full validation above and report the resulting local commit.
+
+The 4eccef9 follow-up completed outbound validation and invalid reply UUID rejection. Remaining correction scope is numeric extensions, thread safety, expected errors and work bounds.

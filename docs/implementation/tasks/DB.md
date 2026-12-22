@@ -17,3 +17,11 @@ Use the [registry](README.md) for the execution base and [AGENTS.md](../../../AG
 ```
 
 Require named storage tests in the XML reports with zero failures, generated Room code and a version-1 schema export. Check that only the assigned paths changed and report the database/DAO entry points for the IN package.
+
+## Focused follow-up at 1d3a550
+
+Keep the Room seam, tooling and ownership above. The shared lockfile delta adds KSP configuration coverage with the same module coordinates and is held for coordinator verification. Leave it unchanged during this correction.
+
+- Align persisted message, dedup and tombstone keys with local identity, authenticated sender and logical message ID. The current dedup marker stores local order zero and the message/tombstone lookups use a narrower scope. Record the actual inserted order atomically. Cover the same sender and message ID across two local identities and deletion in only one scope.
+- Quarantine admission must count actual envelope bytes and reject inconsistent lengths or ineligible time bounds. Preserve required terminal/custody records across expiry, duplicate admission and capacity pressure. Remove automatic deletion of terminal rows during admission and expose an explicit policy-controlled cleanup seam for IN. Keep cryptographic state and acceptance policy out of DB.
+- Make terminal outbox outcomes sticky under late results. Keep evidence monotonic and prevent older attempts or stale observations from requeuing or replacing newer state. Add rollback, duplicate and late-result regressions. Regenerate the unreleased version-1 schema rather than adding a pre-release migration.

@@ -20,3 +20,11 @@ Resume at `ff4a20bd6993a0b4267abe3e4948c49ea360b1df` in `/home/obtuse/git-worktr
 - Handle arbitrary upstream JSON headers without failing a mapped batch or converting non-string values to protocol strings. Non-string required headers must remain invalid for downstream classification. Verify mixed deliveries survive a structured unknown header. Keep poll node-scoped.
 - Validate link offers and returned link shape against what this adapter knows, including active state, local endpoint and bidirectional mode. Keep expected-peer matching in the caller when that endpoint is not carried by the port. Never present an unrelated or revoked link as a usable match. Validate echoed submit packet identity before reporting acceptance.
 - Treat a lost or unreadable mutating response as uncertain. Prove that a lost-response fixture receives the first request and that caller retry sends exactly the same body and packet UUID. Add cancellation, quota/oversize, wrong-origin, credential redaction, link and mixed-mailbox regression tests. The review reproduced failed batch mapping with a structured header and cleartext credential output from config stringification. Run the full validation above and report the resulting local commit.
+
+## Focused follow-up at bc11dc2
+
+The explicit ACK, string-only headers, credential redaction and echoed packet identity checks landed. Tighten the remaining failure boundaries within the same transport package:
+
+- Malformed URI syntax and invalid host/port must yield a sanitized typed enrollment failure. Canonicalize or consistently reject aliases, require production HTTPS explicitly in the pinned client, and restrict the loopback enrollment factory as well as loopback transport construction. Reject wrong local endpoints and self-links before requests that can mutate link state.
+- For writes and enrollment, treat a lost, unreadable, oversized or malformed success response as uncertain. Distinguish a definite HTTP rejection from a successful mutation whose response could not be verified. Catch only expected client failures and preserve cancellation and fatal errors.
+- Cover malformed origins, non-loopback fixture enrollment, wrong local endpoints, and unreadable mutation/registration responses with offline regressions. The existing explicit ACK, mixed-header, loss/retry and cancellation tests must still pass.
