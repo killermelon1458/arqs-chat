@@ -11,7 +11,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [NET](NET.md) | FND | Accepted · `793acd634a0026cb9a7ec28f01a5943ab84fdd68` | Free/local worker; independent transport review |
 | [DB](DB.md) | FND | Accepted · `5e49b1e4908df9126f7a2e4f67ceb6380b3aebff` | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Blocked · disposable server authorization | Transport worker; independent transport review |
-| [PAIR](PAIR.md) | DB, NET | Review · partial adapter and fixture at `129855a85eca5363222b426e163e1db7d0c16ab6` | Security integration worker; independent capable review |
+| [PAIR](PAIR.md) | DB, NET | In progress · execution base `129855a85eca5363222b426e163e1db7d0c16ab6` | Kilo Auto Free; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and bounded retry policy | Engine worker; independent capable review |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
