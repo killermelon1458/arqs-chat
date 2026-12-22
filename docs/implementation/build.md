@@ -24,6 +24,17 @@ export CHAT_MAVEN="$HOME/git/arqs-chat/.arqs-maven"
 
 The Maven input was built from clean Git archives of ARQS `471ddc7e0ecd86b745294072cc308d239f19f47d` and E2EE `8c83d1ae19816c28aa39c059b15addfeae95ae92`. To recreate it, use the same SDK and JDK. In the extracted ARQS `apis/kotlin` directory run `./gradlew --no-daemon --max-workers=4 publishLibraryPublicationToLocalBuildRepository` and copy `build/repository/us` to the chosen Maven directory. In the extracted E2EE `kotlin` directory run `./gradlew --offline --no-daemon -p android -ParqsLocalMavenRepo="$CHAT_MAVEN" publishAllPublicationsToArqsLocalRepository`. On a fresh cache, the E2EE command needs a network-enabled first run. Keep the exact upstream verification settings. Compare the generated input against `gradle/arqs-artifacts.sha256` and report mismatches before using rebuilt binaries. Keep Maven inputs out of Git.
 
+## Pinned source references
+
+The matching source repositories are available locally as read-only references:
+
+| Dependency | Checkout | Pinned revision | Relevant API documentation and source |
+| --- | --- | --- | --- |
+| ARQS Kotlin `0.1.1` | `$HOME/git/arqs` | `471ddc7e0ecd86b745294072cc308d239f19f47d` | `apis/kotlin/README.md`, `apis/API.md`, `apis/kotlin/src/main/kotlin/us/voidpoint/arqs/ARQSClient.kt` |
+| E2EE Android `0.2.0-dev.2` | `$HOME/git/arqs-e2ee` | `8c83d1ae19816c28aa39c059b15addfeae95ae92` | `kotlin/README.md`, `kotlin/e2ee-android/README.md`, `docs/ARQS_INTEGRATION.md`, `kotlin/e2ee-core/src/main/kotlin/us/voidpoint/arqs/e2ee/E2ee.kt`, `Pairing.kt`, and `store/{KeyProtector,SecurityStore}.kt` |
+
+Both exact commits and the listed paths were verified locally on Gateway. Inspect only the portions relevant to the assigned task. Use `git -C "$HOME/git/arqs" show 471ddc7e0ecd86b745294072cc308d239f19f47d:<path>` or the corresponding E2EE command so a local `main` branch cannot silently substitute a different revision. The checkouts currently have owner-write permissions on the host; they remain read-only for workers by mounting them read-only. For Kilo, retain write access only to the assigned task worktree and use a read-only mount for each source checkout, for example `bwrap --die-with-parent --bind / / --dev /dev --ro-bind "$HOME/git/arqs" "$HOME/git/arqs" --ro-bind "$HOME/git/arqs-e2ee" "$HOME/git/arqs-e2ee" --chdir "$HOME/git-worktrees/arqs-chat-$TASK" ...`. Verify `test -r` and `test ! -w` for the relevant documentation inside that namespace before delegating. Do not build, edit, or create worktrees in these reference repositories. Gradle must continue using the checksum-verified local Maven input above; do not add source-checkout build dependencies or change dependency versions.
+
 The library profile checks Gradle resolution, AAR metadata, manifest merge, duplicate classes, dex and packaging. Obtuse uses `/mnt/dev/sdk/android` through `$HOME/Android/Sdk`. Gateway uses its transferred SDK at `$HOME/Android/Sdk`. The library profile also uses KSP 2.3.15, Room compiler 2.7.2 and Robolectric 4.16.1. The test-only Room smoke fixture exercises a generated DAO and SQLite rollback on API 26 under Robolectric. E2EE/Room shared acceptance, the actual application schema, Compose, physical devices, and server behavior need their own later gates. API 26 compatibility here means the manifest floor and dependency packaging checks passed.
 
 ## Live qualification
