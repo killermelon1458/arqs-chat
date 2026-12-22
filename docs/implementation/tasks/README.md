@@ -2,7 +2,7 @@
 
 This registry controls readiness and records progress. A prerequisite counts only after review, reproducible validation and integration onto the approved local baseline. The coordinator updates rows using the accepted commit, claims and delivery evidence. Allowed states are Planned, Blocked, Ready, In progress, Review and Accepted.
 
-Foundation revision: **`900bc09625bc4b417bac9647cc0662ddfe9d08d4`**. Ready rows start from the published task-prompt revision, which contains this foundation and the task registry. For an authorized task without a preset prompt, the coordinator records the current approved main revision at claim. For later rows, the coordinator records a base containing all accepted prerequisites before marking Ready.
+Foundation revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`**. Ready rows start from the published task-prompt revision, which contains this foundation and the task registry. For an authorized task without a preset prompt, the coordinator records the current approved main revision at claim. For later rows, the coordinator records a base containing all accepted prerequisites before marking Ready.
 
 | ID | Direct prerequisites | Status / blocker | Implementation and review |
 | --- | --- | --- | --- |
