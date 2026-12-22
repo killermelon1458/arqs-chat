@@ -11,7 +11,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [NET](NET.md) | FND | Accepted · `793acd634a0026cb9a7ec28f01a5943ab84fdd68` | Free/local worker; independent transport review |
 | [DB](DB.md) | FND | Accepted · `5e49b1e4908df9126f7a2e4f67ceb6380b3aebff` | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Blocked · disposable server authorization | Transport worker; independent transport review |
-| [PAIR](PAIR.md) | DB, NET | In progress · execution base `129855a85eca5363222b426e163e1db7d0c16ab6` | Kilo Auto Free; independent capable review |
+| [PAIR](PAIR.md) | DB, NET | In progress · execution base `8a99a781979f7bf68f108859803a461bec0b885e` | Kilo Auto Free; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and bounded retry policy | Engine worker; independent capable review |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
@@ -63,5 +63,7 @@ Earlier Auto Free exit 124 came from the coordinator's GNU `timeout` wrappers (W
 
 
 ## PAIR checkpoint
+
+Owner decision 2026-12-22: authorize a coordinator-owned Room session table for durable PAIR recovery. Commit `8a99a781979f7bf68f108859803a461bec0b885e` adds `pairing_session(id, protectedPayload BLOB)` to the unreleased schema v1 and exposes `ChatStore.pairingSessionDao()`. PAIR must store only `KeyProtector`-protected payloads with session-ID-bound associated data; no plaintext artifacts or link codes. Coordinator validation passed the two named storage tests, three schema tests, API 26 Robolectric, and APK assembly offline. Kilo's first extended PAIR run stopped at model length with four uncommitted files and no tests or commit; that work is preserved and the same session resumed against the approved Room seam. Keep PAIR in progress pending complete validation and independent review.
 
 Kilo Auto Free ran directly in `/home/obtuse/git-worktrees/arqs-chat-PAIR` from `c39db79` with a 720 s wrapper. Exit 0 left only two uncommitted adapter files and no tests. The coordinator fixed compilation and required explicit initialization and context-checked loads in `33968b1`. A single-fixture follow-up under a 420 s wrapper exited 0 and committed the API 26 adapter fixture at `129855a`. The coordinator reproduced the one passing fixture test from a forced offline rerun. Both runs used existing permissions. Preserve the unmerged worktree. Resume the same package with exact artifact approval, route and generation checks, durable recovery, and independent validation under the PAIR assignment.
