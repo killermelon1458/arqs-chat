@@ -8,10 +8,10 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | --- | --- | --- | --- |
 | [FND](FND.md) | Owner Gate B authorization | Accepted · revision above | Coordinator |
 | [WIRE](WIRE.md) | FND | Accepted · `b5d2cd4298e44a05c29cd2bd287660966e5ecdf2` | Free/local worker; protocol review |
-| [NET](NET.md) | FND | Review · URI fix at `4481d14`; remaining correction pending | Free/local worker; independent transport review |
-| [DB](DB.md) | FND | Review · quarantine pilot timed out at `1d3a550` | Persistence worker; independent durability review |
-| [NETQ](NETQ.md) | NET | Blocked · NET and authorized disposable server | Transport worker; independent transport review |
-| [PAIR](PAIR.md) | DB, NET | Blocked · prerequisites and route-only design review | Security integration worker; independent capable review |
+| [NET](NET.md) | FND | Accepted · `793acd634a0026cb9a7ec28f01a5943ab84fdd68` | Free/local worker; independent transport review |
+| [DB](DB.md) | FND | Accepted · `5e49b1e4908df9126f7a2e4f67ceb6380b3aebff` | Persistence worker; independent durability review |
+| [NETQ](NETQ.md) | NET | Blocked · disposable server authorization | Transport worker; independent transport review |
+| [PAIR](PAIR.md) | DB, NET | Ready · reviewed route boundary and accepted NET/DB | Security integration worker; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and bounded retry policy | Engine worker; independent capable review |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
@@ -29,7 +29,7 @@ git worktree add -b "task/${TASK}" "/home/obtuse/git-worktrees/arqs-chat-${TASK}
 git -C "/home/obtuse/git-worktrees/arqs-chat-${TASK}" status --short --branch
 ```
 
-NET and DB use the standard locations. Preserve their worktrees and branches while under review. After acceptance, verify that the worker checkout is clean, the branch tip is preserved in local integration and the combined suite passes. Check for untracked or ignored user artifacts before removing the worktree. Use ordinary `git worktree remove` after these checks.
+Preserve worker worktrees and branches while under review. After acceptance, verify that the worker checkout is clean, the branch tip is preserved in local integration and the combined suite passes. Check for untracked or ignored user artifacts before removing the worktree. Use ordinary `git worktree remove` after these checks.
 
 Record the worker, base, submitted head, actual validation and accepted integration revision here. WIRE and NET corrections can proceed concurrently. Downstream prerequisites remain unsatisfied during review.
 
@@ -40,7 +40,7 @@ Both submitted branch tips descend directly from the recorded base and change on
 
 ## DB handoff
 
-DB execution base is `1f125110e6d079cce488f6553d80f6f96d04364e`. The coordinator prepared branch `task/DB` at `/home/obtuse/git-worktrees/arqs-chat-DB`. The initial DB submission is under review. KSP 2.3.15 and Room 2.7.2 generated the test DAO, and API 26 Robolectric passed the rollback smoke test. The locked clean library build passed the 3 contract tests, the Room smoke test and APK assembly. The scaffold-only profile also assembled. No SDK or toolchain was installed. DB can proceed concurrently with both corrections.
+DB execution base is `1f125110e6d079cce488f6553d80f6f96d04364e`. The coordinator prepared branch `task/DB` at the standard location. KSP 2.3.15 and Room 2.7.2 generated the test DAO, and API 26 Robolectric passed the rollback smoke test. The locked clean library build passed the 3 contract tests, the Room smoke test and APK assembly. The scaffold-only profile also assembled. No SDK or toolchain was installed. DB can proceed concurrently with both corrections.
 
 
 ## Second submission review
@@ -52,4 +52,11 @@ WIRE was integrated after the coordinator completed the partial Kilo patch and v
 
 Direct Auto Free qualification completed on the narrow NET malformed-URI correction at `4481d14`. The non-interactive command exited 0 under the existing permission configuration. The earlier WIRE attempt timed out with a partial edit; the qualification did not establish reliable completion of larger tasks.
 
-The larger NET attempt exited on an existing external-directory permission denial. The self-contained retry and the DB quarantine pilot timed out without tracked changes. Resume with single-invariant prompts and retain independent review of each resulting commit.
+The larger NET attempt exited on an existing external-directory permission denial. The self-contained retry and the DB quarantine pilot timed out without tracked changes. The coordinator completed the remaining known defects directly and independently validated both packages.
+
+
+## NET and DB acceptance
+
+NET correction tip `f0c25e3` enforces HTTPS, local endpoint binding, uniform ACK and typed uncertainty, including malformed success responses and cancelled polls. DB correction tip `af44b65` closes identity-scope, custody and late-result gaps. The KSP lock change is the previously reproduced generated delta. Clean integrated validation passed 86 tests and assembled the API 26 APK. Removed worktrees after confirming clean status and preserved commits.
+
+Earlier Auto Free exit 124 came from the coordinator's GNU `timeout` wrappers (WIRE 480 s, DB 360 s, NET retry 300 s). The 360 s NET attempt exited 1 before its deadline because non-interactive Kilo rejected `external_directory (/home/obtuse/git/arqs-chat/*)` when the worker entered the main checkout. Existing narrow Maven and documentation permissions remain. Use self-contained prompts and pass Maven only to Gradle. PAIR is the only ready implementation package. NETQ still requires live-qualification authorization.
