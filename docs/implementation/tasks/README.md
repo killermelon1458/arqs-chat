@@ -25,8 +25,8 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 Follow [AGENTS.md](../../../AGENTS.md). The coordinator verifies readiness and creates the worktree before assigning the worker. Set `TASK` to the task ID and `BASE` to its verified execution base.
 
 ```bash
-git worktree add -b "task/${TASK}" "/home/obtuse/git-worktrees/arqs-chat-${TASK}" "$BASE"
-git -C "/home/obtuse/git-worktrees/arqs-chat-${TASK}" status --short --branch
+git worktree add -b "task/${TASK}" "$HOME/git-worktrees/arqs-chat-${TASK}" "$BASE"
+git -C "$HOME/git-worktrees/arqs-chat-${TASK}" status --short --branch
 ```
 
 Preserve worker worktrees and branches while under review. After acceptance, verify that the worker checkout is clean, the branch tip is preserved in local integration and the combined suite passes. Check for untracked or ignored user artifacts before removing the worktree. Use ordinary `git worktree remove` after these checks.

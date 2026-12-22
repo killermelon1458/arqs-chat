@@ -5,7 +5,7 @@ Run from the checkout or task worktree with OpenJDK 21 and Android SDK platform 
 ## Headless checks
 
 ```bash
-export ANDROID_HOME=/mnt/dev/sdk/android
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 ./gradlew --offline --no-daemon --max-workers=4 :contract:test :core:test
 ```
 
@@ -13,18 +13,18 @@ Pass requires zero failed tests in the module XML reports. Use the library profi
 
 ## Pinned library profile
 
-On Obtuse, the verified local Maven input is `/home/obtuse/git/arqs-chat/.arqs-maven`. All task worktrees can read the same directory. Validate its manifest before use.
+The verified local Maven input is `$HOME/git/arqs-chat/.arqs-maven`. All task worktrees can read the same directory. Validate its manifest before use.
 
 ```bash
-export ANDROID_HOME=/mnt/dev/sdk/android
-export CHAT_MAVEN=/home/obtuse/git/arqs-chat/.arqs-maven
-(cd "$CHAT_MAVEN" && sha256sum -c /home/obtuse/git/arqs-chat/gradle/arqs-artifacts.sha256)
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+export CHAT_MAVEN="$HOME/git/arqs-chat/.arqs-maven"
+(cd "$CHAT_MAVEN" && sha256sum -c "$HOME/git/arqs-chat/gradle/arqs-artifacts.sha256")
 ./gradlew --offline --no-daemon --max-workers=4 -ParqsMaven="$CHAT_MAVEN" :android-runtime:testDebugUnitTest :app:assembleDebug
 ```
 
 The Maven input was built from clean Git archives of ARQS `471ddc7e0ecd86b745294072cc308d239f19f47d` and E2EE `8c83d1ae19816c28aa39c059b15addfeae95ae92`. To recreate it, use the same SDK and JDK. In the extracted ARQS `apis/kotlin` directory run `./gradlew --no-daemon --max-workers=4 publishLibraryPublicationToLocalBuildRepository` and copy `build/repository/us` to the chosen Maven directory. In the extracted E2EE `kotlin` directory run `./gradlew --offline --no-daemon -p android -ParqsLocalMavenRepo="$CHAT_MAVEN" publishAllPublicationsToArqsLocalRepository`. On a fresh cache, the E2EE command needs a network-enabled first run. Keep the exact upstream verification settings. Compare the generated input against `gradle/arqs-artifacts.sha256` and report mismatches before using rebuilt binaries. Keep Maven inputs out of Git.
 
-The library profile checks Gradle resolution, AAR metadata, manifest merge, duplicate classes, dex and packaging. The library profile also uses KSP 2.3.15, Room compiler 2.7.2 and Robolectric 4.16.1. The test-only Room smoke fixture exercises a generated DAO and SQLite rollback on API 26 under Robolectric. E2EE/Room shared acceptance, the actual application schema, Compose, physical devices, and server behavior need their own later gates. API 26 compatibility here means the manifest floor and dependency packaging checks passed.
+The library profile checks Gradle resolution, AAR metadata, manifest merge, duplicate classes, dex and packaging. Obtuse uses `/mnt/dev/sdk/android` through `$HOME/Android/Sdk`. Gateway uses its transferred SDK at `$HOME/Android/Sdk`. The library profile also uses KSP 2.3.15, Room compiler 2.7.2 and Robolectric 4.16.1. The test-only Room smoke fixture exercises a generated DAO and SQLite rollback on API 26 under Robolectric. E2EE/Room shared acceptance, the actual application schema, Compose, physical devices, and server behavior need their own later gates. API 26 compatibility here means the manifest floor and dependency packaging checks passed.
 
 ## Live qualification
 
