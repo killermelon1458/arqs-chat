@@ -1,8 +1,25 @@
-plugins { id("com.android.library") }
+import com.google.devtools.ksp.gradle.KspExtension
+
+plugins {
+    id("com.android.library")
+    id("com.google.devtools.ksp") apply false
+}
+
+val withLibraries = providers.gradleProperty("arqsMaven").isPresent
+if (withLibraries) {
+    apply(plugin = "com.google.devtools.ksp")
+    extensions.configure<KspExtension> {
+        arg("room.schemaLocation", layout.projectDirectory.dir("schemas").asFile.absolutePath)
+    }
+}
 
 android {
     namespace = "us.voidpoint.arqs.chat.runtime"
     compileSdk = 36
+    if (withLibraries) {
+        sourceSets.getByName("test").kotlin.srcDir("src/roomToolingTest/kotlin")
+        sourceSets.getByName("test").assets.srcDir("schemas")
+    }
     defaultConfig { minSdk = 26 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -13,10 +30,13 @@ android {
 dependencies {
     api(project(":core"))
     testImplementation("junit:junit:4.13.2")
-    if (providers.gradleProperty("arqsMaven").isPresent) {
+    if (withLibraries) {
         implementation("us.voidpoint.arqs:arqs-kotlin:0.1.1")
         implementation("us.voidpoint.arqs:arqs-e2ee-android:0.2.0-dev.2")
         implementation("androidx.room:room-runtime:2.7.2")
+        add("ksp", "androidx.room:room-compiler:2.7.2")
+        add("kspTest", "androidx.room:room-compiler:2.7.2")
+        testImplementation("org.robolectric:robolectric:4.16.1")
         modules {
             module("com.google.crypto.tink:tink") {
                 replacedBy("com.google.crypto.tink:tink-android", "Android runtime uses Tink Android")
@@ -25,6 +45,6 @@ dependencies {
     }
 }
 
-if (providers.gradleProperty("arqsMaven").isPresent) {
+if (withLibraries) {
     dependencyLocking { lockFile.set(file("libraries.lockfile")) }
 }
