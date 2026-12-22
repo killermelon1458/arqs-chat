@@ -3,7 +3,6 @@ package us.voidpoint.arqs.chat.runtime.transport
 import us.voidpoint.arqs.chat.core.ports.CarrierPacket
 import us.voidpoint.arqs.chat.core.ports.Delivery
 import us.voidpoint.arqs.chat.core.ports.LinkOffer
-import us.voidpoint.arqs.chat.core.ports.RouteLink
 import us.voidpoint.arqs.chat.core.ports.Submission
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportResult
@@ -16,9 +15,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,7 +38,7 @@ class ArqsTransportTest {
     @Test fun submitSerializesPacketAndMapsAccepted() = runBlocking {
         val server = TestServer()
         server.route("/register", 200, registerBody(nodeId, endpointA))
-        server.route("/packets", 200, "{\"result\":\"accepted\",\"packet_id\":\"$ENDPOINT_A\",\"delivery_id\":\"$ENDPOINT_B\"}")
+        server.routeDynamic("/packets", echoAckingPacketId("accepted"))
 
         val transport = enrollTransport(server, nodeName = "fixture")
         try {
@@ -71,7 +74,7 @@ class ArqsTransportTest {
     @Test fun submitMapsDuplicate() = runBlocking {
         val server = TestServer()
         server.route("/register", 200, registerBody(nodeId, endpointA))
-        server.route("/packets", 200, "{\"result\":\"duplicate\",\"packet_id\":\"$ENDPOINT_A\"}")
+        server.routeDynamic("/packets", echoAckingPacketId("duplicate"))
 
         val transport = enrollTransport(server)
         try {
@@ -84,7 +87,7 @@ class ArqsTransportTest {
         }
     }
 
-    @Test fun explicitAckSendsHandledStatus() = runBlocking {
+    @Test fun explicitAckSendsReceivedStatus() = runBlocking {
         val server = TestServer()
         server.route("/register", 200, registerBody(nodeId, endpointA))
         server.route("/packet_ack", 200, "{}")
@@ -98,7 +101,7 @@ class ArqsTransportTest {
             val req = requireNotNull(server.lastRequest("/packet_ack")) { "missing /packet_ack request" }
             assertEquals("POST", req.method)
             assertTrue(req.body!!.contains("\"delivery_id\":\"$deliveryId\""))
-            assertTrue(req.body!!.contains("\"status\":\"handled\""))
+            assertTrue(req.body!!.contains("\"status\":\"received\""))
         } finally {
             transport.close()
             server.close()
@@ -140,7 +143,6 @@ class ArqsTransportTest {
             val result = transport.requestLink(endpointA)
             val ok = result as TransportResult.Ok<LinkOffer>
             val offer = ok.value
-            assertTrue(offer is LinkOffer)
             assertEquals("ABCD1234", offer.code)
             assertNotNull(offer.expiresAtEpochSeconds)
 
@@ -153,7 +155,7 @@ class ArqsTransportTest {
         }
     }
 
-    @Test fun linkModeMismatchMapsToFalse() = runBlocking {
+    @Test fun linkModeMismatchMapsToInvalid() = runBlocking {
         val server = TestServer()
         server.route("/register", 200, registerBody(nodeId, endpointA))
         server.route("/links/redeem", 200, linkBody(endpointA, endpointB, "a_to_b"))
@@ -161,12 +163,7 @@ class ArqsTransportTest {
         val transport = enrollTransport(server)
         try {
             val result = transport.redeemLink("ABCD1234", endpointB)
-            val ok = result as TransportResult.Ok<RouteLink>
-            val link = ok.value
-            assertTrue(link is RouteLink)
-            assertFalse(link.bidirectional)
-            assertEquals(endpointA, link.from)
-            assertEquals(endpointB, link.to)
+            assertSame(TransportFailure.Invalid, (result as TransportResult.Failed).kind)
         } finally {
             transport.close()
             server.close()
@@ -203,17 +200,29 @@ class ArqsTransportTest {
         }
     }
 
-    @Test fun connectionLostMapsUncertainOrTemporary() = runBlocking {
+    @Test fun connectionLostSubmitMapsUncertain() = runBlocking {
         val server = TestServer()
         server.route("/register", 200, registerBody(nodeId, endpointA))
         server.stopNow()
 
-        val client = ArqsTransport(TransportConfig(server.baseUrl, "key", endpointA))
+        val client = ArqsTransport.testOnly(TransportConfig(server.baseUrl, "key", endpointA))
         try {
             val result = client.submit(packet(endpointA, endpointB))
-            assertTrue(result is TransportResult.Failed)
-            val kind = (result as TransportResult.Failed).kind
-            assertTrue(kind == TransportFailure.Temporary || kind == TransportFailure.Uncertain)
+            assertSame(TransportFailure.Uncertain, (result as TransportResult.Failed).kind)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test fun connectionLostPollMapsTemporary() = runBlocking {
+        val server = TestServer()
+        server.route("/register", 200, registerBody(nodeId, endpointA))
+        server.stopNow()
+
+        val client = ArqsTransport.testOnly(TransportConfig(server.baseUrl, "key", endpointA))
+        try {
+            val result = client.poll(waitSeconds = 0, limit = 5)
+            assertSame(TransportFailure.Temporary, (result as TransportResult.Failed).kind)
         } finally {
             client.close()
         }
@@ -250,6 +259,170 @@ class ArqsTransportTest {
         }
     }
 
+    @Test fun lostSubmitResponseMapsUncertainAndRetryIsIdempotent() = runBlocking {
+        val server = TestServer()
+        server.route("/register", 200, registerBody(nodeId, endpointA))
+        val attempts = AtomicInteger()
+        server.routeDynamic("/packets") { _, body ->
+            if (attempts.incrementAndGet() == 1) {
+                null // drop the response: the request was processed but the client never saw it
+            } else {
+                val sentId = Json.parseToJsonElement(body).jsonObject["packet_id"]?.jsonPrimitive?.content.orEmpty()
+                200 to "{\"result\":\"accepted\",\"packet_id\":\"$sentId\",\"delivery_id\":\"$ENDPOINT_B\"}"
+            }
+        }
+        val enrolled = runBlocking { enrollTestOnly(server.baseUrl) }
+        val success = enrolled as? EnrollmentResult.Success ?: error("enroll failed: $enrolled")
+        val transport = ArqsTransport.testOnly(success.outcome.config, timeoutSeconds = 2.0)
+        val packet = packet(endpointA, endpointB)
+        try {
+            val first = transport.submit(packet)
+            assertSame(TransportFailure.Uncertain, (first as TransportResult.Failed).kind)
+            val second = transport.submit(packet)
+            assertSame(Submission.Accepted, (second as TransportResult.Ok<Submission>).value)
+            val bodies = server.allRequests().filter { it.path == "/packets" }.map { it.body!! }
+            assertEquals(2, bodies.size)
+            assertEquals(bodies[0], bodies[1]) // retry sends a byte-identical body
+            assertTrue(bodies[0].contains("\"packet_id\":\"${packet.id}\"")) // stable packet UUID
+        } finally {
+            transport.close()
+            server.close()
+        }
+    }
+
+    @Test fun productionConstructionRejectsNonCanonicalOrPlaintextOrigin() {
+        listOf(
+            "http://127.0.0.1:1234", // plaintext
+            "https://user:pass@example.com", // userinfo
+            "https://example.com/?q=1", // query
+            "https://example.com/#frag", // fragment
+            "https://example.com/api", // path (not a bare origin)
+        ).forEach { origin ->
+            assertThrows(IllegalArgumentException::class.java) {
+                ArqsTransport(TransportConfig(origin, "k", endpointA))
+            }
+        }
+    }
+
+    @Test fun productionEnrollRejectsPlaintextOrNonCanonicalOrigin() = runBlocking {
+        val plaintext = enroll("http://127.0.0.1:1234", "fixture")
+        assertTrue(plaintext is EnrollmentResult.Failed)
+        assertSame(TransportFailure.Invalid, (plaintext as EnrollmentResult.Failed).failure)
+        val withPath = enroll("https://example.com/api", "fixture")
+        assertTrue(withPath is EnrollmentResult.Failed)
+        assertSame(TransportFailure.Invalid, (withPath as EnrollmentResult.Failed).failure)
+    }
+
+    @Test fun enrollTestOnlySanitizesHttpFailureWithoutBodyOrSecret() = runBlocking {
+        val server = TestServer()
+        server.route("/register", 401, "{\"detail\":\"api_key sk_live_SUPERSECRET revoked\"}")
+        val result = enrollTestOnly(server.baseUrl, "fixture")
+        assertTrue(result is EnrollmentResult.Failed)
+        val failed = result as EnrollmentResult.Failed
+        assertSame(TransportFailure.Unauthorized, failed.failure)
+        assertEquals("HTTP 401", failed.detail) // status only, no body/headers/credential
+        assertFalse(failed.detail!!.contains("SUPERSECRET"))
+        assertFalse(failed.detail!!.contains("sk_live"))
+    }
+
+    @Test fun transportConfigRedactsApiKey() {
+        val config = TransportConfig("https://example.com", "sk_live_SECRET", endpointA)
+        val rendered = config.toString()
+        assertFalse(rendered.contains("sk_live_SECRET"))
+        assertTrue(rendered.contains("<redacted>"))
+        assertTrue(rendered.contains("https://example.com"))
+    }
+
+    @Test fun testOnlyRejectsNonLoopbackPlaintextOrHttpsLoopback() {
+        listOf(
+            "http://example.com", // non-loopback plaintext
+            "http://10.0.0.5:1234", // non-loopback plaintext
+            "https://127.0.0.1:1234", // https is not the plaintext loopback fixture path
+        ).forEach { origin ->
+            assertThrows(IllegalArgumentException::class.java) {
+                ArqsTransport.testOnly(TransportConfig(origin, "k", endpointA))
+            }
+        }
+    }
+
+    @Test fun rateLimitedAndOversizeMapCorrectly() = runBlocking {
+        val limited = TestServer()
+        limited.route("/register", 200, registerBody(nodeId, endpointA))
+        limited.route("/packets", 429, "{}")
+        val t1 = enrollTransport(limited)
+        try {
+            assertSame(TransportFailure.RateLimited, (t1.submit(packet()) as TransportResult.Failed).kind)
+        } finally {
+            t1.close()
+            limited.close()
+        }
+        val oversize = TestServer()
+        oversize.route("/register", 200, registerBody(nodeId, endpointA))
+        oversize.route("/packets", 413, "{}")
+        val t2 = enrollTransport(oversize)
+        try {
+            assertSame(TransportFailure.Oversize, (t2.submit(packet()) as TransportResult.Failed).kind)
+        } finally {
+            t2.close()
+            oversize.close()
+        }
+    }
+
+    @Test fun echoedPacketIdMismatchIsNotAccepted() = runBlocking {
+        val server = TestServer()
+        server.route("/register", 200, registerBody(nodeId, endpointA))
+        server.route("/packets", 200, "{\"result\":\"accepted\",\"packet_id\":\"$ENDPOINT_B\",\"delivery_id\":\"$ENDPOINT_B\"}")
+        val transport = enrollTransport(server)
+        try {
+            val result = transport.submit(packet(endpointA, endpointB))
+            assertSame(TransportFailure.Invalid, (result as TransportResult.Failed).kind)
+        } finally {
+            transport.close()
+            server.close()
+        }
+    }
+
+    private fun mixedInboxBody(): String = """
+        {"deliveries":[
+         {"delivery_id":"44444444-4444-4444-4444-444444444444","destination_endpoint_id":"$ENDPOINT_A","queued_at":"2026-12-21T00:00:00Z","state":"delivered","packet":{"packet_id":"55555555-5555-5555-5555-555555555555","version":1,"from_endpoint_id":"$ENDPOINT_B","to_endpoint_id":"$ENDPOINT_A","headers":{"arqs_envelope":"v1","x-unknown":{"nested":true},"x-num":7},"body":"aGVsbG8=","data":{},"meta":{},"created_at":"2026-12-21T00:00:00Z"}},
+         {"delivery_id":"66666666-6666-6666-6666-666666666666","destination_endpoint_id":"$ENDPOINT_A","queued_at":"2026-12-21T00:00:01Z","state":"delivered","packet":{"packet_id":"77777777-7777-7777-7777-777777777777","version":1,"from_endpoint_id":"$ENDPOINT_B","to_endpoint_id":"$ENDPOINT_A","headers":{"required_str":"yes","required_num":3},"body":"eA==","data":{},"meta":{},"created_at":"2026-12-21T00:00:02Z"}}
+        ]}
+    """.trimIndent()
+
+    @Test fun pollMapsMixedMailboxWithoutAckingAndIsNodeScoped() = runBlocking {
+        val server = TestServer()
+        server.route("/register", 200, registerBody(nodeId, endpointA))
+        server.route("/inbox", 200, mixedInboxBody())
+        val transport = enrollTransport(server)
+        try {
+            val result = transport.poll(waitSeconds = 0, limit = 10)
+            val ok = result as TransportResult.Ok<List<Delivery>>
+            assertEquals(2, ok.value.size)
+            val byId = ok.value.associateBy { it.id }
+            val d1 = byId.getValue(UUID.fromString("44444444-4444-4444-4444-444444444444"))
+            val d2 = byId.getValue(UUID.fromString("66666666-6666-6666-6666-666666666666"))
+            // string headers kept; structured/unknown and numeric headers dropped (not converted, batch still OK)
+            assertEquals("v1", d1.packet.headers["arqs_envelope"])
+            assertFalse(d1.packet.headers.containsKey("x-unknown"))
+            assertFalse(d1.packet.headers.containsKey("x-num"))
+            assertEquals("yes", d2.packet.headers["required_str"])
+            assertFalse(d2.packet.headers.containsKey("required_num"))
+            // node-scoped: deliveries addressed to the local endpoint
+            assertEquals(endpointA, d1.packet.to)
+            assertEquals(endpointA, d2.packet.to)
+            // poll never ACKs
+            assertTrue(server.allRequests().none { it.path == "/packet_ack" })
+            // node-scoped credential used on /inbox
+            val inboxReq = server.allRequests().first { it.path == "/inbox" }
+            val apiKey = inboxReq.headers.entries.firstOrNull { it.key.equals("X-ARQS-API-Key", ignoreCase = true) }
+            assertNotNull(apiKey)
+            assertEquals("fixture-key", apiKey!!.value)
+        } finally {
+            transport.close()
+            server.close()
+        }
+    }
+
     private fun packet(from: UUID = endpointA, to: UUID = endpointB): CarrierPacket =
         CarrierPacket(
             id = UUID.randomUUID(),
@@ -262,12 +435,21 @@ class ArqsTransportTest {
         )
 
     private fun enrollTransport(server: TestServer, nodeName: String? = null): ArqsTransport {
-        val config = runBlocking { enroll(server.baseUrl, nodeName) }.config
-        return ArqsTransport.fromConfig(config)
+        val result = runBlocking { enrollTestOnly(server.baseUrl, nodeName) }
+        val success = result as? EnrollmentResult.Success
+            ?: error("enrollTestOnly failed: $result")
+        return ArqsTransport.testOnly(success.outcome.config)
     }
 
     private fun registerBody(nodeId: UUID, defaultEndpointId: UUID): String =
         "{\"node_id\":\"$nodeId\",\"api_key\":\"fixture-key\",\"default_endpoint_id\":\"$defaultEndpointId\"}"
+
+    /** /packets responder that echoes the actual sent packet_id so acceptance is trustworthy. */
+    private fun echoAckingPacketId(result: String): (String, String) -> Pair<Int, String> =
+        { _, body ->
+            val sentId = Json.parseToJsonElement(body).jsonObject["packet_id"]?.jsonPrimitive?.content.orEmpty()
+            200 to "{\"result\":\"$result\",\"packet_id\":\"$sentId\",\"delivery_id\":\"$ENDPOINT_B\"}"
+        }
 
     private fun linkCodeBody(sourceEndpointId: UUID, mode: String): String =
         "{\"link_code_id\":\"66666666-6666-6666-6666-666666666666\",\"code\":\"ABCD1234\"," +
@@ -294,6 +476,8 @@ class TestServer : AutoCloseable {
     private val server: HttpServer
     val baseUrl: String
     private val routes = java.util.concurrent.ConcurrentHashMap<String, RouteConfig>()
+    private val dynamicRoutes =
+        java.util.concurrent.ConcurrentHashMap<String, (String, String) -> Pair<Int, String>?>()
     private val requests = ConcurrentLinkedQueue<RecordedRequest>()
 
     init {
@@ -309,6 +493,10 @@ class TestServer : AutoCloseable {
         routes[path] = RouteConfig(status, body)
     }
 
+    fun routeDynamic(path: String, handler: (method: String, body: String) -> Pair<Int, String>?) {
+        dynamicRoutes[path] = handler
+    }
+
     fun stopNow() {
         server.stop(0)
     }
@@ -316,6 +504,8 @@ class TestServer : AutoCloseable {
     fun lastRequest(path: String): RecordedRequest? {
         return requests.filter { it.path == path }.lastOrNull()
     }
+
+    fun allRequests(): List<RecordedRequest> = requests.toList()
 
     override fun close() {
         server.stop(0)
@@ -325,15 +515,26 @@ class TestServer : AutoCloseable {
         val path = exchange.requestURI.path
         val method = exchange.requestMethod
         val body = exchange.requestBody.bufferedReader().use { it.readText() }
-        requests.add(RecordedRequest(method, path, body.takeIf { it.isNotEmpty() }))
+        val headers = exchange.requestHeaders.entries.associate { (k, v) -> k to (v.firstOrNull().orEmpty()) }
+        requests.add(RecordedRequest(method, path, body.takeIf { it.isNotEmpty() }, headers))
 
-        val config = routes[path] ?: RouteConfig(404, "{\"detail\":\"not found\"}")
-        config.count.incrementAndGet()
-        config.validate?.invoke(method, body)
-
-        val bytes = config.body.toByteArray(StandardCharsets.UTF_8)
+        val dynamic = dynamicRoutes[path]
+        val response: Pair<Int, String>? = if (dynamic != null) {
+            dynamic(method, body) // null = drop the response (request already recorded)
+        } else {
+            val config = routes[path] ?: RouteConfig(404, "{\"detail\":\"not found\"}")
+            config.count.incrementAndGet()
+            config.validate?.invoke(method, body)
+            config.status to config.body
+        }
+        val resp = response ?: run {
+            exchange.close() // drop the response: client sees a lost response
+            return
+        }
+        val (status, bodyText) = resp
+        val bytes = bodyText.toByteArray(StandardCharsets.UTF_8)
         exchange.responseHeaders.add("Content-Type", "application/json")
-        exchange.sendResponseHeaders(config.status, bytes.size.toLong())
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.use { it.write(bytes) }
     }
 
@@ -348,5 +549,6 @@ class TestServer : AutoCloseable {
         val method: String,
         val path: String,
         val body: String?,
+        val headers: Map<String, String> = emptyMap(),
     )
 }
