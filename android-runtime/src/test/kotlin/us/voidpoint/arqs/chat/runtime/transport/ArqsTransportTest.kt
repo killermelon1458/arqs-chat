@@ -14,12 +14,19 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertSame
@@ -155,15 +162,15 @@ class ArqsTransportTest {
         }
     }
 
-    @Test fun linkModeMismatchMapsToInvalid() = runBlocking {
+    @Test fun linkModeMismatchMapsToUncertain() = runBlocking {
         val server = TestServer()
         server.route("/register", 200, registerBody(nodeId, endpointA))
         server.route("/links/redeem", 200, linkBody(endpointA, endpointB, "a_to_b"))
 
         val transport = enrollTransport(server)
         try {
-            val result = transport.redeemLink("ABCD1234", endpointB)
-            assertSame(TransportFailure.Invalid, (result as TransportResult.Failed).kind)
+            val result = transport.redeemLink("ABCD1234", endpointA)
+            assertSame(TransportFailure.Uncertain, (result as TransportResult.Failed).kind)
         } finally {
             transport.close()
             server.close()
@@ -177,7 +184,7 @@ class ArqsTransportTest {
 
         val transport = enrollTransport(server)
         try {
-            val result = transport.redeemLink("ABCD1234", endpointB)
+            val result = transport.redeemLink("ABCD1234", endpointA)
             assertSame(TransportFailure.NotFound, (result as TransportResult.Failed).kind)
         } finally {
             transport.close()
@@ -185,7 +192,7 @@ class ArqsTransportTest {
         }
     }
 
-    @Test fun transientServerErrorMapsTemporary() = runBlocking {
+    @Test fun mutatingServerErrorMapsUncertain() = runBlocking {
         val server = TestServer()
         server.route("/register", 200, registerBody(nodeId, endpointA))
         server.route("/packets", 503, "{\"detail\":\"unavailable\"}")
@@ -193,7 +200,7 @@ class ArqsTransportTest {
         val transport = enrollTransport(server)
         try {
             val result = transport.submit(packet(endpointA, endpointB))
-            assertSame(TransportFailure.Temporary, (result as TransportResult.Failed).kind)
+            assertSame(TransportFailure.Uncertain, (result as TransportResult.Failed).kind)
         } finally {
             transport.close()
             server.close()
@@ -338,7 +345,7 @@ class ArqsTransportTest {
         val rendered = config.toString()
         assertFalse(rendered.contains("sk_live_SECRET"))
         assertTrue(rendered.contains("<redacted>"))
-        assertTrue(rendered.contains("https://example.com"))
+        assertFalse(rendered.contains("https://example.com"))
     }
 
     @Test fun testOnlyRejectsNonLoopbackPlaintextOrHttpsLoopback() {
@@ -383,7 +390,7 @@ class ArqsTransportTest {
         val transport = enrollTransport(server)
         try {
             val result = transport.submit(packet(endpointA, endpointB))
-            assertSame(TransportFailure.Invalid, (result as TransportResult.Failed).kind)
+            assertSame(TransportFailure.Uncertain, (result as TransportResult.Failed).kind)
         } finally {
             transport.close()
             server.close()
@@ -396,6 +403,54 @@ class ArqsTransportTest {
          {"delivery_id":"66666666-6666-6666-6666-666666666666","destination_endpoint_id":"$ENDPOINT_A","queued_at":"2026-12-21T00:00:01Z","state":"delivered","packet":{"packet_id":"77777777-7777-7777-7777-777777777777","version":1,"from_endpoint_id":"$ENDPOINT_B","to_endpoint_id":"$ENDPOINT_A","headers":{"required_str":"yes","required_num":3},"body":"eA==","data":{},"meta":{},"created_at":"2026-12-21T00:00:02Z"}}
         ]}
     """.trimIndent()
+
+    @Test fun guardedLinksAndSubmitDoNotReachTheServer() = runBlocking {
+        TestServer().use { server ->
+            server.route("/register", 200, registerBody(nodeId, endpointA))
+            enrollTransport(server).use { transport ->
+                assertEquals(TransportResult.Failed(TransportFailure.Invalid), transport.requestLink(endpointB))
+                assertEquals(TransportResult.Failed(TransportFailure.Invalid), transport.redeemLink("code", endpointB))
+                assertEquals(TransportResult.Failed(TransportFailure.Invalid), transport.submit(packet(endpointA, endpointA)))
+                assertNull(server.lastRequest("/links/request"))
+                assertNull(server.lastRequest("/links/redeem"))
+                assertNull(server.lastRequest("/packets"))
+            }
+        }
+    }
+
+    @Test fun enrollmentGuardsFixtureOriginAndReportsUnreadableResponse() = runBlocking {
+        val failed = enrollTestOnly("http://not-loopback.invalid") as EnrollmentResult.Failed
+        assertEquals(TransportFailure.Invalid, failed.failure)
+        TestServer().use { server ->
+            server.route("/register", 200, "{}")
+            val unreadable = enrollTestOnly(server.baseUrl) as EnrollmentResult.Failed
+            assertEquals(TransportFailure.Uncertain, unreadable.failure)
+        }
+    }
+
+    @Test fun cancellationOfAnInFlightPollPropagatesWithoutAck() = runBlocking {
+        TestServer().use { server ->
+            val started = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            server.route("/register", 200, registerBody(nodeId, endpointA))
+            server.routeDynamic("/inbox") { _, _ ->
+                started.complete(Unit)
+                release.await(5, TimeUnit.SECONDS)
+                null
+            }
+            enrollTransport(server).use { transport ->
+                val poll = async { transport.poll(0, 5) }
+                try {
+                    withTimeout(5_000) { started.await() }
+                    withTimeout(5_000) { poll.cancelAndJoin() }
+                    assertTrue(poll.isCancelled)
+                    assertNull(server.lastRequest("/packet_ack"))
+                } finally {
+                    release.countDown()
+                }
+            }
+        }
+    }
 
     @Test fun pollMapsMixedMailboxWithoutAckingAndIsNodeScoped() = runBlocking {
         val server = TestServer()

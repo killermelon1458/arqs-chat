@@ -12,6 +12,7 @@ import us.voidpoint.arqs.LinkCode
 import us.voidpoint.arqs.LinkMode
 import us.voidpoint.arqs.Link
 import us.voidpoint.arqs.NodeIdentity
+import us.voidpoint.arqs.TransportPolicy
 import us.voidpoint.arqs.chat.core.ports.CarrierPacket
 import us.voidpoint.arqs.chat.core.ports.Delivery
 import us.voidpoint.arqs.chat.core.ports.LinkOffer
@@ -40,7 +41,7 @@ data class TransportConfig(
     val defaultEndpointId: UUID,
 ) {
     override fun toString(): String =
-        "TransportConfig(origin=$origin, apiKey=<redacted>, defaultEndpointId=$defaultEndpointId)"
+        "TransportConfig(apiKey=<redacted>, defaultEndpointId=$defaultEndpointId)"
 }
 
 /**
@@ -78,25 +79,35 @@ class ArqsTransport private constructor(
 
     /** Production construction: binds a canonical HTTPS origin and credential. */
     constructor(config: TransportConfig) : this(
-        ARQSClient(requireCanonicalHttpsOrigin(config.origin), config.apiKey),
+        ARQSClient(
+            requireCanonicalHttpsOrigin(config.origin),
+            config.apiKey.also { require(it.isNotBlank()) { "Credential required" } },
+            transportPolicy = TransportPolicy.REQUIRE_HTTPS,
+            allowLocalHttpAuth = false,
+        ),
         config.defaultEndpointId,
     )
 
-    override suspend fun submit(packet: CarrierPacket): TransportResult<Submission> = attemptMutating {
-        val result = client.sendPacket(
-            fromEndpointId = packet.from,
-            toEndpointId = packet.to,
-            body = packet.base64Body.takeIf { it.isNotEmpty() },
-            headers = packet.headers.toJsonObject(),
-            ttlSeconds = packet.ttlSeconds?.toLong(),
-            packetId = packet.id,
-            version = packet.version,
-        )
-        // Never report acceptance for a different packet identity than we sent.
-        if (result.packetId != packet.id) {
-            throw ARQSProtocolError("Packet ID mismatch: sent ${packet.id}, server echoed ${result.packetId}")
+    override suspend fun submit(packet: CarrierPacket): TransportResult<Submission> {
+        if (packet.from != defaultEndpointId || packet.to == packet.from || packet.base64Body.isEmpty()) {
+            return TransportResult.Failed(TransportFailure.Invalid)
         }
-        submissionOf(result.result)
+        return attemptMutating {
+            val result = client.sendPacket(
+                fromEndpointId = packet.from,
+                toEndpointId = packet.to,
+                body = packet.base64Body.takeIf { it.isNotEmpty() },
+                headers = packet.headers.toJsonObject(),
+                ttlSeconds = packet.ttlSeconds?.toLong(),
+                packetId = packet.id,
+                version = packet.version,
+            )
+            // Never report acceptance for a different packet identity than we sent.
+            if (result.packetId != packet.id) {
+                throw ARQSProtocolError("Packet ID mismatch: sent ${packet.id}, server echoed ${result.packetId}")
+            }
+            submissionOf(result.result)
+        }
     }
 
     override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = attempt {
@@ -122,14 +133,20 @@ class ArqsTransport private constructor(
         Unit
     }
 
-    override suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer> = attemptMutating {
-        val code = client.requestLinkCode(endpoint, LinkMode.BIDIRECTIONAL)
-        validatedOffer(code, defaultEndpointId) ?: throw ARQSProtocolError("Link offer failed validation")
+    override suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer> {
+        if (endpoint != defaultEndpointId) return TransportResult.Failed(TransportFailure.Invalid)
+        return attemptMutating {
+            val code = client.requestLinkCode(endpoint, LinkMode.BIDIRECTIONAL)
+            validatedOffer(code, endpoint) ?: throw ARQSProtocolError("Link offer failed validation")
+        }
     }
 
-    override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> = attemptMutating {
-        val link = client.redeemLinkCode(code, endpoint)
-        validatedLink(link, endpoint) ?: throw ARQSProtocolError("Redeemed link failed validation")
+    override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
+        if (endpoint != defaultEndpointId || code.isBlank()) return TransportResult.Failed(TransportFailure.Invalid)
+        return attemptMutating {
+            val link = client.redeemLinkCode(code, endpoint)
+            validatedLink(link, endpoint) ?: throw ARQSProtocolError("Redeemed link failed validation")
+        }
     }
 
     override suspend fun listLinks(): TransportResult<List<RouteLink>> = attempt {
@@ -152,7 +169,7 @@ class ArqsTransport private constructor(
          * plaintext loopback origin and rejects non-loopback hosts so it cannot be used to
          * send credentials off-host in production.
          */
-        fun testOnly(config: TransportConfig, timeoutSeconds: Double = 30.0): ArqsTransport {
+        internal fun testOnly(config: TransportConfig, timeoutSeconds: Double = 30.0): ArqsTransport {
             require(isLoopbackPlaintextOrigin(config.origin)) {
                 "testOnly construction requires an http loopback origin"
             }
@@ -181,7 +198,7 @@ suspend fun enroll(origin: String, nodeName: String? = null): EnrollmentResult =
     enrollImpl(origin, nodeName, requireHttps = true)
 
 /** Test-only enrollment over an explicit loopback HTTP origin, for in-process fixtures. */
-suspend fun enrollTestOnly(origin: String, nodeName: String? = null): EnrollmentResult =
+internal suspend fun enrollTestOnly(origin: String, nodeName: String? = null): EnrollmentResult =
     enrollImpl(origin, nodeName, requireHttps = false)
 
 private suspend fun enrollImpl(origin: String, nodeName: String?, requireHttps: Boolean): EnrollmentResult {
@@ -191,7 +208,18 @@ private suspend fun enrollImpl(origin: String, nodeName: String?, requireHttps: 
             "origin must be a canonical https URL (no userinfo/query/fragment/path)",
         )
     }
-    val client = ARQSClient(origin)
+    if (!requireHttps && !isLoopbackPlaintextOrigin(origin)) {
+        return EnrollmentResult.Failed(TransportFailure.Invalid, "Fixture requires an HTTP loopback origin")
+    }
+    val client = try {
+        ARQSClient(
+            origin,
+            transportPolicy = if (requireHttps) TransportPolicy.REQUIRE_HTTPS else TransportPolicy.PREFER_HTTPS,
+            allowLocalHttpAuth = !requireHttps,
+        )
+    } catch (_: IllegalArgumentException) {
+        return EnrollmentResult.Failed(TransportFailure.Invalid, "Invalid origin")
+    }
     return try {
         val identity = client.register(nodeName)
         EnrollmentResult.Success(
@@ -200,16 +228,14 @@ private suspend fun enrollImpl(origin: String, nodeName: String?, requireHttps: 
     } catch (e: CancellationException) {
         throw e
     } catch (e: ARQSError) {
-        EnrollmentResult.Failed(e.toTransportFailure(), sanitizeDetail(e))
-    } catch (e: Throwable) {
-        throw e
+        EnrollmentResult.Failed(e.toMutatingFailure(), sanitizeDetail(e))
     } finally {
         client.close()
     }
 }
 
 /** Sanitized enrollment failure detail; never includes bodies, headers or credentials. */
-private fun sanitizeDetail(e: Throwable): String? = when (e) {
+private fun sanitizeDetail(e: ARQSError): String? = when (e) {
     is ARQSHTTPError -> "HTTP ${e.statusCode}" // no body, headers or credential
     else -> null
 }
@@ -219,7 +245,7 @@ private suspend fun <T> attempt(block: suspend () -> T): TransportResult<T> =
         TransportResult.Ok(block())
     } catch (e: CancellationException) {
         throw e
-    } catch (e: Throwable) {
+    } catch (e: ARQSError) {
         TransportResult.Failed(e.toTransportFailure())
     }
 
@@ -229,12 +255,18 @@ private suspend fun <T> attemptMutating(block: suspend () -> T): TransportResult
         TransportResult.Ok(block())
     } catch (e: CancellationException) {
         throw e
-    } catch (e: Throwable) {
-        val kind = if (e is ARQSConnectionError) TransportFailure.Uncertain else e.toTransportFailure()
-        TransportResult.Failed(kind)
+    } catch (e: ARQSError) {
+        TransportResult.Failed(e.toMutatingFailure())
     }
 
-private fun Throwable.toTransportFailure(): TransportFailure = when (this) {
+private fun ARQSError.toMutatingFailure(): TransportFailure = when (this) {
+    is ARQSConnectionError, is ARQSProtocolError -> TransportFailure.Uncertain
+    is ARQSResponseTooLargeError -> if (statusCode == 413) TransportFailure.Oversize else TransportFailure.Uncertain
+    is ARQSHTTPError -> if (statusCode in 500..599) TransportFailure.Uncertain else toTransportFailure()
+    else -> toTransportFailure()
+}
+
+private fun ARQSError.toTransportFailure(): TransportFailure = when (this) {
     is ARQSHTTPError -> when (statusCode) {
         400 -> TransportFailure.Invalid
         401, 403 -> TransportFailure.Unauthorized
@@ -284,7 +316,7 @@ private fun validatedOffer(code: LinkCode, localEndpoint: UUID): LinkOffer? = wh
 }
 
 private fun validatedLink(link: Link, localEndpoint: UUID): RouteLink? = when {
-    link.status != "active" -> null
+    link.status != "active" || link.endpointAId == link.endpointBId -> null
     link.mode != "bidirectional" -> null
     link.endpointAId != localEndpoint && link.endpointBId != localEndpoint -> null
     else -> RouteLink(link.linkId, link.endpointAId, link.endpointBId, true)
@@ -300,21 +332,23 @@ private fun parseOrigin(origin: String): URI? = try {
 
 private fun isCanonicalHttpsOrigin(origin: String): Boolean {
     val uri = parseOrigin(origin) ?: return false
-    if (uri.scheme?.lowercase() != "https") return false
-    if (uri.userInfo != null) return false
-    if (uri.rawQuery != null || uri.fragment != null) return false
-    // A canonical origin has no path segments (only empty or "/"), no userinfo, no query/fragment.
-    val path = uri.rawPath
-    if (path != null && path.isNotEmpty() && path != "/") return false
-    return !uri.host.isNullOrBlank()
+    return uri.scheme == "https" && hasOriginShape(uri)
 }
 
 private fun isLoopbackPlaintextOrigin(origin: String): Boolean {
     val uri = parseOrigin(origin) ?: return false
-    if (uri.scheme?.lowercase() != "http") return false
-    if (uri.userInfo != null) return false
+    if (uri.scheme != "http" || !hasOriginShape(uri)) return false
     val host = uri.host?.lowercase()?.let { h -> h.removePrefix("[").removeSuffix("]") } ?: return false
     return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+private fun hasOriginShape(uri: URI): Boolean {
+    val host = uri.host ?: return false
+    val port = uri.port
+    if (port != -1 && port !in 1..65535) return false
+    val authority = if (port == -1) host else "$host:$port"
+    return uri.rawAuthority == authority &&
+        uri.rawPath in listOf("", "/") && uri.rawQuery == null && uri.rawFragment == null
 }
 
 private fun requireCanonicalHttpsOrigin(origin: String): String {
