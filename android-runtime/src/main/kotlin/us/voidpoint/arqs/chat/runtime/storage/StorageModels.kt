@@ -1,0 +1,403 @@
+package us.voidpoint.arqs.chat.runtime.storage
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+enum class IdentityStatus {
+    Uninitialized,
+    Available,
+    TemporarilyUnavailable,
+    Lost,
+}
+
+enum class EnrollmentStatus {
+    Unconfigured,
+    Pending,
+    Active,
+    Unreachable,
+    Uncertain,
+}
+
+enum class ServerEnrollmentMode {
+    Public,
+    ProvisionRequired,
+}
+
+enum class ServerState {
+    Unconfigured,
+    Pending,
+    Active,
+    Unreachable,
+    Uncertain,
+    Retired,
+}
+
+enum class Trust {
+    Unverified,
+    Verified,
+    ReplacementRequired,
+    Revoked,
+}
+
+enum class RouteState {
+    Missing,
+    Pending,
+    Active,
+    Disconnected,
+    CleanupPending,
+    Revoked,
+}
+
+enum class Direction {
+    Incoming,
+    Outgoing,
+}
+
+enum class Evidence {
+    Queued,
+    ServerAccepted,
+    PeerAccepted,
+    Read,
+}
+
+enum class SendStatus {
+    Queued,
+    Sending,
+    Waiting,
+    Failed,
+    ConfirmationUnknown,
+    Settled,
+}
+
+enum class PairingState {
+    None,
+    InvitationPending,
+    Review,
+    ResponsePending,
+    Paired,
+    Expired,
+    Cancelled,
+}
+
+enum class OutboxKind {
+    Message,
+    Receipt,
+    Profile,
+}
+
+enum class OutboxState {
+    Pending,
+    Sending,
+    Sent,
+    Waiting,
+    Failed,
+    ConfirmationUnknown,
+    Terminal,
+}
+
+enum class ReceiptKind {
+    Delivered,
+    Read,
+}
+
+enum class ReceiptState {
+    Pending,
+    Sending,
+    Sent,
+    Failed,
+    Terminal,
+}
+
+enum class QuarantineState {
+    Pending,
+    Eligible,
+    Processing,
+    Expired,
+    Rejected,
+    Consumed,
+}
+
+enum class CleanupType {
+    RouteRetire,
+    ServerRetire,
+    ContactRemove,
+    QuarantineExpiry,
+    QuarantineCleanup,
+    Other,
+}
+
+enum class CleanupState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Terminal,
+}
+
+enum class Appearance {
+    System,
+    Light,
+    Dark,
+}
+
+@Entity(tableName = "installation")
+data class InstallationEntity(
+    @PrimaryKey val id: Int = 1,
+    val identityStatus: IdentityStatus,
+    val enrollmentStatus: EnrollmentStatus,
+    val displayName: String?,
+    val avatarRef: String?,
+    val displayNameRevision: Long,
+    val appearance: Appearance,
+    val accent: Int?,
+    val sendReadReceipts: Boolean,
+    val notificationPreviews: Boolean,
+    val activeServerId: Int?,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "contact",
+    indices = [
+        Index(value = ["activeIdentityId"], unique = true),
+        Index(value = ["conversationId"], unique = true),
+    ],
+)
+data class ContactEntity(
+    @PrimaryKey val id: String,
+    val identityId: String,
+    val activeIdentityId: String?,
+    val relationshipId: String?,
+    val conversationId: String,
+    val peerName: String?,
+    val sharedNameRevision: Long,
+    val nickname: String?,
+    val avatarRef: String?,
+    val trust: Trust,
+    val blocked: Boolean,
+    val muted: Boolean,
+    val pairingState: PairingState,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+    val retiredAtMs: Long?,
+)
+
+@Entity(
+    tableName = "conversation",
+    indices = [Index(value = ["contactId"], unique = true)],
+)
+data class ConversationEntity(
+    @PrimaryKey val id: String,
+    val contactId: String,
+    val draft: String?,
+    val draftReplyToId: String?,
+    val unreadCount: Int,
+    val muted: Boolean,
+    val lastMessageAtMs: Long?,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "message",
+    indices = [
+        Index(value = ["recipientIdentityId", "senderIdentityId", "id"], unique = true),
+        Index(value = ["conversationId", "localOrder"]),
+        Index(value = ["conversationId", "senderTimestampMs"]),
+    ],
+)
+data class MessageEntity(
+    @PrimaryKey(autoGenerate = true) val localOrder: Long = 0,
+    @ColumnInfo(name = "id") val messageId: String,
+    val conversationId: String,
+    val recipientIdentityId: String,
+    val senderIdentityId: String,
+    val direction: Direction,
+    val contentType: String,
+    val content: String,
+    val contentDigest: String,
+    val replyToId: String?,
+    val senderTimestampMs: Long,
+    val evidence: Evidence,
+    val sendStatus: SendStatus?,
+    val retryable: Boolean,
+    val failureReason: String?,
+    val acceptedAtMs: Long,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "message_dedup",
+    primaryKeys = ["recipientIdentityId", "senderIdentityId", "messageId"],
+    indices = [Index(value = ["messageId"])],
+)
+data class MessageDedupEntity(
+    val recipientIdentityId: String,
+    val senderIdentityId: String,
+    val messageId: String,
+    val contentDigest: String,
+    val localOrder: Long,
+    val createdAtMs: Long,
+)
+
+@Entity(
+    tableName = "message_tombstone",
+    primaryKeys = ["recipientIdentityId", "senderIdentityId", "messageId"],
+    indices = [Index(value = ["conversationId"])],
+)
+data class MessageTombstoneEntity(
+    val recipientIdentityId: String,
+    val senderIdentityId: String,
+    val messageId: String,
+    val conversationId: String,
+    val deletedAtMs: Long,
+    val deletionKind: String,
+    val reason: String?,
+)
+
+@Entity(
+    tableName = "outbox",
+    indices = [
+        Index(value = ["recipientIdentityId", "kind", "dedupeKey"], unique = true),
+        Index(value = ["state", "nextAttemptAtMs"]),
+    ],
+)
+data class OutboxItemEntity(
+    @PrimaryKey val id: String,
+    val kind: OutboxKind,
+    val conversationId: String?,
+    val recipientIdentityId: String?,
+    val routeId: String?,
+    val relationshipId: String?,
+    val generation: Long,
+    val dedupeKey: String,
+    val payload: ByteArray?,
+    val contentDigest: String?,
+    val state: OutboxState,
+    val attemptCount: Int,
+    val nextAttemptAtMs: Long?,
+    val lastError: String?,
+    val terminalReason: String?,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "outbox_attempt",
+    primaryKeys = ["outboxId", "attemptNumber"],
+    indices = [Index(value = ["outboxId", "submittedAtMs"])],
+)
+data class OutboxAttemptEntity(
+    val outboxId: String,
+    val attemptNumber: Int,
+    val packetId: String,
+    val envelope: ByteArray,
+    val serializedSubmission: String,
+    val submittedAtMs: Long,
+    val acceptanceEvidence: Evidence?,
+    val errorCode: String?,
+    val errorMessage: String?,
+    val terminal: Boolean,
+)
+
+@Entity(
+    tableName = "receipt_intent",
+    indices = [Index(value = ["recipientIdentityId", "kind", "targetMessageId"], unique = true)],
+)
+data class ReceiptIntentEntity(
+    @PrimaryKey val id: String,
+    val recipientIdentityId: String,
+    val kind: ReceiptKind,
+    val targetMessageId: String,
+    val conversationId: String,
+    val state: ReceiptState,
+    val attemptCount: Int,
+    val nextAttemptAtMs: Long?,
+    val lastError: String?,
+    val terminalReason: String?,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "server",
+    indices = [Index(value = ["activeKey"], unique = true)],
+)
+data class ServerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val origin: String,
+    val enrollmentMode: ServerEnrollmentMode,
+    val enrollmentState: ServerState,
+    val credentialRef: String,
+    val nodeEndpoint: String?,
+    val defaultEndpoint: String?,
+    val activeKey: String?,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+    val retiredAtMs: Long?,
+)
+
+@Entity(
+    tableName = "route",
+    indices = [
+        Index(value = ["linkId"], unique = true),
+        Index(value = ["activeKey"], unique = true),
+        Index(value = ["contactId"]),
+    ],
+)
+data class RouteEntity(
+    @PrimaryKey val id: String,
+    val linkId: String,
+    val contactId: String,
+    val serverId: Int,
+    val localEndpoint: String,
+    val remoteEndpoint: String,
+    val status: RouteState,
+    val generation: Long,
+    val activeKey: String?,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+    val retiredAtMs: Long?,
+)
+
+@Entity(
+    tableName = "quarantine",
+    indices = [Index(value = ["state", "deadlineMs"]), Index(value = ["contactId"])],
+)
+data class QuarantineEntity(
+    @PrimaryKey val id: String,
+    val envelope: ByteArray,
+    val sizeBytes: Int,
+    val contactId: String?,
+    val relationshipId: String?,
+    val receivedAtMs: Long,
+    val deadlineMs: Long,
+    val state: QuarantineState,
+    val terminal: Boolean,
+    val processedAtMs: Long?,
+    val lastError: String?,
+)
+
+@Entity(
+    tableName = "cleanup_task",
+    indices = [Index(value = ["state", "nextAttemptAtMs"])],
+)
+data class CleanupTaskEntity(
+    @PrimaryKey val id: String,
+    val type: CleanupType,
+    val targetKind: String,
+    val targetId: String,
+    val state: CleanupState,
+    val attemptCount: Int,
+    val nextAttemptAtMs: Long?,
+    val lastError: String?,
+    val terminalReason: String?,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+)
+
+data class QuarantineStatsEntity(
+    val count: Int,
+    val bytes: Int,
+)

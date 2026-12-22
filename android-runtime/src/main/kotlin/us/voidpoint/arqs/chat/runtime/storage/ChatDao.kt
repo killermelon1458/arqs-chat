@@ -1,0 +1,264 @@
+package us.voidpoint.arqs.chat.runtime.storage
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+
+@Dao
+interface AppDao {
+    @Query("SELECT * FROM installation WHERE id = 1")
+    fun installation(): InstallationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertInstallation(entity: InstallationEntity)
+
+    @Update
+    fun updateInstallation(entity: InstallationEntity): Int
+
+    @Query("SELECT * FROM contact WHERE id = :id")
+    fun contact(id: String): ContactEntity?
+
+    @Query("SELECT * FROM contact WHERE activeIdentityId = :identityId LIMIT 1")
+    fun contactByActiveIdentity(identityId: String): ContactEntity?
+
+    @Query("SELECT * FROM contact WHERE retiredAtMs IS NULL ORDER BY updatedAtMs DESC, id ASC")
+    fun activeContacts(): List<ContactEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertContact(entity: ContactEntity)
+
+    @Update
+    fun updateContact(entity: ContactEntity): Int
+
+    @Query(
+        "UPDATE contact SET activeIdentityId = NULL, retiredAtMs = :retiredAtMs, updatedAtMs = :updatedAtMs " +
+            "WHERE id = :id AND activeIdentityId IS NOT NULL",
+    )
+    fun retireContact(id: String, retiredAtMs: Long, updatedAtMs: Long): Int
+
+    @Query("SELECT * FROM conversation WHERE id = :id")
+    fun conversation(id: String): ConversationEntity?
+
+    @Query("SELECT * FROM conversation WHERE contactId = :contactId LIMIT 1")
+    fun conversationByContact(contactId: String): ConversationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertConversation(entity: ConversationEntity)
+
+    @Update
+    fun updateConversation(entity: ConversationEntity): Int
+
+    @Query(
+        "UPDATE conversation SET draft = :draft, draftReplyToId = :draftReplyToId, updatedAtMs = :updatedAtMs " +
+            "WHERE id = :id",
+    )
+    fun saveDraft(
+        id: String,
+        draft: String?,
+        draftReplyToId: String?,
+        updatedAtMs: Long,
+    ): Int
+
+    @Query("UPDATE conversation SET unreadCount = :unreadCount, updatedAtMs = :updatedAtMs WHERE id = :id")
+    fun setUnread(id: String, unreadCount: Int, updatedAtMs: Long): Int
+
+    @Query("UPDATE conversation SET muted = :muted, updatedAtMs = :updatedAtMs WHERE id = :id")
+    fun setMuted(id: String, muted: Boolean, updatedAtMs: Long): Int
+
+    @Query("DELETE FROM conversation WHERE id = :id")
+    fun deleteConversation(id: String): Int
+}
+
+@Dao
+interface MessageDao {
+    @Insert
+    fun insertMessage(entity: MessageEntity): Long
+
+    @Update
+    fun updateMessage(entity: MessageEntity): Int
+
+    @Query("SELECT * FROM message WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId AND id = :messageId LIMIT 1")
+    fun message(recipientIdentityId: String, senderIdentityId: String, messageId: String): MessageEntity?
+
+    @Query("SELECT * FROM message WHERE localOrder = :localOrder")
+    fun messageByOrder(localOrder: Long): MessageEntity?
+
+    @Query(
+        "SELECT * FROM message WHERE conversationId = :conversationId AND localOrder < :beforeOrder " +
+            "ORDER BY localOrder DESC LIMIT :limit",
+    )
+    fun pageBefore(conversationId: String, beforeOrder: Long, limit: Int): List<MessageEntity>
+
+    @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY localOrder ASC")
+    fun history(conversationId: String): List<MessageEntity>
+
+    @Query(
+        "SELECT * FROM message WHERE conversationId = :conversationId AND localOrder > :afterOrder " +
+            "ORDER BY localOrder ASC LIMIT :limit",
+    )
+    fun pageAfter(conversationId: String, afterOrder: Long, limit: Int): List<MessageEntity>
+
+    @Query("SELECT * FROM message_tombstone WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId AND messageId = :messageId LIMIT 1")
+    fun tombstone(recipientIdentityId: String, senderIdentityId: String, messageId: String): MessageTombstoneEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertTombstone(entity: MessageTombstoneEntity)
+
+    @Query("DELETE FROM message WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId AND id = :messageId")
+    fun deleteMessage(recipientIdentityId: String, senderIdentityId: String, messageId: String): Int
+
+    @Query("SELECT * FROM message_dedup WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId AND messageId = :messageId LIMIT 1")
+    fun dedup(
+        recipientIdentityId: String,
+        senderIdentityId: String,
+        messageId: String,
+    ): MessageDedupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertDedup(entity: MessageDedupEntity)
+
+    @Query("SELECT * FROM message_dedup WHERE recipientIdentityId = :recipientIdentityId AND senderIdentityId = :senderIdentityId ORDER BY createdAtMs ASC")
+    fun dedupForSender(recipientIdentityId: String, senderIdentityId: String): List<MessageDedupEntity>
+}
+
+@Dao
+interface OutboxDao {
+    @Query("SELECT * FROM outbox WHERE id = :id")
+    fun outbox(id: String): OutboxItemEntity?
+
+    @Query("SELECT * FROM outbox WHERE recipientIdentityId = :recipientIdentityId AND kind = :kind AND dedupeKey = :dedupeKey LIMIT 1")
+    fun outboxDedupe(
+        recipientIdentityId: String?,
+        kind: String,
+        dedupeKey: String,
+    ): OutboxItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertOutbox(entity: OutboxItemEntity)
+
+    @Update
+    fun updateOutbox(entity: OutboxItemEntity): Int
+
+    @Insert
+    fun insertAttempt(entity: OutboxAttemptEntity)
+
+    @Update
+    fun updateAttempt(entity: OutboxAttemptEntity): Int
+
+    @Query("SELECT * FROM outbox_attempt WHERE outboxId = :outboxId AND attemptNumber = :attemptNumber LIMIT 1")
+    fun attempt(outboxId: String, attemptNumber: Int): OutboxAttemptEntity?
+
+    @Query("SELECT MAX(attemptNumber) FROM outbox_attempt WHERE outboxId = :outboxId")
+    fun latestAttemptNumber(outboxId: String): Int?
+
+    @Query("SELECT * FROM outbox_attempt WHERE outboxId = :outboxId ORDER BY attemptNumber ASC")
+    fun attempts(outboxId: String): List<OutboxAttemptEntity>
+
+    @Query(
+        "SELECT * FROM outbox WHERE state IN ('Pending', 'Waiting') " +
+            "AND (nextAttemptAtMs IS NULL OR nextAttemptAtMs <= :nowMs) " +
+            "ORDER BY COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
+    )
+    fun due(nowMs: Long, limit: Int): List<OutboxItemEntity>
+
+    @Query("SELECT * FROM receipt_intent WHERE id = :id")
+    fun receiptIntent(id: String): ReceiptIntentEntity?
+
+    @Query("SELECT * FROM receipt_intent WHERE recipientIdentityId = :recipientIdentityId AND kind = :kind AND targetMessageId = :targetMessageId LIMIT 1")
+    fun receiptIntentFor(
+        recipientIdentityId: String,
+        kind: String,
+        targetMessageId: String,
+    ): ReceiptIntentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertReceiptIntent(entity: ReceiptIntentEntity)
+
+    @Update
+    fun updateReceiptIntent(entity: ReceiptIntentEntity): Int
+
+    @Query(
+        "SELECT * FROM receipt_intent WHERE state IN ('Pending', 'Sending') " +
+            "AND (nextAttemptAtMs IS NULL OR nextAttemptAtMs <= :nowMs) " +
+            "ORDER BY COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
+    )
+    fun dueReceipts(nowMs: Long, limit: Int): List<ReceiptIntentEntity>
+}
+
+@Dao
+interface TransportDao {
+    @Query("SELECT * FROM server WHERE id = :id")
+    fun server(id: Int): ServerEntity?
+
+    @Query("SELECT * FROM server WHERE activeKey IS NOT NULL LIMIT 1")
+    fun activeServer(): ServerEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertServer(entity: ServerEntity)
+
+    @Update
+    fun updateServer(entity: ServerEntity): Int
+
+    @Query(
+        "UPDATE server SET activeKey = NULL, retiredAtMs = :retiredAtMs, updatedAtMs = :updatedAtMs " +
+            "WHERE id = :id AND activeKey IS NOT NULL",
+    )
+    fun retireServer(id: Int, retiredAtMs: Long, updatedAtMs: Long): Int
+
+    @Query("SELECT * FROM route WHERE id = :id")
+    fun route(id: String): RouteEntity?
+
+    @Query("SELECT * FROM route WHERE contactId = :contactId AND activeKey IS NOT NULL LIMIT 1")
+    fun activeRoute(contactId: String): RouteEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRoute(entity: RouteEntity)
+
+    @Update
+    fun updateRoute(entity: RouteEntity): Int
+
+    @Query(
+        "UPDATE route SET activeKey = NULL, retiredAtMs = :retiredAtMs, updatedAtMs = :updatedAtMs " +
+            "WHERE id = :id AND activeKey IS NOT NULL",
+    )
+    fun retireRoute(id: String, retiredAtMs: Long, updatedAtMs: Long): Int
+
+    @Query("SELECT * FROM quarantine WHERE id = :id")
+    fun quarantine(id: String): QuarantineEntity?
+
+    @Query("SELECT COUNT(*) AS count, COALESCE(SUM(sizeBytes), 0) AS bytes FROM quarantine")
+    fun quarantineStats(): QuarantineStatsEntity
+
+    @Query(
+        "SELECT * FROM quarantine WHERE deadlineMs <= :nowMs " +
+            "ORDER BY deadlineMs ASC LIMIT :limit",
+    )
+    fun expiredQuarantine(nowMs: Long, limit: Int): List<QuarantineEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertQuarantine(entity: QuarantineEntity)
+
+    @Update
+    fun updateQuarantine(entity: QuarantineEntity): Int
+
+    @Query("DELETE FROM quarantine WHERE id IN (:ids)")
+    fun deleteQuarantine(ids: List<String>): Int
+
+    @Query("SELECT * FROM cleanup_task WHERE id = :id")
+    fun cleanupTask(id: String): CleanupTaskEntity?
+
+    @Query(
+        "SELECT * FROM cleanup_task WHERE state IN ('Pending', 'Failed') " +
+            "AND (nextAttemptAtMs IS NULL OR nextAttemptAtMs <= :nowMs) " +
+            "ORDER BY COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
+    )
+    fun dueCleanup(nowMs: Long, limit: Int): List<CleanupTaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertCleanupTask(entity: CleanupTaskEntity)
+
+    @Update
+    fun updateCleanupTask(entity: CleanupTaskEntity): Int
+}
