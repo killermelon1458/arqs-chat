@@ -28,4 +28,21 @@ The library profile checks Gradle resolution, AAR metadata, manifest merge, dupl
 
 ## Live qualification
 
-Before NETQ or INT, obtain an authorized disposable server origin and version, enrollment/quota policy, test identities and explicit permission for qualification. Measure packet byte accounting including envelope/base64/JSON, TTL bounds and effective expiry, duplicate and error behavior, and link expiry/cancel/revoke semantics. Use two disposable identities and record cleanup. No production origin, credentials, packet dumps, destructive tests or load tests. Record device availability separately and follow Android coordination rules before touching any device.
+The owner authorized ordinary ARQS Chat transport qualification on the shared development/testing service `https://arqs.voidpoint.us` on 2026-12-22. This is a standing authorization; do not provision another server for routine qualification. Use only the pinned client's documented HTTPS public-enrollment operation (`register`) and the service's supported link, packet, ACK, endpoint and identity-deletion operations. Do not use the unbuilt private-enrollment flow. A read-only `GET /health` returned `{"status":"ok"}` on 2026-12-22; this response did not identify a server version, so record the version as unknown unless an approved documented source supplies it.
+
+Use two or more dedicated, clearly identifiable server-created test identities, named with an `arqs-chat-netq-<run-id>` prefix, and create routes only between those identities. Do not use personal or production identities or interact with unrelated resources. Measure packet accounting including envelope/Base64/JSON, observed TTL bounds and expiry, duplicate/lost-response behavior, link mode/expiry, cleanup results and sanitized error categories. Keep tests bounded to the task's stated boundary cases; no destructive server-wide tests, resource-exhaustion tests, load tests, configuration changes or restarts.
+
+Before any resource is created, maintain `$HOME/logs/arqs-chat/NETQ/cleanup-inventory.json` outside Git. Restrict its directory to mode `0700` and the inventory to `0600`. Record the run and intended unique identity label before enrollment, then immediately persist returned node credentials and identifiers, created endpoints/routes/link IDs, packet IDs and delivery IDs as they are created. The inventory is the only permitted local persistence for those cleanup credentials; never print them, commit them, include them in Kilo/Gradle logs, or copy them into reports. Preserve the inventory across interruption and record any outstanding cleanup in the task handoff. Do not mark NETQ complete while any task-owned resource remains or cleanup is uncertain.
+
+At conclusion, ACK only recorded test deliveries, revoke only recorded test links, delete only test-created endpoints when needed, and delete only the dedicated test identities using the supported identity-deletion operation. Reconcile its reported endpoint/link/route/code/packet/delivery counts with the inventory. Preserve the inventory until cleanup is verified. If a necessary cleanup operation is unavailable or scope cannot be proven to affect only recorded test resources, stop and escalate before further mutation.
+
+Coordinator-run live command after the test class is implemented:
+
+```bash
+ARQS_NETQ_LIVE=true \
+ARQS_NETQ_INVENTORY="$HOME/logs/arqs-chat/NETQ/cleanup-inventory.json" \
+./gradlew --offline --no-daemon --max-workers=1 -ParqsMaven="$CHAT_MAVEN" \
+  :android-runtime:testDebugUnitTest --tests '*NetQServerQualificationTest'
+```
+
+Serialize this substantial Gradle run with PAIR builds. Record actual observed results, unknowns, cleanup confirmation and test level; never record credentials, raw pairing codes, packet bodies or unrelated server data. Device availability remains separate and follows Android coordination rules.
