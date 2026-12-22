@@ -9,37 +9,29 @@ import us.voidpoint.arqs.chat.core.ports.CodecResult
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
-import java.nio.charset.CharsetEncoder
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.time.format.DateTimeParseException
 import java.util.UUID
 
 const val WIRE_VERSION = 1
 private val UTF8 = StandardCharsets.UTF_8
 
-private val ENCODER: CharsetEncoder = UTF8.newEncoder().apply {
-    onMalformedInput(CodingErrorAction.REPORT)
-    onUnmappableCharacter(CodingErrorAction.REPORT)
-}
-private val DECODER = UTF8.newDecoder().apply {
-    onMalformedInput(CodingErrorAction.REPORT)
-    onUnmappableCharacter(CodingErrorAction.REPORT)
-}
-
 private val JSON_WHITESPACE = setOf(' ', '\t', '\n', '\r')
 private val HEX = "0123456789abcdef"
+private const val MAX_NESTING = 64
 
 class ChatCodecImpl : ChatCodec {
     override fun encode(event: ChatEvent, limits: CodecLimits): CodecResult<ByteArray> {
         return try {
             validateContent(event.content)
-            val bytes = buildJson(event)
+            val bytes = buildJson(event, limits.maxBytes)
             if (bytes.size > limits.maxBytes) CodecResult.Rejected(CodecError.Oversize)
             else CodecResult.Value(bytes)
         } catch (e: CodecFailure) {
             CodecResult.Rejected(e.error)
-        } catch (e: Throwable) {
+        } catch (_: CharacterCodingException) {
             CodecResult.Rejected(CodecError.Invalid)
         }
     }
@@ -49,18 +41,21 @@ class ChatCodecImpl : ChatCodec {
             if (bytes.size > limits.maxBytes) {
                 CodecResult.Rejected(CodecError.Oversize)
             } else {
-                val text = DECODER.decode(ByteBuffer.wrap(bytes)).toString()
-                val json = Parser(text, limits.maxDepth).parse()
+                val text = UTF8.newDecoder().apply {
+                    onMalformedInput(CodingErrorAction.REPORT)
+                    onUnmappableCharacter(CodingErrorAction.REPORT)
+                }.decode(ByteBuffer.wrap(bytes)).toString()
+                val json = Parser(text, minOf(limits.maxDepth, MAX_NESTING)).parse()
                 validate(json)
             }
         } catch (e: CodecFailure) {
             CodecResult.Rejected(e.error)
-        } catch (e: Throwable) {
+        } catch (_: CharacterCodingException) {
             CodecResult.Rejected(CodecError.Invalid)
         }
     }
 
-    private fun buildJson(event: ChatEvent): ByteArray {
+    private fun buildJson(event: ChatEvent, maxBytes: Int): ByteArray {
         val sb = StringBuilder()
         sb.append('{')
         writeField(sb, "v")
@@ -86,7 +81,7 @@ class ChatCodecImpl : ChatCodec {
             is ChatContent.Text -> {
                 writeString(sb, "text")
                 sb.append(':')
-                writeString(sb, content.text)
+                writeString(sb, content.text, maxBytes)
                 content.replyTo?.let {
                     sb.append(',')
                     writeField(sb, "reply_to")
@@ -125,7 +120,7 @@ class ChatCodecImpl : ChatCodec {
             is ChatContent.Text -> if (content.text.isEmpty()) throw CodecFailure(CodecError.Invalid)
             is ChatContent.Profile -> {
                 if (content.revision < 0) throw CodecFailure(CodecError.Invalid)
-                if (content.displayName.isEmpty()) throw CodecFailure(CodecError.Invalid)
+                if (content.displayName.length !in 1..256) throw CodecFailure(CodecError.Invalid)
                 if (utf8ByteCount(content.displayName) > 256) throw CodecFailure(CodecError.Invalid)
             }
             is ChatContent.Receipt -> Unit
@@ -177,7 +172,7 @@ class ChatCodecImpl : ChatCodec {
         CodecResult.Value(event)
     } catch (e: CodecFailure) {
         CodecResult.Rejected(e.error)
-    } catch (e: Throwable) {
+    } catch (_: DateTimeParseException) {
         CodecResult.Rejected(CodecError.Invalid)
     }
 
@@ -203,9 +198,11 @@ class ChatCodecImpl : ChatCodec {
         sb.append('"')
     }
 
-    private fun writeString(sb: StringBuilder, value: String) {
+    private fun writeString(sb: StringBuilder, value: String, maxBytes: Int = Int.MAX_VALUE) {
         sb.append('"')
         for (ch in value) {
+            // Each UTF-16 code unit contributes at least one byte to valid UTF-8 output.
+            if (sb.length >= maxBytes) throw CodecFailure(CodecError.Oversize)
             when (ch) {
                 '"' -> sb.append("\\\"")
                 '\\' -> sb.append("\\\\")
@@ -222,7 +219,10 @@ class ChatCodecImpl : ChatCodec {
     }
 
     private fun strictUtf8(text: String): ByteArray {
-        val buffer = ENCODER.encode(CharBuffer.wrap(text))
+        val buffer = UTF8.newEncoder().apply {
+            onMalformedInput(CodingErrorAction.REPORT)
+            onUnmappableCharacter(CodingErrorAction.REPORT)
+        }.encode(CharBuffer.wrap(text))
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
         return bytes
@@ -401,11 +401,27 @@ private class Parser(private val source: String, private val maxDepth: Int) {
     private fun number(): Json.Num {
         val start = pos
         if (peek() == '-') pos++
-        if (pos >= n || !source[pos].isDigit()) throw CodecFailure(CodecError.Invalid)
-        if (source[pos] == '0' && pos + 1 < n && source[pos + 1].isDigit()) throw CodecFailure(CodecError.Invalid)
-        while (pos < n && source[pos].isDigit()) pos++
-        if (pos < n && source[pos] in setOf('.', 'e', 'E')) throw CodecFailure(CodecError.Invalid)
+        if (peek() == '0') {
+            pos++
+            if (peek() in '0'..'9') throw CodecFailure(CodecError.Invalid)
+        } else {
+            digits()
+        }
+        if (peek() == '.') {
+            pos++
+            digits()
+        }
+        if (peek() == 'e' || peek() == 'E') {
+            pos++
+            if (peek() == '+' || peek() == '-') pos++
+            digits()
+        }
         return Json.Num(source.substring(start, pos))
+    }
+
+    private fun digits() {
+        if (peek() !in '0'..'9') throw CodecFailure(CodecError.Invalid)
+        while (peek() in '0'..'9') pos++
     }
 
     private fun literal(text: String, value: Json): Json {

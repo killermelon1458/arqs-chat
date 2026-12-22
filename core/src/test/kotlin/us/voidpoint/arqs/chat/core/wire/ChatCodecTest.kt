@@ -21,6 +21,52 @@ class ChatCodecTest {
     private val TIGHT = CodecLimits(100, 16)
     private val CODEC: ChatCodec = createChatCodec()
 
+    @Test
+    fun checksNumericExtensionsAndKeepsIntegerFieldsStrict() {
+        val payload = resourceBytes("text.json").toString(Charsets.UTF_8)
+        fun withExtension(number: String) =
+            ("{\"extension\":$number," + payload.drop(1)).toByteArray()
+        assertTrue(CODEC.decode(withExtension("-1.5e+2"), LIMITS) is CodecResult.Value<*>)
+        for (malformed in listOf("01", "1.", "1e+", "١")) {
+            assertEquals(CodecResult.Rejected(CodecError.Invalid), CODEC.decode(withExtension(malformed), LIMITS))
+        }
+        assertEquals(
+            CodecResult.Rejected(CodecError.Invalid),
+            CODEC.decode(payload.replace("\"v\":1", "\"v\":1.0").toByteArray(), LIMITS),
+        )
+    }
+
+    @Test
+    fun depthCeilingAppliesEvenToLargeCallerLimits() {
+        val payload = resourceBytes("text.json").toString(Charsets.UTF_8)
+        val nested = "{\"extension\":" + "[".repeat(256) + "0" + "]".repeat(256) + "," + payload.drop(1)
+        assertEquals(
+            CodecResult.Rejected(CodecError.Invalid),
+            CODEC.decode(nested.toByteArray(), CodecLimits(10_000, Int.MAX_VALUE)),
+        )
+    }
+
+    @Test
+    fun charsetConversionDoesNotShareStateBetweenCalls() {
+        val expected = resourceBytes("unicode.json")
+        val event = decodeOk("unicode.json")
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val checks = (1..4).map {
+                workers.submit {
+                    repeat(100) {
+                        val bytes = (CODEC.encode(event, LIMITS) as CodecResult.Value<ByteArray>).value
+                        org.junit.Assert.assertArrayEquals(expected, bytes)
+                        assertEquals(CodecResult.Value(event), CODEC.decode(bytes, LIMITS))
+                    }
+                }
+            }
+            checks.forEach { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+        } finally {
+            workers.shutdownNow()
+        }
+    }
+
     private fun id(digits: String): UUID = UUID.fromString("00000000-0000-0000-0000-00000000$digits")
     private fun instant(text: String): Instant = Instant.parse(text)
 
