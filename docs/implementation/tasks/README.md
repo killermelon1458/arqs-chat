@@ -7,9 +7,9 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | ID | Direct prerequisites | Status / blocker | Implementation and review |
 | --- | --- | --- | --- |
 | [FND](FND.md) | Owner Gate B authorization | Accepted · revision above | Coordinator |
-| [WIRE](WIRE.md) | FND | Review · follow-up at `4eccef9` | Free/local worker; protocol review |
-| [NET](NET.md) | FND | Review · follow-up at `bc11dc2` | Free/local worker; independent transport review |
-| [DB](DB.md) | FND | Review · follow-up at `1d3a550` | Persistence worker; independent durability review |
+| [WIRE](WIRE.md) | FND | Accepted · `b5d2cd4298e44a05c29cd2bd287660966e5ecdf2` | Free/local worker; protocol review |
+| [NET](NET.md) | FND | In progress · free-worker follow-up from `4481d14` | Free/local worker; independent transport review |
+| [DB](DB.md) | FND | In progress · quarantine correction from `1d3a550` | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Blocked · NET and authorized disposable server | Transport worker; independent transport review |
 | [PAIR](PAIR.md) | DB, NET | Blocked · prerequisites and route-only design review | Security integration worker; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
@@ -29,7 +29,7 @@ git worktree add -b "task/${TASK}" "/home/obtuse/git-worktrees/arqs-chat-${TASK}
 git -C "/home/obtuse/git-worktrees/arqs-chat-${TASK}" status --short --branch
 ```
 
-WIRE, NET and DB now use the standard locations. Preserve their worktrees and branches while under review. After acceptance, verify that the worker checkout is clean, the branch tip is preserved in local integration and the combined suite passes. Check for untracked or ignored user artifacts before removing the worktree. Use ordinary `git worktree remove` after these checks.
+NET and DB use the standard locations. Preserve their worktrees and branches while under review. After acceptance, verify that the worker checkout is clean, the branch tip is preserved in local integration and the combined suite passes. Check for untracked or ignored user artifacts before removing the worktree. Use ordinary `git worktree remove` after these checks.
 
 Record the worker, base, submitted head, actual validation and accepted integration revision here. WIRE and NET corrections can proceed concurrently. Downstream prerequisites remain unsatisfied during review.
 
@@ -46,3 +46,8 @@ DB execution base is `1f125110e6d079cce488f6553d80f6f96d04364e`. The coordinator
 ## Second submission review
 
 The combined clean offline check of the three submitted revisions passed 76 tests and APK assembly. WIRE still needed numeric extension parsing and thread-safe charset conversion. NET and DB follow-ups are scoped in their task pages. DB's lockfile adds KSP configuration coverage without changing module coordinates. Independent offline lock regeneration produced the same file, so the coordinator approved that generated delta for DB integration. Three further regression checks failed: malformed enrollment URI handling, quarantine byte accounting, and retention of terminal custody markers. Worker test counts establish the baseline only. Prioritize the remaining regressions before accepting revisions.
+
+
+WIRE was integrated after the coordinator completed the partial Kilo patch and verified numeric extension parsing, effective nesting bounds and concurrent charset conversion. Combined validation on the integrated revision passed 34 codec tests, 3 contract tests, the API 26 Room fixture and APK assembly. The WIRE worktree was clean and removed after verifying the accepted branch and files are preserved on main.
+
+Direct Auto Free qualification completed on the narrow NET malformed-URI correction at `4481d14`. The non-interactive command exited 0 under the existing permission configuration. The earlier WIRE attempt timed out with a partial edit; the qualification did not establish reliable completion of larger tasks.
