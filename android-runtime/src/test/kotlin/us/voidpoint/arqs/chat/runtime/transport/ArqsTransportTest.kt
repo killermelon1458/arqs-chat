@@ -313,6 +313,14 @@ class ArqsTransportTest {
         assertSame(TransportFailure.Invalid, (withPath as EnrollmentResult.Failed).failure)
     }
 
+    @Test fun enrollRejectsInvalidOriginSyntaxWithoutIo() = runBlocking {
+        val result = enroll("https://invalid host")
+        val failed = result as? EnrollmentResult.Failed
+            ?: error("expected EnrollmentResult.Failed, got $result")
+        assertSame(TransportFailure.Invalid, failed.failure)
+        assertEquals("origin must be a canonical https URL (no userinfo/query/fragment/path)", failed.detail)
+    }
+
     @Test fun enrollTestOnlySanitizesHttpFailureWithoutBodyOrSecret() = runBlocking {
         val server = TestServer()
         server.route("/register", 401, "{\"detail\":\"api_key sk_live_SUPERSECRET revoked\"}")

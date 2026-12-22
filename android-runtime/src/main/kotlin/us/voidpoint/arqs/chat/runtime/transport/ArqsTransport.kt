@@ -22,6 +22,7 @@ import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 import java.io.Closeable
 import java.net.URI
+import java.net.URISyntaxException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
@@ -292,6 +293,8 @@ private fun validatedLink(link: Link, localEndpoint: UUID): RouteLink? = when {
 private fun parseOrigin(origin: String): URI? = try {
     URI(origin)
 } catch (_: IllegalArgumentException) {
+    null
+} catch (_: URISyntaxException) {
     null
 }
 
