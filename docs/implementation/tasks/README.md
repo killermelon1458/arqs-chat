@@ -2,13 +2,13 @@
 
 This registry controls readiness and records progress. A prerequisite counts only after review, reproducible validation and integration onto the approved local baseline. The coordinator updates rows using the accepted commit, claims and delivery evidence. Allowed states are Planned, Blocked, Ready, In progress, Review and Accepted.
 
-Foundation revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`**. Ready rows start from the published task-prompt revision, which contains this foundation and the task registry. For an authorized task without a preset prompt, the coordinator records the current approved main revision at claim. For later rows, the coordinator records a base containing all accepted prerequisites before marking Ready.
+Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`**. WIRE and NET share execution base **`382b0e300cb7db64cbbb9013bf1bfa5f7cd7b881`**, which contains FND and both task documents. Before marking another row Ready, record the exact execution base and verify that each accepted prerequisite is an ancestor.
 
 | ID | Direct prerequisites | Status / blocker | Implementation and review |
 | --- | --- | --- | --- |
-| [FND](FND.md) | Owner Gate B authorization | Accepted foundation | Coordinator |
-| [WIRE](WIRE.md) | FND | Ready · foundation revision above | Free/local worker; protocol review |
-| [NET](NET.md) | FND | Ready · foundation revision above | Free/local worker; independent transport review |
+| [FND](FND.md) | Owner Gate B authorization | Accepted · revision above | Coordinator |
+| [WIRE](WIRE.md) | FND | Ready · execution base above | Free/local worker; protocol review |
+| [NET](NET.md) | FND | Ready · execution base above | Free/local worker; independent transport review |
 | [DB](DB.md) | FND | Blocked · Room compiler/DAO fixture lane still needs verified commands | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Blocked · NET and authorized disposable server | Transport worker; independent transport review |
 | [PAIR](PAIR.md) | DB, NET | Blocked · prerequisites and route-only design review | Security integration worker; independent capable review |

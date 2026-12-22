@@ -1,6 +1,6 @@
 # Implementation decision record
 
-Planning baseline `29e7564f5c21b2f2c5125f7860327b4d589c5e12` on local `main`. All ten planning documents match Agent Exchange `db1bbb0e392e666a58acecc3f62650b7834ff7bd` after link normalization. [Canonical planning index](../README.md)
+Planning baseline `89a987b7951f508beac45a79c5a5dc006e5e0f1c` on local `main`. All ten planning documents match Agent Exchange `db1bbb0e392e666a58acecc3f62650b7834ff7bd` after link normalization. [Canonical planning index](../README.md)
 
 ## Decisions and freeze gates
 
