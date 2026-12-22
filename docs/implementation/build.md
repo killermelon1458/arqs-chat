@@ -2,15 +2,14 @@
 
 Run from the checkout or task worktree with OpenJDK 21 and Android SDK platform 36 / build tools 36.1.0. Gradle is pinned at 9.3.1 with a distribution checksum. AGP 9.1.1, Kotlin 2.2.10, JVM 17 bytecode, coroutines 1.10.2 and JUnit 4.13.2 are pinned. The library profile additionally pins Room 2.7.2, ARQS Kotlin 0.1.1 and E2EE Android 0.2.0-dev.2. Gradle locks capture the resolved transitive versions for the validated paths. App identity is `us.voidpoint.arqs.chat`, min SDK 26, target SDK 36.
 
-## Offline scaffold
+## Headless checks
 
 ```bash
 export ANDROID_HOME=/mnt/dev/sdk/android
-./gradlew --offline --no-daemon --max-workers=4 clean :contract:test :core:test :android-runtime:testDebugUnitTest :app:assembleDebug
-"$ANDROID_HOME/build-tools/36.1.0/aapt" dump badging app/build/outputs/apk/debug/app-debug-unsigned.apk
+./gradlew --offline --no-daemon --max-workers=4 :contract:test :core:test
 ```
 
-Pass requires zero failed contract tests, a successful unsigned APK build, and package ID `us.voidpoint.arqs.chat` with `sdkVersion:'26'`. Core and Android runtime currently have no feature tests. A task that adds tests must report the named suite and XML results. The unsigned app has no Activity. No keys or device changes are needed.
+Pass requires zero failed tests in the module XML reports. Use the library profile for Android runtime tests and APK assembly.
 
 ## Pinned library profile
 
