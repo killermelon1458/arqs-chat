@@ -16,7 +16,7 @@ class SchemaExportTest : StorageTest() {
         val schema = schemaJson()
         val database = JSONObject(schema).getJSONObject("database")
         assertEquals(1, database.getInt("version"))
-        assertEquals(13, database.getJSONArray("entities").length())
+        assertEquals(14, database.getJSONArray("entities").length())
 
         val expectedTables = setOf(
             "installation",
@@ -32,6 +32,7 @@ class SchemaExportTest : StorageTest() {
             "route",
             "quarantine",
             "cleanup_task",
+            "pairing_session",
         )
         expectedTables.forEach { table(it) }
 
@@ -65,6 +66,7 @@ class SchemaExportTest : StorageTest() {
         assertTrue(notNull("outbox", "dedupeKey"))
         assertTrue(notNull("quarantine", "envelope"))
         assertTrue(notNull("quarantine", "sizeBytes"))
+        assertTrue(notNull("pairing_session", "protectedPayload"))
     }
 
     @Test

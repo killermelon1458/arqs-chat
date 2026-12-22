@@ -45,6 +45,7 @@ class ChatStore(private val database: ChatDatabase) {
     private val messages: MessageDao get() = database.messageDao()
     private val outbox: OutboxDao get() = database.outboxDao()
     private val transport: TransportDao get() = database.transportDao()
+    private val pairingSessions: PairingSessionDao get() = database.pairingSessionDao()
 
     fun <T> inTransaction(block: () -> T): T = database.runInTransaction(Callable(block))
 
@@ -65,6 +66,8 @@ class ChatStore(private val database: ChatDatabase) {
     fun outboxDao(): OutboxDao = outbox
 
     fun transportDao(): TransportDao = transport
+
+    fun pairingSessionDao(): PairingSessionDao = pairingSessions
 
     fun newId(): String = UUID.randomUUID().toString()
 

@@ -262,3 +262,18 @@ interface TransportDao {
     @Update
     fun updateCleanupTask(entity: CleanupTaskEntity): Int
 }
+
+@Dao
+interface PairingSessionDao {
+    @Query("SELECT * FROM pairing_session WHERE id = :id")
+    fun session(id: String): PairingSessionEntity?
+
+    @Query("SELECT * FROM pairing_session ORDER BY id ASC")
+    fun sessions(): List<PairingSessionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun saveSession(entity: PairingSessionEntity)
+
+    @Query("DELETE FROM pairing_session WHERE id = :id")
+    fun deleteSession(id: String): Int
+}
