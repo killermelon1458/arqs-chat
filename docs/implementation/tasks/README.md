@@ -1,6 +1,6 @@
 # Implementation task registry
 
-This registry controls readiness and records progress. A prerequisite counts only after review, reproducible validation and integration onto the approved local baseline. The coordinator updates rows using the accepted commit, claims and delivery evidence. Allowed states are Planned, Blocked, Ready, In progress, Review and Accepted.
+This registry controls readiness and records progress. A prerequisite counts only after review, reproducible validation and integration onto the approved local baseline. The coordinator updates rows using the accepted commit, claims and delivery evidence. Allowed states are Planned, Blocked, Ready, In progress, Review and Accepted. Current executor choices and escalation recommendations are in the [resource allocation assessment](../resource-allocation.md); recommendations do not authorize paid work.
 
 Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`**. WIRE and NET submissions started from **`382b0e300cb7db64cbbb9013bf1bfa5f7cd7b881`**, which contains FND and both task documents. The correction bases are the submitted branch heads recorded below. Before marking another row Ready, record the exact execution base and verify that each accepted prerequisite is an ancestor.
 
@@ -11,7 +11,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [NET](NET.md) | FND | Accepted · `793acd634a0026cb9a7ec28f01a5943ab84fdd68` | Free/local worker; independent transport review |
 | [DB](DB.md) | FND | Accepted · `5e49b1e4908df9126f7a2e4f67ceb6380b3aebff` | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Review · execution base `8234436b1abc4d3685ca4ae340d27b34d2712d13`; submission `a5bc95111914c4ba58deb7e1aeab16378098e0b0`; offline validation passed; live probes pending | Coordinator implementation after owner-selected direct fallback when Kilo Auto Free was unavailable; independent transport review pending |
-| [PAIR](PAIR.md) | DB, NET | In progress · execution base `8a99a781979f7bf68f108859803a461bec0b885e` | Kilo Auto Free; independent capable review |
+| [PAIR](PAIR.md) | DB, NET | In progress · execution base `8a99a781979f7bf68f108859803a461bec0b885e`; preserved draft in assigned worktree; Claude escalation recommended, approval pending | Existing Kilo draft preserved; see [prepared Claude handoff](../PAIR_CLAUDE_HANDOFF.md); independent capable review required |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and bounded retry policy | Engine worker; independent capable review |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |

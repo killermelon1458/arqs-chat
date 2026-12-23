@@ -10,6 +10,18 @@ Start with [the task registry](docs/implementation/tasks/README.md). The registr
 - Review and stage exact task paths. Commit locally. Do not push, merge, deploy or start another task without authorization. Keep task branches free of registry status edits so parallel work stays disjoint.
 - Hand off task ID, base and head commit, paths, decisions, validation, defects and resume point. The coordinator updates the registry upon claim/review/handoff, reviews the diff and reproducible evidence, and records the accepted integrated revision. A worker report or compile-only result cannot unblock dependents.
 
+## Development resource allocation
+
+Choose the executor by expected total delivery cost and risk: implementation effort, coordination, independent review, likely rework, delay, and the consequences of a defect. Free-agent usage is not an objective. Do not require a failed Kilo Auto Free attempt before escalating when task complexity, security/durability sensitivity, prior performance, or review burden already justify a more capable agent.
+
+- Use Kilo Auto Free for narrow, well-specified, low-risk work with local deterministic tests and contained ownership.
+- Use direct Copilot/coordinator implementation for small surgical changes, integration decisions, and work whose shared-interface or repository context makes delegation more expensive than doing it directly.
+- Recommend a capable paid development agent (for example Claude or Codex) early for broad stateful work, security/trust boundaries, durability/recovery, complex dependency integration, or repeated high-cost rework. Keep implementation and required independent review separate.
+- A paid recommendation is not authorization. Do not start a paid agent, incur a charge, or buy credits without explicit owner approval. Prepare a self-contained handoff with the task base/head, ownership, canonical docs, pinned references, existing work, known defects, acceptance gates, and exact validation.
+- Reevaluate when scope, prerequisites, model availability, or evidence changes. Continue independent Ready work while an escalation waits; do not bypass prerequisites or independent-review gates to create work.
+
+Use the [resource-allocation assessment](docs/implementation/resource-allocation.md) for current task recommendations. Respect Gateway's limit of two implementation workers and serialize substantial Gradle builds.
+
 The coordinator may run an authorized task with `kilo run -m kilo/kilo-auto/free` non-interactively from its assigned worktree. Keep existing Kilo permissions and use the [build environment](docs/implementation/build.md). Make prompts self-contained and keep worker inspection inside the assigned worktree. Pass the approved Maven input to Gradle through the documented environment. Redirect output and record the exit code under a task-specific local log directory outside the repository. Read the completion summary, Git diff and test results. Review and integrate independently.
 
 For the existing Kilo configuration, keep all worker reads and edits in the assigned worktree. Pass the pinned Maven path only as the Gradle `-ParqsMaven="$CHAT_MAVEN"` argument. The coordinator verifies the artifacts. Avoid entering the main checkout from a worker. Bound each invocation with a coordinator-owned shell timeout sized to the assignment and record exit status 124 as a wrapper timeout.
