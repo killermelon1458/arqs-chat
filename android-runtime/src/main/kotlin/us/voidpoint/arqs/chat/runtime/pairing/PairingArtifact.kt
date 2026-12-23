@@ -1,0 +1,324 @@
+package us.voidpoint.arqs.chat.runtime.pairing
+
+import us.voidpoint.arqs.chat.contract.PairingMode
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CodingErrorAction
+import java.util.Base64
+import java.util.UUID
+import kotlin.math.ceil
+
+const val PAIRING_WRAPPER_PREFIX = "arqschat1:"
+const val PAIRING_WRAPPER_VERSION = 1
+const val PAIRING_WRAPPER_MAX_BYTES = 16 * 1024
+/** Maximum JSON nesting depth accepted by the strict duplicate-key parser. */
+const val PAIRING_WRAPPER_MAX_DEPTH = 64
+/** Maximum total parser work steps before the decoder aborts. */
+const val PAIRING_WRAPPER_MAX_WORK = 4096
+
+/** Canonical lowercase UUID: 8-4-4-4-12 hex, no braces or uppercase. */
+internal val CANONICAL_UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+/** Strictly parses a canonical lowercase UUID (8-4-4-4-12, no braces or uppercase). */
+internal fun parseCanonicalUuid(value: String?): UUID? = value?.takeIf { CANONICAL_UUID.matches(it) }?.let { UUID.fromString(it) }
+
+/** Route section of a pairing artifact. Unsigned routing/display hints, not authoritative. */
+data class RouteSection(
+    /** Canonical HTTPS server origin (invitation only). */
+    val origin: String?,
+    /** Offered endpoint UUID. */
+    val endpoint: UUID?,
+    /** Full 32-byte peer contact fingerprint (hex), independently compared; not a proof. */
+    val fingerprint: String?,
+    /** Bidirectional link code on invitation initiation only. */
+    val linkCode: String?,
+)
+
+/** Parsed Chat pairing artifact. Fields are unsigned routing/display hints. */
+sealed interface PairingArtifact {
+    abstract val exchangeId: UUID
+    abstract val mode: PairingMode
+    abstract val e2eeArtifact: String?
+    abstract val route: RouteSection?
+    abstract val displayName: String?
+    data class Invitation(
+        override val exchangeId: UUID,
+        override val mode: PairingMode,
+        override val displayName: String?,
+        override val e2eeArtifact: String,
+        override val route: RouteSection?,
+    ) : PairingArtifact
+
+    data class Response(
+        override val exchangeId: UUID,
+        val reference: UUID?,
+        override val mode: PairingMode,
+        override val displayName: String?,
+        override val e2eeArtifact: String?,
+        override val route: RouteSection?,
+    ) : PairingArtifact
+}
+
+class PairingArtifactException(message: String, cause: Throwable? = null) : IllegalArgumentException(message, cause)
+
+/**
+ * Encodes and decodes the `arqschat1:` bounded text wrapper.
+ * Wrapper fields are unsigned routing/display hints, not authoritative over the signed E2EE artifact.
+ */
+class PairingArtifactCodec {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** Encodes a pairing artifact to `arqschat1:` + unpadded Base64URL JSON. */
+    fun encode(artifact: PairingArtifact): String {
+        val obj = buildJsonObject {
+            put("v", JsonPrimitive(PAIRING_WRAPPER_VERSION))
+            put("kind", JsonPrimitive(when (artifact) {
+                is PairingArtifact.Invitation -> "invitation"
+                is PairingArtifact.Response -> "response"
+            }))
+            put("mode", JsonPrimitive(pairingModeToString(artifact.mode)))
+            put("exchange_id", JsonPrimitive(artifact.exchangeId.toString()))
+            artifact.displayName?.let { put("display_name", JsonPrimitive(it)) }
+            when (val a = artifact) {
+                is PairingArtifact.Response -> a.reference?.let { put("reference", JsonPrimitive(it.toString())) }
+                is PairingArtifact.Invitation -> Unit
+            }
+            artifact.e2eeArtifact?.let { put("e2ee_artifact", JsonPrimitive(it)) }
+            artifact.route?.let { route ->
+                put("route", buildJsonObject {
+                    route.origin?.let { put("origin", JsonPrimitive(it)) }
+                    route.endpoint?.let { put("endpoint", JsonPrimitive(it.toString())) }
+                    route.fingerprint?.let { put("fingerprint", JsonPrimitive(it)) }
+                    route.linkCode?.let { put("link_code", JsonPrimitive(it)) }
+                })
+            }
+        }
+        val jsonText = obj.toString()
+        require(jsonText.byteSize() <= PAIRING_WRAPPER_MAX_BYTES) {
+            "Pairing artifact exceeds $PAIRING_WRAPPER_MAX_BYTES bytes"
+        }
+        val base64 = Base64.getUrlEncoder().withoutPadding().encodeToString(jsonText.toByteArray(Charsets.UTF_8))
+        return "$PAIRING_WRAPPER_PREFIX$base64"
+    }
+
+    /**
+     * Decodes an `arqschat1:` artifact. Validates wrapper structure, version, kind, mode and expiry-relevant
+     * fields. Does NOT validate the signed E2EE artifact or binding - that is done by [PairingCoordinator].
+     */
+    fun decode(text: String): PairingArtifact {
+        if (!text.startsWith(PAIRING_WRAPPER_PREFIX)) {
+            throw PairingArtifactException("Pairing artifact must start with prefix '$PAIRING_WRAPPER_PREFIX'")
+        }
+        val base64 = text.substring(PAIRING_WRAPPER_PREFIX.length)
+        // Canonical base64url is unpadded: reject any padding character.
+        if (base64.contains('=')) {
+            throw PairingArtifactException("Pairing artifact base64url must be canonical (unpadded)")
+        }
+        val bytes = decodeBase64Url(base64)
+        val jsonText = decodeStrictUtf8(bytes)
+        // 16 KiB inbound bound on the decoded wrapper JSON, before materializing unbounded content.
+        if (jsonText.byteSize() > PAIRING_WRAPPER_MAX_BYTES) {
+            throw PairingArtifactException("Pairing artifact JSON exceeds $PAIRING_WRAPPER_MAX_BYTES bytes")
+        }
+        val element = json.parseToJsonElement(jsonText)
+        rejectDuplicateKeys(jsonText)
+        if (element !is JsonObject) {
+            throw PairingArtifactException("Pairing artifact JSON must be an object")
+        }
+        val obj = element
+
+        val version = obj["v"]?.jsonPrimitive?.content?.toIntOrNull()
+        if (version != PAIRING_WRAPPER_VERSION) {
+            throw PairingArtifactException("Unsupported pairing wrapper version: $version")
+        }
+
+        val kind = obj["kind"]?.jsonPrimitive?.content ?: throw PairingArtifactException("Missing kind field")
+        val mode = pairingModeFromString(obj["mode"]?.jsonPrimitive?.content
+            ?: throw PairingArtifactException("Missing mode field"))
+        val exchangeId = parseCanonicalUuid(obj["exchange_id"]?.jsonPrimitive?.content)
+            ?: throw PairingArtifactException("Missing or non-canonical exchange_id field")
+        val displayName = obj["display_name"]?.jsonPrimitive?.content
+        val e2eeArtifact = obj["e2ee_artifact"]?.jsonPrimitive?.content
+
+        val route = obj["route"]?.jsonObject?.let { routeObj ->
+            val rawEndpoint = routeObj["endpoint"]?.jsonPrimitive?.content
+            val endpoint = if (rawEndpoint == null) null else parseCanonicalUuid(rawEndpoint)
+                ?: throw PairingArtifactException("Missing or non-canonical route endpoint field")
+            RouteSection(
+                origin = routeObj["origin"]?.jsonPrimitive?.content,
+                endpoint = endpoint,
+                fingerprint = routeObj["fingerprint"]?.jsonPrimitive?.content,
+                linkCode = routeObj["link_code"]?.jsonPrimitive?.content,
+            )
+        }
+
+        return when (kind) {
+            "invitation" -> PairingArtifact.Invitation(
+                exchangeId = exchangeId,
+                mode = mode,
+                displayName = displayName,
+                e2eeArtifact = e2eeArtifact ?: throw PairingArtifactException("Missing e2ee_artifact for invitation"),
+                route = route,
+            )
+            "response" -> PairingArtifact.Response(
+                exchangeId = exchangeId,
+                reference = parseCanonicalUuid(obj["reference"]?.jsonPrimitive?.content),
+                mode = mode,
+                displayName = displayName,
+                e2eeArtifact = e2eeArtifact,
+                route = route,
+            )
+            else -> throw PairingArtifactException("Unknown kind: $kind")
+        }
+    }
+
+    private fun decodeBase64Url(input: String): ByteArray {
+        var padded = input
+        val remainder = padded.length % 4
+        if (remainder == 2) padded += "=="
+        else if (remainder == 3) padded += "="
+        return Base64.getUrlDecoder().decode(padded)
+    }
+
+    /** Strictly parses a canonical lowercase UUID (8-4-4-4-12, no braces or uppercase). */
+    private fun parseCanonicalUuid(value: String?): UUID? = value?.takeIf { CANONICAL_UUID.matches(it) }?.let { UUID.fromString(it) }
+
+    private fun pairingModeToString(mode: PairingMode): String = when (mode) {
+        PairingMode.IdentityOnly -> "identity_only"
+        PairingMode.Combined -> "combined"
+        PairingMode.RouteOnly -> "route_only"
+    }
+
+    private fun pairingModeFromString(value: String?): PairingMode = when (value) {
+        "identity_only" -> PairingMode.IdentityOnly
+        "combined" -> PairingMode.Combined
+        "route_only" -> PairingMode.RouteOnly
+        else -> throw PairingArtifactException("Invalid pairing mode: $value")
+    }
+
+    /** UTF-8 that reports malformed/unmappable input instead of substituting replacement characters. */
+    private fun decodeStrictUtf8(bytes: ByteArray): String {
+        val decoder: CharsetDecoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (e: CharacterCodingException) {
+            throw PairingArtifactException("Pairing artifact must be valid UTF-8", e)
+        }
+    }
+
+    /** Reject duplicate keys at every object depth before trusting the parsed wrapper. */
+    private fun rejectDuplicateKeys(jsonText: String) {
+        var index = 0
+        var depth = 0
+        var work = 0L
+
+        fun checkWork() {
+            work++
+            if (work > PAIRING_WRAPPER_MAX_WORK) {
+                throw PairingArtifactException("Pairing artifact JSON parser work bound exceeded")
+            }
+        }
+
+        fun skipWhitespace() {
+            while (index < jsonText.length && jsonText[index].isWhitespace()) index++
+        }
+
+        fun parseString(): String {
+            val start = index++
+            while (index < jsonText.length) {
+                when (jsonText[index]) {
+                    '\\' -> index += 2
+                    '"' -> {
+                        index++
+                        return json.parseToJsonElement(jsonText.substring(start, index)).jsonPrimitive.content
+                    }
+                    else -> index++
+                }
+            }
+            throw PairingArtifactException("Invalid JSON string")
+        }
+
+        fun parseValue() {
+            checkWork()
+            skipWhitespace()
+            when (jsonText[index]) {
+                '{' -> {
+                    depth++
+                    if (depth > PAIRING_WRAPPER_MAX_DEPTH) {
+                        throw PairingArtifactException("Pairing artifact JSON nesting depth exceeded")
+                    }
+                    index++
+                    skipWhitespace()
+                    if (jsonText[index] == '}') {
+                        index++
+                        depth--
+                        return
+                    }
+                    val keys = mutableSetOf<String>()
+                    while (true) {
+                        skipWhitespace()
+                        val key = parseString()
+                        if (!keys.add(key)) {
+                            throw PairingArtifactException("Duplicate JSON object key: $key")
+                        }
+                        skipWhitespace()
+                        index++
+                        parseValue()
+                        skipWhitespace()
+                        if (jsonText[index] == '}') {
+                            index++
+                            depth--
+                            return
+                        }
+                        index++
+                    }
+                }
+                '[' -> {
+                    depth++
+                    if (depth > PAIRING_WRAPPER_MAX_DEPTH) {
+                        throw PairingArtifactException("Pairing artifact JSON nesting depth exceeded")
+                    }
+                    index++
+                    skipWhitespace()
+                    if (jsonText[index] == ']') {
+                        index++
+                        depth--
+                        return
+                    }
+                    while (true) {
+                        parseValue()
+                        skipWhitespace()
+                        if (jsonText[index] == ']') {
+                            index++
+                            depth--
+                            return
+                        }
+                        index++
+                    }
+                }
+                '"' -> parseString()
+                else -> {
+                    while (index < jsonText.length && !jsonText[index].let {
+                            it == ',' || it == ']' || it == '}' || it.isWhitespace()
+                        }
+                    ) {
+                        index++
+                    }
+                }
+            }
+        }
+
+        parseValue()
+    }
+
+    private fun String.byteSize(): Long = toByteArray(Charsets.UTF_8).size.toLong()
+}

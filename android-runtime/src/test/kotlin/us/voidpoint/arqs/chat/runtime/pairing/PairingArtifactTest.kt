@@ -1,0 +1,224 @@
+package us.voidpoint.arqs.chat.runtime.pairing
+
+import us.voidpoint.arqs.chat.contract.PairingMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+import java.util.UUID
+
+class PairingArtifactTest {
+
+    private val exchangeId = UUID.fromString("11111111-1111-1111-1111-111111111111")
+    private val e2eeArtifact = "e2ee1:invitation:deadbeef"
+
+    private fun encodeText(json: String): String {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val base64 = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        return "arqschat1:$base64"
+    }
+
+    private fun invitationText(): String {
+        val artifact = PairingArtifact.Invitation(
+            exchangeId = exchangeId,
+            mode = PairingMode.Combined,
+            displayName = "Alice",
+            e2eeArtifact = e2eeArtifact,
+            route = RouteSection(
+                origin = "https://chat.example",
+                endpoint = UUID.randomUUID(),
+                fingerprint = "aa".repeat(16),
+                linkCode = "link-code",
+            ),
+        )
+        return PairingArtifactCodec().encode(artifact)
+    }
+
+    @Test
+    fun encodeDecodeInvitationRoundTrip() {
+        val text = invitationText()
+        val decoded = PairingArtifactCodec().decode(text)
+        assertTrue(decoded is PairingArtifact.Invitation)
+        val inv = decoded as PairingArtifact.Invitation
+        assertEquals(exchangeId, inv.exchangeId)
+        assertEquals(PairingMode.Combined, inv.mode)
+        assertEquals("Alice", inv.displayName)
+        assertEquals(e2eeArtifact, inv.e2eeArtifact)
+        assertNotNull(inv.route)
+        assertEquals("https://chat.example", inv.route!!.origin)
+        assertEquals("aa".repeat(16), inv.route!!.fingerprint)
+        assertEquals("link-code", inv.route!!.linkCode)
+    }
+
+    @Test
+    fun encodeDecodeResponseRoundTrip() {
+        val reference = UUID.fromString("22222222-2222-2222-2222-222222222222")
+        val artifact = PairingArtifact.Response(
+            exchangeId = exchangeId,
+            reference = reference,
+            mode = PairingMode.IdentityOnly,
+            displayName = null,
+            e2eeArtifact = e2eeArtifact,
+            route = null,
+        )
+        val text = PairingArtifactCodec().encode(artifact)
+        val decoded = PairingArtifactCodec().decode(text)
+        assertTrue(decoded is PairingArtifact.Response)
+        val resp = decoded as PairingArtifact.Response
+        assertEquals(reference, resp.reference)
+        assertEquals(PairingMode.IdentityOnly, resp.mode)
+        assertNull(resp.route)
+    }
+
+    @Test
+    fun rejectWrongPrefix() {
+        assertThrows(PairingArtifactException::class.java) {
+            PairingArtifactCodec().decode("other:whatever")
+        }
+    }
+
+    @Test
+    fun rejectUnsupportedVersion() {
+        val text = encodeText("{\"v\":2,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\",\"e2ee_artifact\":\"$e2eeArtifact\"}")
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(text) }
+    }
+
+    @Test
+    fun rejectMissingKind() {
+        val text = encodeText("{\"v\":1,\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\",\"e2ee_artifact\":\"$e2eeArtifact\"}")
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(text) }
+    }
+
+    @Test
+    fun rejectInvalidMode() {
+        val text = encodeText("{\"v\":1,\"kind\":\"invitation\",\"mode\":\"bogus\",\"exchange_id\":\"$exchangeId\",\"e2ee_artifact\":\"$e2eeArtifact\"}")
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(text) }
+    }
+
+    @Test
+    fun rejectMissingExchangeId() {
+        val text = encodeText("{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"e2ee_artifact\":\"$e2eeArtifact\"}")
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(text) }
+    }
+
+    @Test
+    fun rejectMissingE2eeArtifactForInvitation() {
+        val text = encodeText("{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"}")
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(text) }
+    }
+
+    @Test
+    fun rejectByteCapExceeded() {
+        val huge = "e2ee1:" + "x".repeat(20_000)
+        val artifact = PairingArtifact.Invitation(
+            exchangeId = exchangeId, mode = PairingMode.Combined, displayName = null,
+            e2eeArtifact = huge, route = null,
+        )
+        assertThrows(IllegalArgumentException::class.java) { PairingArtifactCodec().encode(artifact) }
+    }
+
+    @Test
+    fun rejectNonCanonicalPadding() {
+        val text = invitationText()
+        // Force padding onto the canonical (unpadded) base64url.
+        val padded = text + "=="
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(padded) }
+    }
+
+    @Test
+    fun rejectInvalidBase64() {
+        assertThrows(IllegalArgumentException::class.java) {
+            PairingArtifactCodec().decode("arqschat1:not_valid_base64url!!!!")
+        }
+    }
+
+    @Test
+    fun rejectInvalidUtf8() {
+        val invalidUtf8 = byteArrayOf(0x61, 0x62, (0xC0.toByte()), (0xC1.toByte()), 0x63)
+        val base64 = Base64.getUrlEncoder().withoutPadding().encodeToString(invalidUtf8)
+        assertThrows(IllegalArgumentException::class.java) {
+            PairingArtifactCodec().decode("arqschat1:$base64")
+        }
+    }
+
+    @Test
+    fun rejectDuplicateWrapperKey() {
+        val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"mode\":\"identity_only\",\"exchange_id\":\"$exchangeId\",\"e2ee_artifact\":\"$e2eeArtifact\"}"
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(json)) }
+    }
+
+    @Test
+    fun rejectDuplicateNestedRouteKey() {
+        val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
+            "\"e2ee_artifact\":\"$e2eeArtifact\",\"route\":{\"origin\":\"https://one.example\"," +
+            "\"origin\":\"https://two.example\"}}"
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(json)) }
+    }
+
+    @Test
+    fun ignoresWrapperKeysInsideStringValues() {
+        val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
+            "\"display_name\":\"escaped \\\"mode\\\":\\\"value\\\"\",\"e2ee_artifact\":\"$e2eeArtifact\"}"
+        assertTrue(PairingArtifactCodec().decode(encodeText(json)) is PairingArtifact.Invitation)
+    }
+
+    @Test
+    fun encodeProducesCanonicalUnpaddedBase64url() {
+        val text = invitationText()
+        val base64 = text.substring("arqschat1:".length)
+        assertFalse(base64.contains('='))
+        assertFalse(base64.contains('+'))
+        assertFalse(base64.contains('/'))
+        // Round-trips through the strict decoder.
+        assertNotNull(PairingArtifactCodec().decode(text))
+    }
+
+    @Test
+    fun rejectJsonOver16KiBInboundBound() {
+        val padding = "x".repeat(20_000)
+        val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
+            "\"e2ee_artifact\":\"$e2eeArtifact\",\"padding\":\"$padding\"}"
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(json)) }
+    }
+
+    @Test
+    fun rejectExcessiveNestingDepth() {
+        var json = "{\"v\":1}"
+        repeat(70) { json = "{\"k\":" + json + "}" }
+        val full = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
+            "\"e2ee_artifact\":\"$e2eeArtifact\",\"deep\":$json}"
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(full)) }
+    }
+
+    @Test
+    fun rejectUppercaseExchangeId() {
+        val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA\",\"e2ee_artifact\":\"$e2eeArtifact\"}"
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(json)) }
+    }
+
+    @Test
+    fun rejectBracedExchangeId() {
+        val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"{$exchangeId}\",\"e2ee_artifact\":\"$e2eeArtifact\"}"
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(json)) }
+    }
+
+    @Test
+    fun rejectNonCanonicalRouteEndpoint() {
+        val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
+            "\"e2ee_artifact\":\"$e2eeArtifact\",\"route\":{\"origin\":\"https://example\"," +
+            "\"endpoint\":\"{$exchangeId}\",\"fingerprint\":\"00000000000000000000000000000000\"}}"
+        assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(json)) }
+    }
+
+    @Test
+    fun acceptsCanonicalLowercaseUuid() {
+        val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
+            "\"e2ee_artifact\":\"$e2eeArtifact\",\"route\":{\"origin\":\"https://example\"," +
+            "\"endpoint\":\"$exchangeId\",\"fingerprint\":\"00000000000000000000000000000000\"}}"
+        assertTrue(PairingArtifactCodec().decode(encodeText(json)) is PairingArtifact.Invitation)
+    }
+}
