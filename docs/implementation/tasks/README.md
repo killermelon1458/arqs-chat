@@ -10,7 +10,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [WIRE](WIRE.md) | FND | Accepted · `b5d2cd4298e44a05c29cd2bd287660966e5ecdf2` | Free/local worker; protocol review |
 | [NET](NET.md) | FND | Accepted · `793acd634a0026cb9a7ec28f01a5943ab84fdd68` | Free/local worker; independent transport review |
 | [DB](DB.md) | FND | Accepted · `5e49b1e4908df9126f7a2e4f67ceb6380b3aebff` | Persistence worker; independent durability review |
-| [NETQ](NETQ.md) | NET | In progress · execution base `8234436b1abc4d3685ca4ae340d27b34d2712d13`; owner-authorized shared test service | Kilo Auto Free; independent transport review |
+| [NETQ](NETQ.md) | NET | Review · execution base `8234436b1abc4d3685ca4ae340d27b34d2712d13`; submission `a5bc95111914c4ba58deb7e1aeab16378098e0b0`; offline validation passed; live probes pending | Coordinator implementation after owner-selected direct fallback when Kilo Auto Free was unavailable; independent transport review pending |
 | [PAIR](PAIR.md) | DB, NET | In progress · execution base `8a99a781979f7bf68f108859803a461bec0b885e` | Kilo Auto Free; independent capable review |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and bounded retry policy | Engine worker; independent capable review |
