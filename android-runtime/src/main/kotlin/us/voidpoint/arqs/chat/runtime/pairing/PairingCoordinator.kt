@@ -455,9 +455,8 @@ class PairingCoordinator(
 
     /**
      * Retry the route for a pending combined/route-only session. Rejects stale asynchronous results
-     * using the route/contact generation captured at session start. Confirms the exact active
-     * bidirectional link for the pinned contact when one exists, completing combined routing;
-     * otherwise leaves the route pending for redemption.
+     * using the route/contact generation captured at session start. Leaves the route pending
+     * until exact transport link verification is implemented.
      */
     fun retryPairingRoute(
         sessionId: SessionId,
@@ -479,13 +478,8 @@ class PairingCoordinator(
             return PairingResult.Rejected(staleRoute())
         }
         val now = clock.nowMillis()
-        val updated = if (session.expectedPeerIdentityId != null) {
-            val contact = chatStore.installationDao().contactByActiveIdentity(session.expectedPeerIdentityId)
-            val active = contact != null && chatStore.transportDao().activeRoute(contact.id) != null
-            session.copy(route = if (active) Route.Active else Route.Pending, createdAtMs = now)
-        } else {
-            session.copy(route = Route.Pending, createdAtMs = now)
-        }
+        // A local route row is not evidence of a verified ARQS link.
+        val updated = session.copy(route = Route.Pending, createdAtMs = now)
         return try {
             store.save(updated)
             PairingResult.Ok(updated)

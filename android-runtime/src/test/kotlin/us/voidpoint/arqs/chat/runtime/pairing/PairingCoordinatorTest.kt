@@ -803,7 +803,7 @@ class PairingCoordinatorTest {
     // ========================================================================
 
     @Test
-    fun retryPairingRouteCompletesToActiveWhenLinkConfirmed() {
+    fun retryPairingRouteDoesNotActivateFromLocalRouteRecord() {
         val alice = newParty()
         try {
             val peerFingerprint = "aa".repeat(32)
@@ -821,7 +821,11 @@ class PairingCoordinatorTest {
             alice.coordinator.store.save(session)
             val result = alice.coordinator.retryPairingRoute(session.id, 0L, 0L)
             assertTrue(result is PairingResult.Ok)
-            assertEquals(Route.Active, (result as PairingResult.Ok).session.route)
+            assertEquals(Route.Pending, (result as PairingResult.Ok).session.route)
+            val stored = alice.coordinator.session(session.id)!!
+            assertEquals(Route.Pending, stored.route)
+            assertEquals(session.stage, stored.stage)
+            assertEquals(session.relationshipId, stored.relationshipId)
         } finally {
             alice.close()
         }
