@@ -133,6 +133,7 @@ class ChatStorePairingSessionStore(
             session.linkOfferCode?.let { put("link_offer_code", JsonPrimitive(it)) }
             session.linkOfferExpiresAt?.let { put("link_offer_expires_at", JsonPrimitive(session.linkOfferExpiresAt)) }
             session.relationshipId?.let { put("relationship_id", JsonPrimitive(it.toHex())) }
+            put("relationship_ownership", JsonPrimitive(session.relationshipOwnership.name))
             put("replacing", JsonPrimitive(session.replacing))
             put("created_at_ms", JsonPrimitive(session.createdAtMs))
         }
@@ -178,6 +179,11 @@ class ChatStorePairingSessionStore(
         val linkOfferCode = obj["link_offer_code"]?.jsonPrimitive?.content
         val linkOfferExpiresAt = obj["link_offer_expires_at"]?.jsonPrimitive?.content?.toLongOrNull()
         val relationshipId = obj["relationship_id"]?.jsonPrimitive?.content?.let { RelationshipId.fromHex(it) }
+        val relationshipOwnership = when ((obj["relationship_ownership"] as? JsonPrimitive)?.content) {
+            "Owned" -> RelationshipOwnership.Owned
+            "Borrowed" -> RelationshipOwnership.Borrowed
+            else -> RelationshipOwnership.Unknown
+        }
         val replacing = obj["replacing"]?.jsonPrimitive?.content?.toBoolean() ?: false
         val createdAtMs = obj["created_at_ms"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
 
@@ -192,6 +198,7 @@ class ChatStorePairingSessionStore(
             wrapperText = wrapperText, offeredEndpoint = offeredEndpoint, offeredFingerprint = offeredFingerprint,
             linkId = linkId, linkOfferCode = linkOfferCode, linkOfferExpiresAt = linkOfferExpiresAt,
             relationshipId = relationshipId, replacing = replacing, createdAtMs = createdAtMs,
+            relationshipOwnership = relationshipOwnership,
         )
     }
 

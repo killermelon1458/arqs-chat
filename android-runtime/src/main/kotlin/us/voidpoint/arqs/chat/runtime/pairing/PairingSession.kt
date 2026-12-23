@@ -15,6 +15,9 @@ import us.voidpoint.arqs.e2ee.InvitationId
 import us.voidpoint.arqs.e2ee.RelationshipId
 import java.time.Instant
 
+/** Ownership of a relationship referenced by a pairing session. */
+enum class RelationshipOwnership { Unknown, Owned, Borrowed }
+
 /**
  * Durable pairing session. Holds both the contract-facing [PairingView] fields and the internal
  * binding state needed to validate, approve and complete a pairing. Trust (E2EE relationship) and
@@ -81,6 +84,8 @@ data class PairingSession(
     val replacing: Boolean,
     /** When the session was persisted (for recovery ordering). */
     val createdAtMs: Long,
+    /** Only explicitly owned relationships may be revoked by discard. */
+    val relationshipOwnership: RelationshipOwnership = RelationshipOwnership.Unknown,
 ) {
 
     /** Contract-facing view of this session. */

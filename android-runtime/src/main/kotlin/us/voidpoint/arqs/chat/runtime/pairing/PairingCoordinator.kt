@@ -396,6 +396,7 @@ class PairingCoordinator(
             val updated = session.copy(
                 stage = PairingStage.Paired,
                 relationshipId = relationshipId,
+                relationshipOwnership = if (newlyCreated) RelationshipOwnership.Owned else RelationshipOwnership.Unknown,
                 responseText = responseText,
                 remoteCompletionKnown = remoteCompletionKnown,
                 error = null,
@@ -499,8 +500,11 @@ class PairingCoordinator(
     /** Discard a pending pairing locally: revoke newly accepted trust only if no prior relationship. */
     fun discardPending(sessionId: SessionId) {
         val session = store.load(sessionId) ?: return
-        session.relationshipId?.let { e2ee.revokeRelationship(it) }
-        try { store.save(session.copy(stage = PairingStage.Cancelled, relationshipId = null, createdAtMs = clock.nowMillis())) } catch (_: Exception) { }
+        if (session.mode != PairingMode.RouteOnly && session.relationshipOwnership == RelationshipOwnership.Owned) {
+            session.relationshipId?.let { e2ee.revokeRelationship(it) }
+        }
+        try { store.save(session.copy(stage = PairingStage.Cancelled, relationshipId = null,
+            relationshipOwnership = RelationshipOwnership.Unknown, createdAtMs = clock.nowMillis())) } catch (_: Exception) { }
     }
 
     /**
@@ -554,6 +558,7 @@ class PairingCoordinator(
                 expectedPeerIdentityId = offeredFingerprint, origin = this.origin, routeGeneration = null,
                 contactUpdatedAtMs = null, linkId = null, linkOfferCode = null, linkOfferExpiresAt = null,
                 relationshipId = RelationshipId.fromHex(relationshipIdHex), replacing = false, createdAtMs = now,
+                relationshipOwnership = RelationshipOwnership.Borrowed,
                 wrapperText = null, offeredEndpoint = offeredEndpoint, offeredFingerprint = offeredFingerprint,
             )
             store.save(session)

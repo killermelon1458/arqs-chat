@@ -451,6 +451,8 @@ class PairingCoordinatorTest {
                 bobSession.id, bobSession.review!!, Verification.InPerson, alice.localIdentityId, null,
             )
             val relationshipId = (bobApprove as PairingResult.Ok).session.relationshipId!!
+            assertEquals(RelationshipOwnership.Owned, bob.coordinator.session(bobSession.id)!!.relationshipOwnership)
+            assertTrue(bob.e2ee.relationships().any { it.relationshipId == relationshipId && it.state == RelationshipState.ACTIVE })
             bob.coordinator.discardPending(bobSession.id)
             val stored = bob.coordinator.session(bobSession.id)!!
             assertEquals(PairingStage.Cancelled, stored.stage)
@@ -461,6 +463,46 @@ class PairingCoordinatorTest {
                     it.relationshipId == relationshipId && it.state == RelationshipState.REVOKED
                 },
             )
+        } finally {
+            alice.close(); bob.close()
+        }
+    }
+
+    @Test
+    fun discardBorrowedOrAmbiguousRelationshipPreservesActualTrust() {
+        val alice = newParty()
+        val bob = newParty()
+        try {
+            val start = (alice.coordinator.startPairing(PairingMode.Combined, null) as PairingResult.Ok).session
+            val wrapper = (alice.coordinator.exportPairing(start.id) as Admission.Accepted<*>).value as PairingBytes
+            val review = (bob.coordinator.importPairing(wrapper, PairingSource.Camera) as PairingResult.Ok).session
+            val paired = (bob.coordinator.approvePairing(
+                review.id, review.review!!, Verification.InPerson, alice.localIdentityId, null,
+            ) as PairingResult.Ok).session
+            val relationshipId = paired.relationshipId!!
+            verifiedContact(bob.chatStore, "contact-1", alice.localIdentityId, relationshipId.toHex())
+
+            for (ownership in RelationshipOwnership.values()) {
+                val repair = (bob.coordinator.repairRoute(
+                    "contact-1", "https://chat.example", "11111111-1111-1111-1111-111111111111",
+                    alice.localIdentityId, alice.localIdentityId,
+                ) as PairingResult.Ok).session
+                assertEquals(RelationshipOwnership.Borrowed, bob.coordinator.session(repair.id)!!.relationshipOwnership)
+                // Even inconsistent ownership must never authorize route-only revocation.
+                bob.coordinator.store.save(repair.copy(relationshipOwnership = ownership))
+                bob.coordinator.discardPending(repair.id)
+                assertEquals(PairingStage.Cancelled, bob.coordinator.session(repair.id)!!.stage)
+                assertTrue(bob.e2ee.relationships().any {
+                    it.relationshipId == relationshipId && it.state == RelationshipState.ACTIVE
+                })
+            }
+
+            // Legacy or ambiguous ownership on a non-repair session is also non-revocable.
+            bob.coordinator.store.save(paired.copy(relationshipOwnership = RelationshipOwnership.Unknown))
+            bob.coordinator.discardPending(paired.id)
+            assertTrue(bob.e2ee.relationships().any {
+                it.relationshipId == relationshipId && it.state == RelationshipState.ACTIVE
+            })
         } finally {
             alice.close(); bob.close()
         }
