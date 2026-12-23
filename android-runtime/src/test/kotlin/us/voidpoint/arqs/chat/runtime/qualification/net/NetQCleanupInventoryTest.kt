@@ -153,6 +153,42 @@ class NetQCleanupInventoryTest {
     }
 
     @Test
+    fun rejectedPacketClearsCleanupAndAllowsIdentityDeletion() {
+        val (inventory, file, runId) = newInventory()
+        val firstNode = "11111111-1111-4111-8111-111111111111"
+        val secondNode = "22222222-2222-4222-8222-222222222222"
+        val firstEndpoint = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val secondEndpoint = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val packetId = "44444444-4444-4444-8444-444444444444"
+        inventory.recordIdentity(runId, firstIdentityLabel, firstNode, "key-one", firstEndpoint)
+        inventory.recordIdentity(runId, secondIdentityLabel, secondNode, "key-two", secondEndpoint)
+        inventory.addPacket(runId, packetId, firstNode, secondNode)
+
+        inventory.markPacketRejected(runId, packetId)
+
+        assertFalse(
+            inventory.outstandingResources(runId).any { it.type == "packet" && it.id == packetId },
+        )
+        val run = JSONObject(String(Files.readAllBytes(file), StandardCharsets.UTF_8))
+            .getJSONArray("runs")
+            .getJSONObject(0)
+        assertEquals("rejected", run.getJSONArray("packets").getJSONObject(0).getString("state"))
+
+        inventory.markIdentityDeleted(
+            runId,
+            firstNode,
+            NetQIdentityDeletionConfirmation(true, firstNode, 1, 0),
+        )
+        inventory.markIdentityDeleted(
+            runId,
+            secondNode,
+            NetQIdentityDeletionConfirmation(true, secondNode, 1, 0),
+        )
+        inventory.updateRunState(runId, "complete")
+        assertTrue(inventory.outstandingResources(runId).isEmpty())
+    }
+
+    @Test
     fun identityStringRedactsApiKey() {
         val (inventory, _, runId) = newInventory()
         val nodeId = "11111111-1111-4111-8111-111111111111"

@@ -272,6 +272,9 @@ class NetQCleanupInventory(file: Path) {
     fun markPacketAcknowledged(runId: String, packetId: String) =
         updateRecord(runId, "packets", packetId, "acknowledged")
 
+    fun markPacketRejected(runId: String, packetId: String) =
+        updateRecord(runId, "packets", packetId, "rejected")
+
     fun markPacketExpired(runId: String, packetId: String, observedAt: Instant) =
         mutateRoot(runId) { root, run ->
             validateUuid(packetId, "packet")
@@ -324,9 +327,9 @@ class NetQCleanupInventory(file: Path) {
                 link.optString("state") != "revoked" && nodeId in owners
             }) { "identity has links that are not revoked" }
             require(records(run.optJSONArray("packets") ?: JSONArray()).none { packet ->
-                packet.optString("state") !in setOf("acknowledged", "expired") &&
+                packet.optString("state") !in setOf("acknowledged", "expired", "rejected") &&
                     (packet.optString("from_node_id") == nodeId || packet.optString("to_node_id") == nodeId)
-            }) { "identity has packets that are not acknowledged" }
+            }) { "identity has unresolved packets" }
             require(records(run.optJSONArray("deliveries") ?: JSONArray()).none { delivery ->
                 delivery.optString("state") !in setOf("acknowledged", "expired") &&
                     delivery.optString("recipient_node_id") == nodeId
