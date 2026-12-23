@@ -589,6 +589,15 @@ class PairingCoordinatorTest {
             assertNotNull(session.relationshipId)
             // Route-only retains the existing relationship; no E2EE invitation is created.
             assertNull(session.invitationText)
+            val approval = bob.coordinator.approvePairing(
+                session.id, session.review!!, Verification.InPerson, session.fingerprint, null,
+            )
+            assertTrue(approval is PairingResult.Rejected)
+            assertEquals(ErrorCode.Unsupported, (approval as PairingResult.Rejected).error.code)
+            val stored = bob.coordinator.session(session.id)!!
+            assertEquals(PairingStage.Review, stored.stage)
+            assertEquals(Route.Pending, stored.route)
+            assertEquals(session.relationshipId, stored.relationshipId)
         } finally {
             bob.close()
         }

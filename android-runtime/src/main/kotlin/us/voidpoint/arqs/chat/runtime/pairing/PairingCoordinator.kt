@@ -303,10 +303,9 @@ class PairingCoordinator(
                 return PairingResult.Rejected(wrong(ErrorCode.SetupRequired, "local identity changed during pairing"))
             }
 
-            // Route-only repair approval: confirms the reviewed offer and retains the existing
-            // pinned relationship; no new E2EE trust is created.
+            // Route-only approval remains blocked until exact offer and NET link verification exist.
             if (session.mode == PairingMode.RouteOnly) {
-                return approveRouteOnly(session, review, verification, matchedFingerprint)
+                return PairingResult.Rejected(unsupportedRouteOnly())
             }
 
             // Re-inspect at approval: never trust a previously parsed label. The stored artifact
@@ -411,55 +410,6 @@ class PairingCoordinator(
                 }
                 return PairingResult.Rejected(toChatError(e))
             }
-            PairingResult.Ok(updated)
-        } catch (e: Exception) {
-            PairingResult.Rejected(toChatError(e))
-        }
-    }
-
-    /**
-     * Approve a route-only repair offer. No new trust is created; the existing pinned relationship
-     * is retained and the route is activated once the exact offer is re-bound and reviewed.
-     */
-    private fun approveRouteOnly(
-        session: PairingSession,
-        review: ReviewHandle,
-        verification: Verification,
-        matchedFingerprint: String?,
-    ): PairingResult {
-        if (session.review != review) {
-            return PairingResult.Rejected(wrong(ErrorCode.Temporary, "review handle does not match session"))
-        }
-        if (!session.isPending()) {
-            return PairingResult.Rejected(wrong(ErrorCode.RateLimited, "session is not in a reviewable stage"))
-        }
-        if (session.isExpired(clock.nowMillis())) {
-            return PairingResult.Rejected(expired())
-        }
-        if (session.relationshipId == null) {
-            return PairingResult.Rejected(mismatch())
-        }
-        // Re-bind the exact offer fields (origin/endpoints/link/generation) when a wrapper was bound.
-        val rebind = rebindWrapper(session)
-        if (rebind != null) {
-            return rebind
-        }
-        // The reviewed fingerprint must match the pinned peer exactly; wrapper fingerprint is a
-        // comparison, not proof, but repair binds to the pre-verified contact identity.
-        val reviewedFingerprint = matchedFingerprint?.trim()
-        if (reviewedFingerprint == null || reviewedFingerprint.isBlank()) {
-            return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "fingerprint did not match reviewed peer"))
-        }
-        if (reviewedFingerprint != session.expectedPeerIdentityId) {
-            return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "fingerprint did not match reviewed peer"))
-        }
-        if (verification !in setOf(Verification.InPerson, Verification.IndependentFingerprint)) {
-            return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "independent peer verification is required"))
-        }
-        val now = clock.nowMillis()
-        val updated = session.copy(stage = PairingStage.Paired, route = Route.Active, error = null, createdAtMs = now)
-        return try {
-            store.save(updated)
             PairingResult.Ok(updated)
         } catch (e: Exception) {
             PairingResult.Rejected(toChatError(e))
