@@ -4,7 +4,7 @@ Planning baseline `89a987b7951f508beac45a79c5a5dc006e5e0f1c` on local `main`. Al
 
 The [PAIR architecture, implementation, and reuse audit](PAIR_ARCHITECTURE_AUDIT.md) records the current read-only review and owner-facing recommendations.
 
-The [development resource allocation assessment](resource-allocation.md) records current executor recommendations and escalation gates. A paid PAIR assignment is prepared in [PAIR_CLAUDE_HANDOFF.md](PAIR_CLAUDE_HANDOFF.md) but requires owner approval before launch.
+The [development resource allocation assessment](resource-allocation.md) records current executor recommendations and escalation gates. PAIR is prepared for the owner-selected interactive GPT-6.2 Sol Instant workflow on `task/PAIR-instant`; see the task registry for its checkpoint and acceptance status.
 
 ## Decisions and freeze gates
 
