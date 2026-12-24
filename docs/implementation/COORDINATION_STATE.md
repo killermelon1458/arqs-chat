@@ -23,6 +23,7 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the s
 | PAIR-R3 | Accepted (development), integrated at `651d02d` | PAIR-R4 is Ready |
 | LIFE | Accepted (development), integrated at `ad71b72`; LIFE-R1 to R3 open | R3 integration must close LIFE-R1 and address R3 |
 | RT | Worker running on `task/RT` | Independent review |
+| PAIR-R4 | Worker running on `task/PAIR-R4` | Independent review |
 | PAIR-R5 | Planned; design proposed in `PAIR_R5_DESIGN.md` | Owner decisions, then review; code after R3 |
 
 PAIR and PAIR-R12: development-accepted at `1d7fbd3`. R1, R2, I5 cleared for development only. R3-R5 and final security acceptance open; route-only disabled.
