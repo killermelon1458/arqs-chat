@@ -15,7 +15,7 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 
 **Execution base** · Local `main` at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6`. The accepted WIRE (`b5d2cd4298e44a05c29cd2bd287660966e5ecdf2`), NET (`793acd634a0026cb9a7ec28f01a5943ab84fdd68`), DB (`5e49b1e4908df9126f7a2e4f67ceb6380b3aebff`) and integrated PAIR (`1d7fbd3574375613e43f222e63c3f8dd5f819cd6`) revisions were each verified as ancestors of this base.
 
-**Recommended executor** · Claude/Codex implementation with independent durability review. The transaction/ACK boundary, crash recovery, authenticated deduplication and bounded custody have high consequence and state-space; a free-agent attempt would likely increase review and correction cost. This recommendation does not authorize paid work.
+**Recommended executor** · Claude implementation, with Codex as an alternative, plus independent durability review. The transaction/ACK boundary, crash recovery, authenticated deduplication and bounded custody have high consequence and state-space; a free-agent attempt would likely increase review and correction cost. This recommendation does not authorize paid work.
 
 **Read before editing** · This task, [task registry](README.md), [frozen contract](../contract.md), [build instructions](../build.md), [Messaging Protocol V1](../../technical/ARQS_Chat_Messaging_Protocol_V1.md), especially “Inbound dispositions,” receipt intent and size/custody constraints, [V1 technical specification](../../technical/ARQS_Chat_V1_Technical_Specification.md), and I4 in [PAIR integration assignments](../PAIR_INTEGRATION_ASSIGNMENTS.md). Preserve the approved user-controlled identity trust principle in the root `AGENTS.md` and the pairing specification.
 
