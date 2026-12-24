@@ -25,23 +25,28 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
         val row = find(digest)
         if (row == null) {
             insert(digest, endpoints(route), QuarantineState.Pending)
-        } else {
+        } else if (row.state != QuarantineState.Consumed) {
             // First endpoints win: a later copy from elsewhere must not rebind custody.
             val blob = if (decode(row.envelope) == null) endpoints(route) else row.envelope
             update(row.copy(envelope = blob, sizeBytes = blob.size), QuarantineState.Pending)
         }
     }
 
+    /** Counted once: a settled or already counted row is left alone. */
     fun refused(digest: String) = store.inTransaction {
         val row = find(digest)
-        if (row == null) insert(digest, UNKNOWN, QuarantineState.Rejected) else update(row, QuarantineState.Rejected)
+        if (row == null) {
+            insert(digest, UNKNOWN, QuarantineState.Rejected)
+        } else if (row.state == QuarantineState.Pending) {
+            update(row, QuarantineState.Rejected)
+        }
     }
 
     fun refusedIfHeld(digest: String) = store.inTransaction {
-        find(digest)?.let { update(it, QuarantineState.Rejected) }
+        find(digest)?.takeIf { it.state == QuarantineState.Pending }?.let { update(it, QuarantineState.Rejected) }
     }
 
-    /** Accepted; the row is dropped once the engine has released the entry. */
+    /** Accepted or acknowledged: never reported, and dropped once the engine has released the entry. */
     fun consumed(digest: String) = store.inTransaction {
         find(digest)?.let { update(it, QuarantineState.Consumed) }
     }
@@ -49,18 +54,28 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
     fun route(digest: String): PacketRoute? = find(digest)?.let { decode(it.envelope) }
 
     /** [live] are the digests the engine still holds. A pending row that left custody was lost. */
-    fun reconcile(live: List<String>) = store.inTransaction {
-        val held = live.mapTo(HashSet()) { PREFIX + it }
-        for (row in rows()) {
-            if (row.id in held) continue
-            when (row.state) {
-                QuarantineState.Pending -> update(row, QuarantineState.Expired)
-                QuarantineState.Consumed -> store.removeReleasedQuarantine(listOf(row.id))
-                else -> Unit
+    fun reconcile(live: List<String>) {
+        store.inTransaction {
+            val held = live.mapTo(HashSet()) { PREFIX + it }
+            for (row in rows()) {
+                if (row.id in held) {
+                    // Pins the row: evicting it would let a later pass count the entry again.
+                    if (row.lastError != HELD) store.transportDao().updateQuarantine(row.copy(lastError = HELD))
+                    continue
+                }
+                val released = row.copy(lastError = null)
+                when (row.state) {
+                    QuarantineState.Pending -> update(released, QuarantineState.Expired)
+                    QuarantineState.Consumed -> store.removeReleasedQuarantine(listOf(row.id))
+                    else -> if (row.lastError != null) store.transportDao().updateQuarantine(released)
+                }
             }
         }
-        // Custody taken without a row (interrupted before recording): endpoints stay unknown.
-        for (digest in live) if (find(digest) == null) insert(digest, UNKNOWN, QuarantineState.Pending)
+        // Custody taken without a row (interrupted before recording): endpoints stay unknown. A
+        // separate transaction, so that a failure here keeps the losses marked above.
+        store.inTransaction {
+            for (digest in live) if (find(digest) == null) insert(digest, UNKNOWN, QuarantineState.Pending)
+        }
     }
 
     fun status(): DeferredStatus = store.inTransaction {
@@ -73,9 +88,10 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
         )
     }
 
+    /** Rows are kept as settled; [reconcile] drops those whose entry has left custody. */
     fun acknowledgeLosses() = store.inTransaction {
-        val ids = rows().filter { it.state in LOSSES }.map { it.id }
-        store.removeReleasedQuarantine(ids + listOfNotNull(store.transportDao().quarantine(OVERFLOW)?.id))
+        for (row in rows().filter { it.state in LOSSES }) update(row, QuarantineState.Consumed)
+        store.removeReleasedQuarantine(listOfNotNull(store.transportDao().quarantine(OVERFLOW)?.id))
         Unit
     }
 
@@ -110,10 +126,14 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
 
     /** Keeps one table slot free for the counter row. */
     private fun makeRoom() {
-        if (rows().size < StorageLimits.MAX_QUARANTINE_ENTRIES - 1) return
-        val victim = checkNotNull(rows().firstOrNull { it.state != QuarantineState.Pending }) {
-            "deferred ledger is full of pending custody"
-        }
+        while (rows().size >= StorageLimits.MAX_QUARANTINE_ENTRIES - 1) evict()
+    }
+
+    private fun evict() {
+        val settled = rows().filter { it.state != QuarantineState.Pending && it.lastError != HELD }
+        val victim = checkNotNull(
+            settled.firstOrNull { it.state == QuarantineState.Consumed } ?: settled.firstOrNull(),
+        ) { "deferred ledger is full of held custody" }
         store.removeReleasedQuarantine(listOf(victim.id))
         if (victim.state !in LOSSES) return
         var (expired, refused) = folded()
@@ -146,6 +166,7 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
     private companion object {
         const val PREFIX = "deferred:"
         const val OVERFLOW = "deferred:overflow"
+        const val HELD = "held"
         const val ENDPOINT_BYTES = 32
 
         /** Row ordering only; expiry is the engine's decision. */

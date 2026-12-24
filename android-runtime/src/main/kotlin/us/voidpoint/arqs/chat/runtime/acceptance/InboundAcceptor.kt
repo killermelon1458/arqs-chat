@@ -122,7 +122,8 @@ class InboundAcceptor(
                     val digest = entry.digest.toHex()
                     val opened = e2ee.open(entry.envelopeBytes())
                     val disposition = when (opened.status) {
-                        OpenResult.Status.VERIFIED -> acceptVerified(opened.verifiedMessage!!, ledger.route(digest))
+                        OpenResult.Status.VERIFIED ->
+                            acceptVerified(opened.verifiedMessage!!, ledger.route(digest), digest)
                         OpenResult.Status.IDENTITY_UNAVAILABLE -> lose()
                         // Classification and release of everything else belongs to the engine.
                         else -> null
@@ -133,7 +134,6 @@ class InboundAcceptor(
                         ledger.refused(digest)
                     } else if (disposition is InboundDisposition.Release) {
                         accepted++
-                        ledger.consumed(digest)
                     }
                 } catch (e: E2eeException) {
                     if (e.category.isIdentityLoss()) throw e
@@ -143,6 +143,7 @@ class InboundAcceptor(
                 }
             }
             if (failures > 0) {
+                reconcileQuietly()
                 return DeferredReport(
                     accepted = accepted, rejected = refused.size,
                     retained = entries.size - accepted - refused.size, failed = true,
@@ -159,7 +160,10 @@ class InboundAcceptor(
             for (result in results) {
                 val digest = result.digest.toHex()
                 when (result.outcome) {
-                    ReceiveOutcome.ACCEPTED, ReceiveOutcome.DUPLICATE -> done++
+                    ReceiveOutcome.ACCEPTED, ReceiveOutcome.DUPLICATE -> {
+                        done++
+                        settle(digest)
+                    }
                     ReceiveOutcome.PERMANENT_REJECT -> {
                         dropped++
                         ledger.refused(digest)
@@ -193,7 +197,10 @@ class InboundAcceptor(
 
     /** Clears reported losses, once the user has seen them. */
     @Synchronized
-    fun acknowledgeDeferredLosses() = ledger.acknowledgeLosses()
+    fun acknowledgeDeferredLosses() {
+        ledger.acknowledgeLosses()
+        reconcileQuietly()
+    }
 
     /** Metadata upkeep must not stop a pass or a status query; the next successful one catches up. */
     private fun reconcileQuietly(entries: List<DeferredEnvelopes.Entry>? = null) {
@@ -208,18 +215,23 @@ class InboundAcceptor(
     private fun receive(envelope: ByteArray, route: PacketRoute, reclassify: Boolean = true): InboundDisposition {
         val opened = e2ee.open(envelope)
         return when (opened.status) {
-            OpenResult.Status.VERIFIED -> acceptVerified(opened.verifiedMessage!!, route)
+            OpenResult.Status.VERIFIED -> acceptVerified(opened.verifiedMessage!!, route, hex(envelope))
             OpenResult.Status.PAIRING_DEFERRED -> takeCustody(envelope, route, opened, reclassify)
-            // The engine reports a full deferral quota here, before admission is attempted.
-            OpenResult.Status.PERMANENT_REJECT ->
-                if (opened.category == ErrorCategory.LIMIT_EXCEEDED) refuseCustody(envelope) else rejected()
+            // The engine refuses custody here, before admission is attempted: LIMIT_EXCEEDED for a full
+            // quota; UNKNOWN_PEER for an unusable clock, an expired entry or an ended invitation.
+            OpenResult.Status.PERMANENT_REJECT -> when (opened.category) {
+                ErrorCategory.LIMIT_EXCEEDED, ErrorCategory.UNKNOWN_PEER -> refuseCustody(envelope)
+                else -> rejected()
+            }
             OpenResult.Status.TRANSIENT -> retain()
             OpenResult.Status.IDENTITY_UNAVAILABLE -> lose()
         }
     }
 
-    private fun acceptVerified(message: VerifiedMessage, route: PacketRoute?): InboundDisposition {
+    private fun acceptVerified(message: VerifiedMessage, route: PacketRoute?, digest: String): InboundDisposition {
         val result = e2ee.acceptVerified(message) { _, verified -> applyMessage(verified, route) }
+        // Durably accepted now or earlier, so it can no longer be lost, whatever recovery decides.
+        if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) settle(digest)
         return when (result.outcome) {
             ReceiveOutcome.ACCEPTED -> InboundDisposition.Release(AckReason.Committed)
             ReceiveOutcome.DUPLICATE -> recoverDuplicate(message, route)
@@ -267,24 +279,34 @@ class InboundAcceptor(
     private fun refuseCustody(envelope: ByteArray): InboundDisposition =
         recorded(rejected()) { ledger.refused(hex(envelope)) }
 
+    /** A full ledger may only hold stale rows, so a failed write is retried once after reconciling. */
     private fun recorded(disposition: InboundDisposition, record: () -> Unit): InboundDisposition = try {
-        record()
+        try {
+            record()
+        } catch (_: Exception) {
+            reconcileQuietly()
+            record()
+        }
         disposition
     } catch (_: Exception) {
         InboundDisposition.Retain(RetainReason.CustodyUnavailable)
     }
 
-    /** A redelivery may settle an envelope that is also in custody. Best effort: metadata only. */
+    /** A redelivery may refuse an envelope that is also in custody. Best effort: metadata only. */
     private fun noteCustodyOutcome(envelope: ByteArray, disposition: InboundDisposition) {
-        val reason = (disposition as? InboundDisposition.Release)?.reason ?: return
+        if (disposition != rejected()) return
         try {
-            when (reason) {
-                AckReason.Committed, AckReason.Duplicate -> ledger.consumed(hex(envelope))
-                AckReason.Rejected -> ledger.refusedIfHeld(hex(envelope))
-                AckReason.DeferredCustody -> Unit
-            }
+            ledger.refusedIfHeld(hex(envelope))
         } catch (_: Exception) {
-            // At worst the entry is later reported as lost although it was accepted.
+            // The entry is then reported as expired instead.
+        }
+    }
+
+    private fun settle(digest: String) {
+        try {
+            ledger.consumed(digest)
+        } catch (_: Exception) {
+            // Marked again when the engine releases the entry.
         }
     }
 

@@ -67,6 +67,8 @@ class InboundAcceptorTest {
 
     private class TestClock : E2eeClock {
         var elapsedMs = 0L
+        var reliable = true
+        override fun isWallClockReliable() = reliable
         override fun wallMillis() = 1_700_000_000_000L + elapsedMs
         override fun monotonic() = MonotonicTime("test", elapsedMs * 1_000_000)
     }
@@ -457,8 +459,7 @@ class InboundAcceptorTest {
         val transport = QueueTransport(queue)
         val dispatcher = InboundDispatcher(transport, alice.acceptor)
 
-        poll(dispatcher)
-        poll(dispatcher)
+        repeat(20) { poll(dispatcher) }
 
         assertEquals(1, alice.history(bob).size)
         // The unpublished peer's packet stays on the server.
@@ -867,6 +868,117 @@ class InboundAcceptorTest {
 
         assertEquals(DeferredStatus(pending = 1, refused = 70), alice.acceptor.deferredStatus())
         assertTrue(alice.store.transportDao().quarantineStats().count <= StorageLimits.MAX_QUARANTINE_ENTRIES)
+    }
+
+    private val day = 24L * 3600 * 1000
+    private val custodyUnavailable = InboundDisposition.Retain(RetainReason.CustodyUnavailable)
+
+    private fun Party.sql(statement: String) = store.supportDatabase().execSQL(statement)
+
+    @Test
+    fun refusalUnderAnUnusableClockIsRecordedBeforeTheAck() {
+        val clock = TestClock()
+        val alice = Party(clock = clock)
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        clock.reliable = false
+        alice.sql("CREATE TRIGGER fail_ledger BEFORE INSERT ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+
+        assertEquals(custodyUnavailable, alice.accept(envelope))
+
+        alice.sql("DROP TRIGGER fail_ledger")
+        assertEquals(rejected, alice.accept(envelope))
+        assertEquals(rejected, alice.accept(envelope))
+        assertEquals(DeferredStatus(refused = 1), alice.acceptor.deferredStatus())
+    }
+
+    @Test
+    fun redeliveryAgainstATerminalMarkerAfterAFailedLedgerWriteIsRecorded() {
+        val clock = TestClock()
+        val alice = Party(E2eeConfig.builder().defaultInvitationLifetimeMillis(3 * day).build(), clock)
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        alice.sql("CREATE TRIGGER fail_ledger BEFORE INSERT ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+        assertEquals(custodyUnavailable, alice.accept(envelope))
+        clock.elapsedMs = day
+        assertEquals(custodyUnavailable, alice.accept(envelope))
+        assertTrue(alice.e2ee.deferredEnvelopes().entries().isEmpty())
+
+        alice.sql("DROP TRIGGER fail_ledger")
+        assertEquals(rejected, alice.accept(envelope))
+        assertEquals(DeferredStatus(refused = 1), alice.acceptor.deferredStatus())
+    }
+
+    @Test
+    fun fullLedgerOfStaleRowsIsReconciledAndTheWriteRetried() {
+        val alice = Party()
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        alice.store.inTransaction {
+            repeat(63) {
+                alice.store.addQuarantine(
+                    QuarantineEntity(
+                        "deferred:stale$it", byteArrayOf(0), 1, null, null, 1, 100, QuarantineState.Pending,
+                        false, null, null,
+                    ),
+                    1,
+                )
+            }
+        }
+
+        assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+        assertEquals(DeferredStatus(pending = 1, expired = 63), alice.acceptor.deferredStatus())
+    }
+
+    @Test
+    fun routePendingDuplicateIsNeverReportedAsALoss() {
+        for (reprocess in listOf(true, false)) {
+            val clock = TestClock()
+            val alice = Party(clock = clock)
+            val bob = Party()
+            val (rel, response) = respond(alice, bob)
+            val envelope = bob.seal(rel, text(UUID.randomUUID()))
+            assertEquals(held, alice.accept(envelope))
+            complete(alice, response)
+            alice.publish(bob, rel)
+            // Committed, but the process stops before the ledger learns of it.
+            alice.sql("CREATE TRIGGER fail_mark BEFORE UPDATE ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+            assertEquals(committed, alice.accept(envelope))
+            alice.sql("DROP TRIGGER fail_mark")
+            alice.setRouteStatus(bob, RouteState.Pending)
+
+            if (reprocess) {
+                assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+            } else {
+                assertEquals(unrouted, alice.accept(envelope))
+                clock.elapsedMs = day
+            }
+
+            assertEquals("reprocess=$reprocess", DeferredStatus(), alice.acceptor.deferredStatus())
+        }
+    }
+
+    @Test
+    fun acknowledgedRefusalOfAHeldEntryIsNeverCountedAgain() {
+        val clock = TestClock()
+        val alice = Party(clock = clock)
+        val bob = Party()
+        val (rel, response) = respond(alice, bob)
+        assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID())), from = UUID.randomUUID()))
+        complete(alice, response)
+        alice.publish(bob, rel)
+        assertEquals(DeferredReport(rejected = 1), alice.acceptor.reprocessDeferred())
+
+        alice.acceptor.acknowledgeDeferredLosses()
+
+        assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+        assertEquals(DeferredReport(rejected = 1), alice.acceptor.reprocessDeferred())
+        assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+        clock.elapsedMs = day
+        assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+        assertEquals(0, alice.store.transportDao().quarantineStats().count)
     }
 
     @Test

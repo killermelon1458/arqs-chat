@@ -58,12 +58,17 @@ fun interface InboundAcceptance {
 }
 
 /**
- * Local receive bounds, applied before decoding or allocation. [maxBatch] defaults to the pinned
- * ARQS server's default `max_inbox_batch`: the inbox has no cursor, so retained deliveries at the
- * head of the queue hide everything behind a batch they fill.
+ * Local receive bounds, applied before decoding or allocation. A poll starts at [initialBatch] and
+ * the dispatcher adapts it between one and [maxBatch], the pinned ARQS server's default
+ * `max_inbox_batch`: a batch of large packets can exhaust memory or the client's response cap, while
+ * the inbox has no cursor, so retained deliveries filling a batch hide everything behind them.
  */
-data class InboundLimits(val maxEnvelopeBytes: Int = 262_144, val maxBatch: Int = 200) {
-    init { require(maxEnvelopeBytes in 1..MAX_ENVELOPE_CEILING && maxBatch > 0) }
+data class InboundLimits(
+    val maxEnvelopeBytes: Int = 262_144,
+    val maxBatch: Int = 200,
+    val initialBatch: Int = minOf(16, maxBatch),
+) {
+    init { require(maxEnvelopeBytes in 1..MAX_ENVELOPE_CEILING && initialBatch in 1..maxBatch) }
 
     private companion object {
         const val MAX_ENVELOPE_CEILING = 16 * 1024 * 1024

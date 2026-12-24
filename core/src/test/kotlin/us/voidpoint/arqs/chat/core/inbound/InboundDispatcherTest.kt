@@ -35,10 +35,12 @@ class InboundDispatcherTest {
         var ackFailure: TransportFailure? = null
         var polls = 0
         var lastLimit = 0
+        var largestLimit = Int.MAX_VALUE
 
         override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> {
             polls++
             lastLimit = limit
+            if (limit > largestLimit) return TransportResult.Failed(TransportFailure.Oversize)
             return pollFailure?.let { TransportResult.Failed(it) } ?: TransportResult.Ok(deliveries)
         }
 
@@ -178,7 +180,7 @@ class InboundDispatcherTest {
             }
         }
         val transport = FakeTransport(invalid)
-        val dispatcher = InboundDispatcher(transport, { _, _ -> error("must not run") }, InboundLimits(maxBatch = 100))
+        val dispatcher = InboundDispatcher(transport, { _, _ -> error("must not run") }, InboundLimits(maxBatch = 100, initialBatch = 100))
 
         val report = await { dispatcher.pollOnce(0) } as PollReport.Processed
 
@@ -207,15 +209,71 @@ class InboundDispatcherTest {
         assertEquals(2, transport.acked.size)
     }
 
+    private val release = InboundAcceptance { _, _ -> InboundDisposition.Release(AckReason.Committed) }
+    private val retain = InboundAcceptance { _, _ -> InboundDisposition.Retain(RetainReason.Transient) }
+
+    private fun limits(dispatcher: InboundDispatcher, transport: FakeTransport, polls: Int): List<Int> =
+        List(polls) {
+            await { dispatcher.pollOnce(0) }
+            transport.lastLimit
+        }
+
     @Test
-    fun defaultBatchIsTheServerMaximum() {
-        val transport = FakeTransport(List(201) { delivery() })
-        val dispatcher = InboundDispatcher(transport, { _, _ -> InboundDisposition.Release(AckReason.Committed) })
+    fun batchStartsModestAndGrowsToTheServerMaximumOnlyWhileRetainedPacketsFillIt() {
+        val transport = FakeTransport(List(300) { delivery() })
 
-        await { dispatcher.pollOnce(0) }
+        assertEquals(listOf(16, 16, 16), limits(InboundDispatcher(transport, release), transport, 3))
+        assertEquals(listOf(16, 32, 64, 128, 200, 200), limits(InboundDispatcher(transport, retain), transport, 6))
 
-        assertEquals(200, transport.lastLimit)
-        assertEquals(200, transport.acked.size)
+        // A short batch hides nothing, so there is nothing to grow for.
+        transport.deliveries = List(3) { delivery() }
+        assertEquals(listOf(16, 16), limits(InboundDispatcher(transport, retain), transport, 2))
+    }
+
+    @Test
+    fun oversizeAndTimeoutShrinkTheBatchWhichThenRecovers() {
+        for (failure in listOf(TransportFailure.Oversize, TransportFailure.Temporary, TransportFailure.Uncertain)) {
+            val transport = FakeTransport(List(16) { delivery() })
+            val dispatcher = InboundDispatcher(transport, release)
+            transport.pollFailure = failure
+            assertEquals(listOf(16, 8, 4, 2, 1, 1), limits(dispatcher, transport, 6))
+            transport.pollFailure = null
+            assertEquals(listOf(1, 1, 2, 4, 8, 16), limits(dispatcher, transport, 6))
+        }
+        val transport = FakeTransport()
+        transport.pollFailure = TransportFailure.RateLimited
+        assertEquals(listOf(16, 16), limits(InboundDispatcher(transport, release), transport, 2))
+    }
+
+    @Test
+    fun retainedBacklogNeverPinsTheBatchAtAFailingSize() {
+        // 100 retained packets at the head, a response cap that only fits 120, a new packet behind.
+        val transport = FakeTransport(List(100) { delivery(byteArrayOf(0)) } + delivery(byteArrayOf(1)))
+        transport.largestLimit = 120
+        val dispatcher = InboundDispatcher(transport, { bytes, _ ->
+            if (bytes[0].toInt() == 0) retain.accept(bytes, PacketRoute(UUID(0, 0), UUID(0, 0)))
+            else InboundDisposition.Release(AckReason.Committed)
+        })
+
+        limits(dispatcher, transport, 12)
+
+        assertTrue(transport.acked.contains(transport.deliveries.last().id))
+    }
+
+    @Test
+    fun memoryExhaustionShrinksTheBatchInsteadOfEscaping() {
+        val transport = FakeTransport(List(16) { delivery() })
+        var exhausted = true
+        val dispatcher = InboundDispatcher(transport, { _, _ ->
+            if (exhausted) throw OutOfMemoryError("injected")
+            InboundDisposition.Release(AckReason.Committed)
+        })
+
+        assertEquals(PollReport.PollFailed(TransportFailure.Oversize, null), await { dispatcher.pollOnce(0) })
+        assertTrue(transport.acked.isEmpty())
+        exhausted = false
+        assertEquals(listOf(8), limits(dispatcher, transport, 1))
+        assertEquals(8, transport.acked.size)
     }
 
     @Test
