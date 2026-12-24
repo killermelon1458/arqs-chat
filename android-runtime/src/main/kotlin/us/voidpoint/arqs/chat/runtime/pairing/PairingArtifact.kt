@@ -106,7 +106,11 @@ class PairingArtifactCodec {
             "Pairing artifact exceeds $PAIRING_WRAPPER_MAX_BYTES bytes"
         }
         val base64 = Base64.getUrlEncoder().withoutPadding().encodeToString(jsonText.toByteArray(Charsets.UTF_8))
-        return "$PAIRING_WRAPPER_PREFIX$base64"
+        val text = "$PAIRING_WRAPPER_PREFIX$base64"
+        require(text.length <= PAIRING_WRAPPER_MAX_BYTES) {
+            "Pairing artifact text exceeds $PAIRING_WRAPPER_MAX_BYTES bytes"
+        }
+        return text
     }
 
     /**
@@ -114,6 +118,11 @@ class PairingArtifactCodec {
      * fields. Does NOT validate the signed E2EE artifact or binding - that is done by [PairingCoordinator].
      */
     fun decode(text: String): PairingArtifact {
+        // Reject oversized strings before allocating a substring or UTF-8/Base64 buffers.
+        // The character bound also limits the allocation needed for the exact UTF-8 check.
+        if (text.length > PAIRING_WRAPPER_MAX_BYTES || text.byteSize() > PAIRING_WRAPPER_MAX_BYTES) {
+            throw PairingArtifactException("Pairing artifact text exceeds $PAIRING_WRAPPER_MAX_BYTES bytes")
+        }
         if (!text.startsWith(PAIRING_WRAPPER_PREFIX)) {
             throw PairingArtifactException("Pairing artifact must start with prefix '$PAIRING_WRAPPER_PREFIX'")
         }

@@ -178,6 +178,51 @@ class PairingArtifactTest {
     }
 
     @Test
+    fun encodedTextBoundaryRoundTripsAndRejectsNextByte() {
+        val codec = PairingArtifactCodec()
+        val empty = PairingArtifact.Invitation(
+            exchangeId = exchangeId, mode = PairingMode.Combined, displayName = null,
+            e2eeArtifact = "", route = null,
+        )
+        val emptyText = codec.encode(empty)
+        val emptyJsonBytes = Base64.getUrlDecoder()
+            .decode(emptyText.substring(PAIRING_WRAPPER_PREFIX.length)).size
+        // The prefix counts toward the 16 KiB text cap; unpadded Base64 expands 3 bytes to 4.
+        val maxJsonBytes = (PAIRING_WRAPPER_MAX_BYTES - PAIRING_WRAPPER_PREFIX.length) * 3 / 4
+        val atLimit = empty.copy(e2eeArtifact = "x".repeat(maxJsonBytes - emptyJsonBytes))
+        val text = codec.encode(atLimit)
+        assertEquals(PAIRING_WRAPPER_MAX_BYTES, text.toByteArray(Charsets.UTF_8).size)
+        assertEquals(atLimit, codec.decode(text))
+        val below = empty.copy(e2eeArtifact = atLimit.e2eeArtifact.dropLast(1))
+        assertTrue(codec.encode(below).length < PAIRING_WRAPPER_MAX_BYTES)
+        assertEquals(below, codec.decode(codec.encode(below)))
+        assertThrows(IllegalArgumentException::class.java) {
+            codec.encode(atLimit.copy(e2eeArtifact = atLimit.e2eeArtifact + "x"))
+        }
+        val error = assertThrows(PairingArtifactException::class.java) { codec.decode(text + "A") }
+        assertTrue(error.message!!.contains("text exceeds"))
+    }
+
+    @Test
+    fun oversizedMalformedTextRejectedBeforeBase64Processing() {
+        val codec = PairingArtifactCodec()
+        val oversized = PAIRING_WRAPPER_PREFIX + "!".repeat(PAIRING_WRAPPER_MAX_BYTES)
+        val error = assertThrows(PairingArtifactException::class.java) { codec.decode(oversized) }
+        assertTrue(error.message!!.contains("text exceeds"))
+    }
+
+    @Test
+    fun encodedSizeCountsUtf8BytesNotOnlyCharacters() {
+        val text = PAIRING_WRAPPER_PREFIX + "é".repeat(PAIRING_WRAPPER_MAX_BYTES / 2)
+        assertTrue(text.length < PAIRING_WRAPPER_MAX_BYTES)
+        assertTrue(text.toByteArray(Charsets.UTF_8).size > PAIRING_WRAPPER_MAX_BYTES)
+        val error = assertThrows(PairingArtifactException::class.java) {
+            PairingArtifactCodec().decode(text)
+        }
+        assertTrue(error.message!!.contains("text exceeds"))
+    }
+
+    @Test
     fun rejectJsonOver16KiBInboundBound() {
         val padding = "x".repeat(20_000)
         val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
