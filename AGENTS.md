@@ -2,6 +2,10 @@
 
 Start with [the task registry](docs/implementation/tasks/README.md). The registry is the source of readiness, ownership and progress. Select a Ready task only when the owner assigns that task or authorizes choosing from Ready tasks. Use the task's prerequisites, paths and acceptance criteria. Read the referenced canonical sections before editing.
 
+## Authoritative identity trust architecture
+
+Agents implementing or reviewing identity, pairing, transport independence or related security behavior must read and follow [User-Controlled Identity Trust](docs/architecture/USER_CONTROLLED_IDENTITY_TRUST.md). This is an authoritative architectural principle governing identity trust and the separation of cryptographic identity from real-world identity and transport. User-controlled identity authentication must not be treated as an architectural deficiency merely because real-world identity or physical proximity cannot be independently verified programmatically. Assess findings against the approved trust model.
+
 - Confirm the reviewed prerequisite revisions are ancestors of the task base. The coordinator creates, moves and removes worktrees under `$HOME/git-worktrees/arqs-chat-<TASK_ID>` and assigns their branch and base. Workers use the assigned worktree and report a missing or occupied checkout. Never overwrite, stash or reset another agent's work.
 - Own only the task paths. Keep build files, dependency locks and shared interfaces with the coordinator unless the package explicitly owns them. Escalate overlapping ownership, contract or library incompatibility, and material trust, privacy, durability, cost or product decisions. Record the affected task and continue independent work within scope.
 - Reuse the installed OpenJDK 21, checked-in Gradle wrapper, existing Gradle cache, Android SDK configured through `ANDROID_HOME` and checksum-verified Maven input in the main checkout. The [build instructions](docs/implementation/build.md) give exact paths and commands. Do not install another SDK, JDK, Gradle distribution or compiler when a compatible version is installed. Report any actual missing resource before changing the toolchain.

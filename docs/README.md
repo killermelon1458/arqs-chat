@@ -7,6 +7,7 @@ Follow the sections in order, reading each section from top to bottom.
 
 ## 1. Architecture and reuse
 
+- [User-controlled identity trust](architecture/USER_CONTROLLED_IDENTITY_TRUST.md). Establishes the authoritative user-controlled identity trust model, separation from real-world identity, transport independence and related security-review guidance.
 - [Architectural direction](architecture/ARQS_Chat_Architectural_Direction.md). Sets the project objective, architectural boundaries, and development sequence.
 - [Pumping Tracker reuse audit](architecture/ARQS_Chat_Pairing_Reuse_Audit.md). Records which pairing and relay components can be reused and which assumptions need to change for Chat.
 
