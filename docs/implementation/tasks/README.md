@@ -15,10 +15,10 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [NETQ](NETQ.md) | NET | Review · `task/NETQ` `161f2b5`; offline gate passed on the merge with `main`; size probes run and cleaned up | Harness change reviewed; remaining cases listed in `net-qualification.md` |
 | [PAIR](PAIR.md) | DB, NET | Accepted (development) · integrated revision `1d7fbd3574375613e43f222e63c3f8dd5f819cd6` | Owner-authorized development acceptance, R1/R2/I5 corrections, shared seams and offline gate are integrated; final security acceptance and R3-R5 remain release gates. See the [complete review](../PAIR_INDEPENDENT_REVIEW_865572.md) and [release blockers](../PAIR_RELEASE_BLOCKERS.md) |
 | [PAIR-R12](PAIR-R12.md) | PAIR development submission | Accepted · correction `ffe2a0b823350199be647cbbcc392bbf739445bd`, integrated at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6` | R1/R2 corrected with regressions; blocked-contact enforcement and targeted review completed |
-| [PAIR-R3](PAIR-R3.md) | PAIR-R12 | Ready · includes contact publication and recovery; base is the commit recording this row | Claude worker; independent durability review |
+| [PAIR-R3](PAIR-R3.md) | PAIR-R12 | In progress · `task/PAIR-R3`, based on the commit recording this row | Claude worker; independent durability review |
 | [PAIR-R4](PAIR-R4.md) | PAIR-R12, PAIR-R3 (ownership overlap only) | Planned · required before release; starts when R3 is accepted | Claude worker; independent durability review |
 | [PAIR-R5](PAIR-R5.md) | PAIR-R12, PAIR-R3 | Planned · mandatory V1 release gate; wire-shape design may start now | Claude worker; separate security review; keep route-only disabled until qualification |
-| [IN](IN.md) | WIRE, DB, NET, PAIR | Review · `task/IN` head `8151b0b`, base `90401819fb211beb5632a482960c1dec2c7f376b` | Independent review in progress; coordinator offline validation follows |
+| [IN](IN.md) | WIRE, DB, NET, PAIR | Review · `task/IN` head `6808d0ac2572406db8518e36d94a861969fe52ee`, base `90401819fb211beb5632a482960c1dec2c7f376b` | Corrections submitted; re-review and coordinator offline validation running |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | In progress · `task/OUT`, frozen assignment in `OUT.md` | Claude worker; independent durability review |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
 | [RT](RT.md) | LIFE | Blocked · prerequisites | Android worker; Android privacy review |
