@@ -13,8 +13,21 @@ PAIR work must also follow the current [integration assignments](docs/implementa
 - Reuse the installed OpenJDK 21, checked-in Gradle wrapper, existing Gradle cache, Android SDK configured through `ANDROID_HOME` and checksum-verified Maven input in the main checkout. The [build instructions](docs/implementation/build.md) give exact paths and commands. Do not install another SDK, JDK, Gradle distribution or compiler when a compatible version is installed. Report any actual missing resource before changing the toolchain.
 - The pinned ARQS and E2EE source checkouts listed in [build instructions](docs/implementation/build.md) are reference-only. Read only task-relevant files at the recorded commits with `git show <pinned-revision>:<path>`; do not assume the checked-out branch matches the compiled dependency. Do not edit or build those repositories, or use them as Gradle dependencies. Kilo workers that need these references must run with read-only mounts for both repositories; verify they are readable but not writable inside the worker namespace. Do not rely on prompt-only restrictions.
 - Run the task's exact validation, including negative cases. Record exact commands and actual outcomes with reasons for skips. Use disposable fixtures. Live server and device checks follow recorded authorization and host procedures.
-- Review and stage exact task paths. Commit locally. Do not push, merge, deploy or start another task without authorization. Keep task branches free of registry status edits so parallel work stays disjoint.
+- Review and stage exact task paths. Commit, and publish as described under Git publication. Do not merge, deploy or start another task without authorization. Keep task branches free of registry status edits so parallel work stays disjoint.
 - Hand off task ID, base and head commit, paths, decisions, validation, defects and resume point. The coordinator updates the registry upon claim/review/handoff, reviews the diff and reproducible evidence, and records the accepted integrated revision. A worker report or compile-only result cannot unblock dependents.
+
+## Git publication
+
+The owner grants standing authorization for routine commits and pushes to the existing public ARQS Chat GitHub repository. It supersedes earlier requirements for individual push approval and is independent of any temporary resource-allocation authorization.
+
+- Push accepted changes to `main` as part of normal integration. Coordination and documentation commits on `main` are routine pushes.
+- Task and worktree branches may be published as work progresses, including incomplete or unreviewed work. Short-lived branches may stay local. Prefer publishing longer-running work, meaningful checkpoints and completed assignments.
+- Keep branch ownership, task isolation and integration procedures. Verify each push succeeded and report failures.
+- Publishing is not implementation acceptance, security acceptance or release authorization. Do not merge unaccepted work into `main` to publish it.
+- Never commit credentials, private keys, tokens, sensitive runtime data or local configuration with secrets. Use proportionate routine checks, not a history audit before every push.
+- Force-push, destructive history rewriting and release publication need separate approval.
+
+The repository and its history are intentionally public; unfinished work, documented defects and review findings are acceptable there. Keep publication routine: no special reports or extra owner prompts.
 
 ## Development resource allocation
 

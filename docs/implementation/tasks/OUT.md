@@ -3,7 +3,7 @@
 
 Use the [registry](README.md) for the execution base and prerequisites and [AGENTS.md](../../../AGENTS.md) for worktree, Git and reporting rules.
 
-**Ownership** · Engine worker / independent capable reviewer. Allowed files: :core outbound/**. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, deployment, or pushes.
+**Ownership** · Engine worker / independent capable reviewer. Allowed files: :core outbound/**. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, or deployment. Publication follows the Git publication policy in AGENTS.md.
 
 **Canonical references** · Follow the single authoritative [V1 outbound delivery policy](../../technical/ARQS_Chat_V1_Technical_Specification.md#v1-outbound-delivery-policy), [Messaging Protocol V1](../../technical/ARQS_Chat_Messaging_Protocol_V1.md), [product requirements](../../product/ARQS_Chat_V1_Product_Requirements.md), [frozen contract](../contract.md), and [build instructions](../build.md). Read the [freeze record](../README.md); do not duplicate or change the owner's approved retry/TTL defaults.
 
@@ -15,7 +15,7 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 
 **Execution base** · The local `main` commit that introduced this section. WIRE, NET, DB and PAIR are ancestors.
 
-**Executor** · One Claude worker in `$HOME/git-worktrees/arqs-chat-OUT` on `task/OUT`; a separate Claude reviewer. Commit locally; no push.
+**Executor** · One Claude worker in `$HOME/git-worktrees/arqs-chat-OUT` on `task/OUT`; a separate Claude reviewer. Publish per the Git publication policy in AGENTS.md.
 
 **Owned paths** (this section extends the ownership line above):
 - `core/src/{main,test}/kotlin/us/voidpoint/arqs/chat/core/outbound/**`

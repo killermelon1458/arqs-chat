@@ -3,7 +3,7 @@
 
 Use the [registry](README.md) for the execution base and prerequisites and [AGENTS.md](../../../AGENTS.md) for worktree, Git and reporting rules.
 
-**Ownership** · Durability integration worker / independent capable reviewer. Allowed files: :core inbound/** and :android-runtime acceptance/**. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, deployment, or pushes.
+**Ownership** · Durability integration worker / independent capable reviewer. Allowed files: :core inbound/** and :android-runtime acceptance/**. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, or deployment. Publication follows the Git publication policy in AGENTS.md.
 
 **Canonical references** · Messaging Protocol: Inbound dispositions; Validation: Messaging and receipts. Find the named documents in the [canonical index](../../README.md). Read the [freeze record](../README.md) for blocking decisions.
 

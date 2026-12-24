@@ -3,7 +3,7 @@
 
 Use the [registry](README.md) for the execution base and prerequisites and [AGENTS.md](../../../AGENTS.md) for worktree, Git and reporting rules.
 
-**Ownership** · Transport worker / transport reviewer. Allowed files: `android-runtime/src/{main,test}/kotlin/us/voidpoint/arqs/chat/runtime/transport/**`. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, deployment, or pushes.
+**Ownership** · Transport worker / transport reviewer. Allowed files: `android-runtime/src/{main,test}/kotlin/us/voidpoint/arqs/chat/runtime/transport/**`. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, or deployment. Publication follows the Git publication policy in AGENTS.md.
 
 **Canonical references** · Technical Specification: Transport / enrollment contract. Find the named documents in the [canonical index](../../README.md). Read the [freeze record](../README.md) for blocking decisions.
 
