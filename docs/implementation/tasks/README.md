@@ -20,7 +20,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [PAIR-R5](PAIR-R5.md) | PAIR-R12, PAIR-R3 | Planned · mandatory V1 release gate; wire-shape design may start now | Claude worker; separate security review; keep route-only disabled until qualification |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Accepted (development) · `432aa753b9d2a1cab0ab7a138adee8a1210cc586`, integrated at `012e6017e8a8f9f41572e7760f5033a77c4cc45f` | Independent review and coordinator gate passed (3 contract, 49 core, 229 runtime); release blockers IN-R1 and IN-R2 remain |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Accepted (development) · `a6c0da22e327971415c7a41edb6dd238e674b47f`, integrated at `fa79a12a59663e368a1ef88cb6693486f9510b51` | Independent review; coordinator gate on the merged tree (3 contract, 86 core, 238 runtime) |
-| [LIFE](LIFE.md) | PAIR, IN, OUT | Review · `task/LIFE` head `c008d2479b71679efde6f7003f383d167dcc6dd6`, base `6c8a199` | Independent review running; coordinator validation pending |
+| [LIFE](LIFE.md) | PAIR, IN, OUT | Accepted (development) · `c008d2479b71679efde6f7003f383d167dcc6dd6`, integrated at `ad71b72b8177d56882be7d1f864bccd2d0be4eff` | Independent review; coordinator gate (3 contract, 92 core, 259 runtime); conditions LIFE-R1 to R3 open |
 | [RT](RT.md) | LIFE | Blocked · prerequisites | Android worker; Android privacy review |
 | [INT](INT.md) | RT, NETQ | Blocked · prerequisites plus device authorization | Coordinator; independent security and device review |
 | [UI](UI.md) | FND | Blocked · owner UI activation and Compose build pins | Claude; UI and accessibility review |

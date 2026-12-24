@@ -24,3 +24,11 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 **Obligations** · I6 as above. Call OUT's `abandon` when history is deleted. Respect IN's route and block dispositions.
 
 **Delivery** · Base and head, commands, XML counts, seam needs and open decisions.
+
+## Development acceptance (2026-12-24)
+
+Review of `c008d2479b71679efde6f7003f383d167dcc6dd6`: accept with conditions, by inspection. The coordinator's gate on the merged tree passed (contract 3, core 92, runtime 259). Integrated at `ad71b72b8177d56882be7d1f864bccd2d0be4eff`. Conditions are LIFE-R1 to R3 in the [release blockers](../PAIR_RELEASE_BLOCKERS.md).
+
+**WIREUP and RT obligations** · No `retryPairingRoute` until `recover()` has succeeded (it returns nothing today; make it report failure). Call `runCleanup()` after disabling actions and when retries fall due, `publishOwnName()` after name change, startup and route establishment, and `LocalPictures.sweep()` with `noBackupFilesDir`. Decide how retired-server cleanup runs without a second `PairingCoordinator` over the same store. Detect peer-revoked links and call `linkRevoked`. Add Android 12+ `dataExtractionRules`.
+
+**Follow-ups** · One unreadable session row stalls session cleanup until PAIR-R4. A job result can overwrite a concurrent re-schedule. Removed blocked contacts are not listed for unblocking. Old-server link offers are not abandoned on switch. OUT needs a public halt operation. Re-pairing a removed identity creates a new contact, unlike the UI contract's same logical contact.
