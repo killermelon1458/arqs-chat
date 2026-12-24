@@ -234,8 +234,9 @@ class OutboundEngine(
 
     /**
      * Call for each newly authenticated (not duplicate) event from [sender]. Queues the limited
-     * post-expiry resubmissions for messages whose persisted server expiry has passed. Returns the
-     * number queued; [drain] submits them.
+     * automatic resubmissions of unconfirmed messages: post-expiry once the persisted server expiry
+     * has passed, and otherwise one early resend per message, recorded by its packet's origin. Both
+     * kinds share one count and spacing. Returns the number queued; [drain] submits them.
      */
     fun onPeerCommunication(sender: String, relationshipId: String): Int = store.transaction {
         val now = clock()
@@ -245,14 +246,23 @@ class OutboundEngine(
             if (item.relationshipId != relationshipId || item.postExpiryCount >= policy.maxPostExpiry) continue
             val last = item.lastPostExpiryAtMs
             if (last != null && now - last < policy.postExpirySpacingMs) continue
-            val packet = store.packets(item.id).lastOrNull() ?: continue
-            val expiry = packet.serverExpiresAtMs ?: continue
-            if (now <= expiry) continue
+            val packets = store.packets(item.id)
+            val packet = packets.lastOrNull() ?: continue
+            val expiry = packet.serverExpiresAtMs
+            val origin = if (expiry != null && now > expiry) {
+                PacketOrigin.PostExpiry
+            } else {
+                val submitted = packet.lastSubmittedAtMs ?: continue
+                if (now - submitted < policy.earlyResendMinAgeMs) continue
+                if (packets.any { it.origin == PacketOrigin.Early }) continue
+                PacketOrigin.Early
+            }
             val path = (store.path(item.conversationId) as? PathResult.Ready)?.path ?: continue
             if (path.recipient != sender || !pinned(item, path)) continue
             val message = store.message(sender, UUID.fromString(item.key)) ?: continue
             if (delivered(message)) continue
-            store.insertPacket(newPacket(item.id, packet.number + 1, path, packet.envelope, PacketOrigin.PostExpiry, now))
+            // The same sealed bytes under a new packet ID: the recipient deduplicates them.
+            store.insertPacket(newPacket(item.id, packet.number + 1, path, packet.envelope, origin, now))
             val updated = item.copy(
                 state = OutboundState.Pending, nextAttemptAtMs = now, updatedAtMs = now,
                 postExpiryCount = item.postExpiryCount + 1, lastPostExpiryAtMs = now,
