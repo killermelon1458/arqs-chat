@@ -83,8 +83,9 @@ internal class TestParty(
 
     fun newCoordinator() = PairingCoordinator(chatStore, e2ee, protector, clock, origin, routes, routeOnly)
 
-    /** Process restart: new engine and coordinator over the same durable state. */
+    /** Process restart: reopened database, new engine and coordinator over the same durable state. */
     fun restart() {
+        chatStore = fixture.reopen()
         e2ee = newE2ee()
         coordinator = newCoordinator()
     }

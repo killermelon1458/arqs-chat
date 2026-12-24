@@ -141,6 +141,29 @@ class PairingReplacementTest {
     }
 
     @Test
+    fun refusedApprovalLeavesNoIntent() {
+        existingTrust()
+        val again = offer(alice)
+        assertTrue(bob.approveResult(again, alice) is PairingResult.Rejected)
+        assertEquals(null, bob.coordinator.session(again.id)!!.approval)
+    }
+
+    @Test
+    fun contestedResponderOwnershipNeverRevokes() {
+        val first = offer(newAlice)
+        val second = offer(newAlice)
+        // Both approvals are recorded; the engine commits the second but neither record completes.
+        bob.coordinator.store.save(first.copy(approval = ApprovalIntent(null, null, emptySet())))
+        bob.protector.wrapsBeforeFailure = 1
+        bob.protector.wrapFailure = false
+        bob.approveResult(second, newAlice)
+        bob.protector.wrapFailure = null
+
+        bob.coordinator.discardPending(first.id).ok()
+        assertEquals(1, activeCount(bob))
+    }
+
+    @Test
     fun duplicateArtifactRetryDoesNotCreateOrOwnASecondRelationship() {
         val wrapper = alice.export(alice.start(PairingMode.IdentityOnly))
         val first = bob.import(wrapper)

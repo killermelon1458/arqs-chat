@@ -511,23 +511,31 @@ class PairingCoordinator(
             val relationshipId: RelationshipId
             var responseText = session.responseText
             var remoteCompletionKnown = false
-            when (session.role) {
-                PairingRole.Responder -> {
-                    if (inspected !is InspectedInvitation) {
-                        return PairingResult.Rejected(mismatch())
+            try {
+                when (session.role) {
+                    PairingRole.Responder -> {
+                        if (inspected !is InspectedInvitation) {
+                            return PairingResult.Rejected(mismatch())
+                        }
+                        val accepted = e2ee.acceptInvitation(inspected, approval)
+                        relationshipId = accepted.relationshipId
+                        responseText = accepted.responseText()
                     }
-                    val accepted = e2ee.acceptInvitation(inspected, approval)
-                    relationshipId = accepted.relationshipId
-                    responseText = accepted.responseText()
-                }
-                PairingRole.Initiator -> {
-                    if (inspected !is InspectedResponse) {
-                        return PairingResult.Rejected(mismatch())
+                    PairingRole.Initiator -> {
+                        if (inspected !is InspectedResponse) {
+                            return PairingResult.Rejected(mismatch())
+                        }
+                        relationshipId = e2ee.completePairing(inspected, approval).relationshipId
+                        // A signed response is evidence that the peer accepted.
+                        remoteCompletionKnown = true
                     }
-                    relationshipId = e2ee.completePairing(inspected, approval).relationshipId
-                    // A signed response is evidence that the peer accepted.
-                    remoteCompletionKnown = true
                 }
+            } catch (e: E2eeException) {
+                // A definite refusal committed nothing, so the intent must not linger.
+                val uncertain = e.category == ErrorCategory.STORAGE_FAILURE ||
+                    e.category == ErrorCategory.KEY_UNAVAILABLE
+                if (committed == null && !uncertain) runCatching { store.save(recording.copy(approval = null)) }
+                throw e
             }
 
             val updated = recording.copy(
@@ -581,7 +589,13 @@ class PairingCoordinator(
     private fun ownershipOf(session: PairingSession, relationshipId: RelationshipId): RelationshipOwnership {
         val existed = relationshipId.toHex() in requireNotNull(session.approval).priorRelationshipIds
         val scan = store.scan()
-        val shared = scan.unreadable.isNotEmpty() ||
+        // A responder cannot tell which of several unfinished approvals produced a relationship.
+        val contested = session.role == PairingRole.Responder && scan.sessions.any {
+            it.id != session.id && it.role == PairingRole.Responder && it.stage != PairingStage.Cancelled &&
+                it.relationshipId == null && it.approval != null &&
+                it.expectedPeerIdentityId == session.expectedPeerIdentityId
+        }
+        val shared = contested || scan.unreadable.isNotEmpty() ||
             scan.sessions.any { it.id != session.id && it.relationshipId == relationshipId }
         return if (existed || shared) RelationshipOwnership.Unknown else RelationshipOwnership.Owned
     }
@@ -629,8 +643,8 @@ class PairingCoordinator(
     }
 
     /**
-     * Decline an inbound pairing before approval: no trust and no route are created. Throws
-     * nothing for unreadable state; it is returned as a rejection.
+     * Decline an inbound pairing before approval: no trust and no route are created.
+     * Unreadable state is returned as a rejection, not treated as absent.
      */
     fun declinePairing(sessionId: SessionId): PairingResult = withdraw(sessionId, completedAllowed = false)
 
@@ -910,7 +924,9 @@ class PairingCoordinator(
         val routes = routes ?: return false
         if (session.localEndpoint != routes.localEndpoint.toString()) return false
         val recorded = parseCanonicalUuid(session.linkId).takeIf { session.linkOwned }
-        val candidates = if (recorded != null) listOf(recorded) else {
+        val couldHaveCreated = if (session.role == PairingRole.Responder) session.redeemAttempted
+            else session.linkOfferCode != null
+        val candidates = if (recorded != null) listOf(recorded) else if (!couldHaveCreated) emptyList() else {
             val remote = parseCanonicalUuid(session.offeredEndpoint) ?: return true
             val links = when (val listed = routes.links()) {
                 is TransportResult.Ok -> listed.value
@@ -920,7 +936,9 @@ class PairingCoordinator(
         }
         var clean = true
         for (id in candidates) {
-            val referenced = synchronized(lock) { linkReferencedElsewhere(session, id.toString()) }
+            val referenced = synchronized(lock) {
+                linkReferencedElsewhere(session, id.toString(), discovered = recorded == null)
+            }
                 ?: return false
             if (!referenced && !routes.revoke(id)) clean = false
         }
@@ -928,10 +946,12 @@ class PairingCoordinator(
     }
 
     /** Null when unreadable rows make the answer unknown. Called with [lock] held. */
-    private fun linkReferencedElsewhere(session: PairingSession, linkId: String): Boolean? {
+    private fun linkReferencedElsewhere(session: PairingSession, linkId: String, discovered: Boolean): Boolean? {
         val scan = store.scan()
+        // A link found only by endpoint pair may belong to another live exchange with that peer.
         val bySession = scan.sessions.any {
-            it.id != session.id && it.stage != PairingStage.Cancelled && it.linkId == linkId
+            it.id != session.id && it.stage != PairingStage.Cancelled && it.stage != PairingStage.Expired &&
+                (it.linkId == linkId || (discovered && it.offeredEndpoint == session.offeredEndpoint))
         }
         if (bySession || routeSnapshot(session).let { snapshot ->
                 snapshot.contactId?.let { chatStore.transportDao().activeRoute(it)?.linkId } == linkId
@@ -963,7 +983,8 @@ class PairingCoordinator(
             val owned = if (current.role == PairingRole.Responder) {
                 check.redeemed || current.redeemAttempted
             } else {
-                check.link.id.toString() !in current.baselineLinkIds
+                // Without an offer there is no baseline and nothing of ours to claim.
+                current.linkOfferCode != null && check.link.id.toString() !in current.baselineLinkIds
             }
             val updated = current.copy(
                 route = Route.Active, linkId = check.link.id.toString(), linkOwned = owned,
@@ -1163,7 +1184,7 @@ class PairingCoordinator(
      * failures are not expiry: the session stays pending and is reported in
      * [PairingRecovery.deferred]. Rows that cannot be read are reported, never omitted.
      */
-    fun recoverPending(): PairingRecovery {
+    fun recoverPending(): PairingRecovery = synchronized(lock) {
         val now = clock.nowMillis()
         val scan = store.scan()
         val recovered = mutableListOf<PairingSession>()
