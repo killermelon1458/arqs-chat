@@ -385,6 +385,25 @@ class ArqsTransportTest {
         }
     }
 
+    @Test fun serversOversize400IsOversizeAndOther400sStayInvalid() = runBlocking {
+        for ((detail, expected) in listOf(
+            "packet exceeds max packet bytes" to TransportFailure.Oversize,
+            "something else" to TransportFailure.Invalid,
+        )) {
+            val server = TestServer()
+            server.route("/register", 200, registerBody(nodeId, endpointA))
+            server.route("/packets", 400, "{\"detail\":\"$detail\"}")
+            val transport = enrollTransport(server)
+            try {
+                val result = transport.submit(packet(endpointA, endpointB))
+                assertSame(expected, (result as TransportResult.Failed).kind)
+            } finally {
+                transport.close()
+                server.close()
+            }
+        }
+    }
+
     @Test fun echoedPacketIdMismatchIsNotAccepted() = runBlocking {
         val server = TestServer()
         server.route("/register", 200, registerBody(nodeId, endpointA))

@@ -182,6 +182,22 @@ class RoomOutboundTest {
         assertEquals("PostExpiry", chat.outboxDao().attempts(item(id).id).last().origin)
     }
 
+    @Test fun earlyResendIsNotGrantedAgainAfterReopen() {
+        val id = send(engine())
+        runBlocking { engine().drain() }
+        now += 60_000
+        assertEquals(1, engine().onPeerCommunication(PEER, RELATIONSHIP))
+        chat = fixture.reopen()
+        runBlocking { engine().drain() }
+        chat = fixture.reopen()
+        now += 2 * 86_400_000L
+        assertTrue("within the server expiry", now < 900_000_000L)
+        assertEquals(0, engine().onPeerCommunication(PEER, RELATIONSHIP))
+        assertEquals(listOf("Initial", "Early"), chat.outboxDao().attempts(item(id).id).map { it.origin })
+        assertEquals(1, item(id).postExpiryCount)
+        assertEquals(transport.submitted[0].base64Body, transport.submitted[1].base64Body)
+    }
+
     @Test fun interruptedSendingRowIsRecoveredAfterReopen() {
         val id = send(engine())
         transport.interrupt = true

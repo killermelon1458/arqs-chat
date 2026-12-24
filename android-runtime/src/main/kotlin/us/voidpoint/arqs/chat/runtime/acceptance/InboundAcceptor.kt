@@ -22,12 +22,14 @@ import us.voidpoint.arqs.chat.runtime.storage.Evidence
 import us.voidpoint.arqs.chat.runtime.storage.IdentityStatus
 import us.voidpoint.arqs.chat.runtime.storage.IncomingMessage
 import us.voidpoint.arqs.chat.runtime.storage.MessageInsertion
+import us.voidpoint.arqs.chat.runtime.storage.QuarantineState
 import us.voidpoint.arqs.chat.runtime.storage.ReceiptKind
 import us.voidpoint.arqs.chat.runtime.storage.ReceiptState
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
 import us.voidpoint.arqs.chat.runtime.storage.SendStatus
 import us.voidpoint.arqs.chat.runtime.storage.Trust
 import us.voidpoint.arqs.e2ee.DeferredEnvelopes
+import us.voidpoint.arqs.e2ee.E2eeConfig
 import us.voidpoint.arqs.e2ee.E2eeException
 import us.voidpoint.arqs.e2ee.ErrorCategory
 import us.voidpoint.arqs.e2ee.OpenResult
@@ -36,7 +38,11 @@ import us.voidpoint.arqs.e2ee.VerifiedMessage
 import java.security.MessageDigest
 import java.util.UUID
 
-/** Counts for one pass over deferral custody. */
+/** The owner requires deferred ciphertext to outlive the seven-day packet TTL. */
+val CHAT_E2EE_CONFIG: E2eeConfig =
+    E2eeConfig.builder().maxDeferralMillis(7L * 24 * 3600 * 1000).build()
+
+/** Counts for one pass over deferral and held custody. */
 data class DeferredReport(
     val accepted: Int = 0,
     val rejected: Int = 0,
@@ -47,6 +53,7 @@ data class DeferredReport(
 )
 
 private class ContactNotAuthorizedException : Exception("sender is not a published, verified contact")
+private class UnpublishedPeerException : Exception("the paired sender has no published contact yet")
 private class RouteUnavailableException : Exception("contact route is missing or pending")
 private class PermanentRejectException : Exception("contact or route permanently refuses this packet")
 
@@ -60,11 +67,16 @@ private sealed interface Admission {
  * transaction, so they commit or roll back together with the replay record. Every message needs a
  * published, verified, unblocked contact bound to the same relationship, arriving on that contact's
  * active route, checked in that transaction. Blocked and retired contacts, relationships the user
- * disconnected and mismatched or unusable active routes are permanent rejects; an unpublished
- * contact or an absent or pending route leaves the packet unaccepted and retained.
+ * disconnected and mismatched or unusable active routes are permanent rejects; an unverified
+ * contact or an absent or pending route leaves the packet unaccepted and retained on the server.
+ *
+ * An authenticated packet of a paired peer with no published contact is taken into [HeldCustody] and
+ * released from the server; beyond its bounds it is dropped and recorded as refused.
  *
  * Deferred ciphertext is held by the engine's own bounded custody, with loss metadata in
- * [DeferredLedger]. Call [reprocessDeferred] at startup and after confirmed contact or route
+ * [DeferredLedger]; construct the engine with [CHAT_E2EE_CONFIG]. The engine keeps an entry only
+ * while its invitation is pending or has been completed, so the residence of an uncompleted pairing
+ * ends with its invitation. Call [reprocessDeferred] at startup and after confirmed contact or route
  * publication; it is safe to repeat.
  */
 class InboundAcceptor(
@@ -78,6 +90,7 @@ class InboundAcceptor(
 
     private var identityLost = false
     private val ledger = DeferredLedger(store, nowMs)
+    private val held = HeldCustody(store, ledger, nowMs)
 
     /** Deferred admission; replaced only by tests to move state between open() and offer(). */
     internal var deferralOffer: (ByteArray, OpenResult) -> DeferredEnvelopes.Decision =
@@ -111,6 +124,69 @@ class InboundAcceptor(
      */
     @Synchronized
     fun reprocessDeferred(): DeferredReport {
+        val engine = reprocessEngineCustody()
+        if (engine.identityLost) return engine
+        val app = reprocessHeld()
+        return DeferredReport(
+            accepted = engine.accepted + app.accepted,
+            rejected = engine.rejected + app.rejected,
+            retained = engine.retained + app.retained,
+            identityLost = app.identityLost,
+            failed = engine.failed || app.failed,
+        )
+    }
+
+    private fun reprocessHeld(): DeferredReport {
+        var accepted = 0
+        var rejected = 0
+        var retained = 0
+        var failed = false
+        try {
+            if (isIdentityLost()) return DeferredReport(identityLost = true)
+            held.expire()
+            for (digest in held.digests()) {
+                try {
+                    val entry = held.load(digest) ?: continue
+                    val opened = e2ee.open(entry.envelope)
+                    val disposition = when (opened.status) {
+                        OpenResult.Status.VERIFIED ->
+                            acceptVerified(opened.verifiedMessage!!, entry.route, digest, hold = null)
+                        OpenResult.Status.IDENTITY_UNAVAILABLE -> lose()
+                        // For instance a relationship revoked while the envelope was held.
+                        OpenResult.Status.PERMANENT_REJECT -> rejected()
+                        else -> retain()
+                    }
+                    when {
+                        disposition == InboundDisposition.IdentityLost -> return DeferredReport(identityLost = true)
+                        disposition == rejected() -> {
+                            held.drop(digest, QuarantineState.Rejected)
+                            rejected++
+                        }
+                        disposition is InboundDisposition.Release -> accepted++
+                        else -> retained++
+                    }
+                } catch (e: E2eeException) {
+                    if (e.category.isIdentityLoss()) throw e
+                    failed = true
+                    retained++
+                } catch (_: Exception) {
+                    failed = true
+                    retained++
+                }
+            }
+        } catch (e: E2eeException) {
+            if (e.category.isIdentityLoss()) {
+                lose()
+                return DeferredReport(identityLost = true)
+            }
+            failed = true
+        } catch (_: Exception) {
+            failed = true
+        }
+        return DeferredReport(accepted = accepted, rejected = rejected, retained = retained, failed = failed)
+    }
+
+    private fun reprocessEngineCustody(): DeferredReport {
         var accepted = 0
         var refused = emptySet<String>()
         try {
@@ -124,7 +200,7 @@ class InboundAcceptor(
                     val opened = e2ee.open(entry.envelopeBytes())
                     val disposition = when (opened.status) {
                         OpenResult.Status.VERIFIED ->
-                            acceptVerified(opened.verifiedMessage!!, ledger.route(digest), digest)
+                            acceptVerified(opened.verifiedMessage!!, ledger.route(digest), digest, hold = null)
                         OpenResult.Status.IDENTITY_UNAVAILABLE -> lose()
                         // Classification and release of everything else belongs to the engine.
                         else -> null
@@ -186,14 +262,20 @@ class InboundAcceptor(
     }
 
     /**
-     * Deferred custody still held, and losses not yet acknowledged. Applies the engine's deadlines
-     * first; if the engine is unavailable the last recorded state is returned. Throws only if the
-     * ledger itself is unreadable.
+     * Deferred and held custody, and losses not yet acknowledged. Applies both deadlines first; if
+     * the engine is unavailable the last recorded state is returned. Throws only if the ledger or
+     * held custody is unreadable.
      */
     @Synchronized
     fun deferredStatus(): DeferredStatus {
         reconcileQuietly()
-        return ledger.status()
+        try {
+            held.expire()
+        } catch (_: Exception) {
+            // Expired entries stay counted as pending until a later pass records them.
+        }
+        val status = ledger.status()
+        return status.copy(pending = status.pending + held.digests().size)
     }
 
     /** Clears reported losses, once the user has seen them. */
@@ -216,7 +298,12 @@ class InboundAcceptor(
     private fun receive(envelope: ByteArray, route: PacketRoute, reclassify: Boolean = true): InboundDisposition {
         val opened = e2ee.open(envelope)
         return when (opened.status) {
-            OpenResult.Status.VERIFIED -> acceptVerified(opened.verifiedMessage!!, route, hex(envelope))
+            OpenResult.Status.VERIFIED -> {
+                val message = opened.verifiedMessage!!
+                acceptVerified(message, route, hex(envelope)) {
+                    hold(envelope, route, message.relationshipId.toHex())
+                }
+            }
             OpenResult.Status.PAIRING_DEFERRED -> takeCustody(envelope, route, opened, reclassify)
             // The engine refuses custody here, before admission is attempted: LIMIT_EXCEEDED for a full
             // quota; UNKNOWN_PEER for an unusable clock, an expired entry or an ended invitation.
@@ -229,24 +316,43 @@ class InboundAcceptor(
         }
     }
 
-    private fun acceptVerified(message: VerifiedMessage, route: PacketRoute?, digest: String): InboundDisposition {
+    /** [hold] takes app custody for an unpublished peer; null when the bytes are already in custody. */
+    private fun acceptVerified(
+        message: VerifiedMessage,
+        route: PacketRoute?,
+        digest: String,
+        hold: (() -> InboundDisposition)?,
+    ): InboundDisposition {
         val result = e2ee.acceptVerified(message) { _, verified -> applyMessage(verified, route) }
         // Durably accepted now or earlier, so it can no longer be lost, whatever recovery decides.
         if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) settle(digest)
         return when (result.outcome) {
             ReceiveOutcome.ACCEPTED -> InboundDisposition.Release(AckReason.Committed)
-            ReceiveOutcome.DUPLICATE -> recoverDuplicate(message, route)
+            ReceiveOutcome.DUPLICATE -> recoverDuplicate(message, route, hold)
             ReceiveOutcome.PERMANENT_REJECT -> rejected()
             ReceiveOutcome.IDENTITY_UNAVAILABLE -> lose()
-            ReceiveOutcome.TRANSIENT, ReceiveOutcome.PAIRING_DEFERRED -> refusal(result.failureCause)
+            ReceiveOutcome.TRANSIENT, ReceiveOutcome.PAIRING_DEFERRED -> refusal(result.failureCause, hold)
         }
     }
 
-    private fun refusal(failure: Throwable?): InboundDisposition = when (failure) {
+    private fun refusal(failure: Throwable?, hold: (() -> InboundDisposition)?): InboundDisposition = when (failure) {
         is PermanentRejectException -> rejected()
+        is UnpublishedPeerException ->
+            hold?.invoke() ?: InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
         is ContactNotAuthorizedException -> InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
         is RouteUnavailableException -> InboundDisposition.Retain(RetainReason.RouteUnavailable)
         else -> retain()
+    }
+
+    /** Releases the server copy only once it is held or its refusal is recorded. */
+    private fun hold(envelope: ByteArray, route: PacketRoute, relationshipId: String): InboundDisposition = try {
+        if (held.add(hex(envelope), envelope, route, relationshipId)) {
+            InboundDisposition.Release(AckReason.DeferredCustody)
+        } else {
+            refuseCustody(envelope)
+        }
+    } catch (_: Exception) {
+        InboundDisposition.Retain(RetainReason.CustodyUnavailable)
     }
 
     /**
@@ -306,8 +412,9 @@ class InboundAcceptor(
     private fun settle(digest: String) {
         try {
             ledger.consumed(digest)
+            held.release(digest)
         } catch (_: Exception) {
-            // Marked again when the engine releases the entry.
+            // Marked again when the engine releases the entry, or by the next held pass.
         }
     }
 
@@ -334,12 +441,15 @@ class InboundAcceptor(
         val contact = dao.contactByActiveIdentity(sender)
         if (contact == null) {
             val barred = barred(sender, relationshipId)
-            return Admission.Refused(if (barred) PermanentRejectException() else ContactNotAuthorizedException())
+            return Admission.Refused(if (barred) PermanentRejectException() else UnpublishedPeerException())
         }
         if (contact.blocked || contact.retiredAtMs != null) return Admission.Refused(PermanentRejectException())
-        if (contact.trust != Trust.Verified || contact.relationshipId != relationshipId ||
-            dao.conversation(contact.conversationId)?.contactId != contact.id
-        ) return Admission.Refused(ContactNotAuthorizedException())
+        if (contact.trust != Trust.Verified) return Admission.Refused(ContactNotAuthorizedException())
+        // A newer pairing of a known contact, not yet published.
+        if (contact.relationshipId != relationshipId) return Admission.Refused(UnpublishedPeerException())
+        if (dao.conversation(contact.conversationId)?.contactId != contact.id) {
+            return Admission.Refused(ContactNotAuthorizedException())
+        }
         return routeFailure(contact, route)?.let { Admission.Refused(it) } ?: Admission.Authorized(contact)
     }
 
@@ -448,13 +558,17 @@ class InboundAcceptor(
      * The engine does not run the handler for a duplicate, so authorization is checked again here and
      * a lost delivery receipt is re-armed from the (digest-identical) payload and the dedup row.
      */
-    private fun recoverDuplicate(message: VerifiedMessage, route: PacketRoute?): InboundDisposition =
+    private fun recoverDuplicate(
+        message: VerifiedMessage,
+        route: PacketRoute?,
+        hold: (() -> InboundDisposition)?,
+    ): InboundDisposition =
         store.inTransaction {
             val sender = message.senderIdentityId.toHex()
             val local = message.recipientIdentityId.toHex()
             val admission = admit(sender, message.relationshipId.toHex(), route)
             if (admission !is Admission.Authorized) {
-                refusal((admission as Admission.Refused).failure)
+                refusal((admission as Admission.Refused).failure, hold)
             } else {
                 val contact = admission.contact
                 val payload = message.payload()

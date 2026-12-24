@@ -3,6 +3,7 @@ package us.voidpoint.arqs.chat.runtime.platform
 import android.content.Context
 import androidx.room.Room
 import java.io.File
+import us.voidpoint.arqs.chat.runtime.acceptance.CHAT_E2EE_CONFIG
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.storage.ChatDatabase
@@ -17,7 +18,10 @@ object AndroidChatRuntime {
         val app = context.applicationContext
         val chat = ChatStore(Room.databaseBuilder(app, ChatDatabase::class.java, ChatDatabase.DATABASE_NAME).build())
         val protector = AndroidKeystoreKeyProtector.create(app)
-        val e2ee = ChatE2ee(ChatE2eeSecurityStore(chat), protector, clock = AndroidE2eeClock.create(app))
+        val e2ee = ChatE2ee(
+            ChatE2eeSecurityStore(chat), protector, config = CHAT_E2EE_CONFIG,
+            clock = AndroidE2eeClock.create(app),
+        )
         return ChatRuntime(
             RuntimeDependencies(
                 chat = chat,

@@ -12,7 +12,7 @@ enum class AckReason {
     /** Verified duplicate of an earlier committed acceptance. */
     Duplicate,
 
-    /** Unverified ciphertext held in bounded durable custody. */
+    /** Ciphertext not yet accepted (unverified, or from an unpublished peer), held in bounded durable custody. */
     DeferredCustody,
 
     /** Final permanent rejection: no receipt and nothing stored for the app. */
@@ -23,7 +23,7 @@ enum class AckReason {
 enum class RetainReason {
     Transient,
 
-    /** Authenticated, but the sender is not yet a published, verified contact. */
+    /** Authenticated, but the sender's contact is not verified; an unpublished peer is held in custody instead. */
     ContactNotAuthorized,
 
     /** Authenticated contact whose route is missing or pending, so the packet cannot be bound yet. */

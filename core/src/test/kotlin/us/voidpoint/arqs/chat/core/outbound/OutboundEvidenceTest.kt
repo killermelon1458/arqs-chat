@@ -113,9 +113,76 @@ class OutboundEvidenceTest {
         h.transport.reportExpiry = false
         val id = h.send()
         drain()
+        assertNull(h.packets(id).single().serverExpiresAtMs)
+        h.now += 30 * DAY
+        // Only the one early resend; never a post-expiry resubmission guessed from age.
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
+        drain()
         h.now += 30 * DAY
         assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
-        assertNull(h.packets(id).single().serverExpiresAtMs)
+        assertEquals(listOf(PacketOrigin.Initial, PacketOrigin.Early), h.packets(id).map { it.origin })
+    }
+
+    @Test fun earlyResendUsesANewPacketIdAndTheSameSealedBytesOnce() {
+        val id = h.send()
+        drain()
+        h.now += MINUTE - 1
+        assertEquals("just submitted", 0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        h.now += 1
+        assertEquals(0, h.engine.onPeerCommunication("someone-else", "rel-1"))
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-2"))
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
+        assertEquals("queued, not yet repeated", 0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        drain()
+        val (first, second) = h.transport.submitted
+        assertTrue(first.id != second.id)
+        assertEquals(first.base64Body, second.base64Body)
+        assertEquals(1, h.sealed.size)
+        assertEquals(id.toString(), h.item(id).key)
+        assertEquals(PacketOrigin.Early, h.packets(id).last().origin)
+        assertEquals(1, h.item(id).postExpiryCount)
+        h.now += 2 * DAY
+        h.restart()
+        assertEquals("restart grants no second one", 0, h.engine.onPeerCommunication(PEER, "rel-1"))
+    }
+
+    @Test fun earlyResendCountsAgainstTheTwoAutomaticResubmissions() {
+        h.policy = OutboundPolicy(ttlSeconds = 2 * 86_400)
+        h.restart()
+        val id = h.send()
+        drain()
+        h.now += MINUTE
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
+        drain()
+        h.now = h.packets(id).last().serverExpiresAtMs!! + 1
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
+        drain()
+        h.now += 10 * DAY
+        h.restart()
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        assertEquals(2, h.item(id).postExpiryCount)
+        assertEquals(3, h.transport.submitted.size)
+    }
+
+    @Test fun earlyResendKeepsTheSpacingFromAnEarlierAutomaticResubmission() {
+        h.policy = OutboundPolicy(ttlSeconds = 60)
+        h.restart()
+        val id = sentAndExpired()
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
+        h.transport.reportExpiry = false
+        drain()
+        h.now += 30 * SECOND
+        h.now += DAY - MINUTE
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        assertEquals(1, h.item(id).postExpiryCount)
+    }
+
+    @Test fun earlyResendNeverFollowsAReceipt() {
+        val id = h.send()
+        drain()
+        h.now += HOUR
+        h.engine.onDeliveryReceipt(PEER, id, read = false)
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
     }
 
     @Test fun deletedHistoryNeverReturns() {

@@ -261,14 +261,25 @@ interface TransportDao {
     @Query("SELECT * FROM quarantine WHERE id = :id")
     fun quarantine(id: String): QuarantineEntity?
 
-    @Query("SELECT COUNT(*) AS count, COALESCE(SUM(sizeBytes), 0) AS bytes FROM quarantine")
+    @Query("SELECT COUNT(*) AS count, COALESCE(SUM(sizeBytes), 0) AS bytes FROM quarantine WHERE id NOT LIKE 'held:%'")
     fun quarantineStats(): QuarantineStatsEntity
 
     @Query(
-        "SELECT * FROM quarantine WHERE deadlineMs <= :nowMs " +
+        "SELECT * FROM quarantine WHERE deadlineMs <= :nowMs AND id NOT LIKE 'held:%' " +
             "ORDER BY deadlineMs ASC LIMIT :limit",
     )
     fun expiredQuarantine(nowMs: Long, limit: Int): List<QuarantineEntity>
+
+    /** Loss metadata of the engine's deferred custody. */
+    @Query("SELECT * FROM quarantine WHERE id LIKE 'deferred:%' ORDER BY deadlineMs, id")
+    fun deferredQuarantine(): List<QuarantineEntity>
+
+    /** Held custody without its ciphertext, oldest first. */
+    @Query(
+        "SELECT id, relationshipId, sizeBytes, deadlineMs FROM quarantine WHERE id LIKE 'held:%' " +
+            "ORDER BY receivedAtMs, id",
+    )
+    fun heldQuarantine(): List<HeldQuarantineEntity>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     fun insertQuarantine(entity: QuarantineEntity)
