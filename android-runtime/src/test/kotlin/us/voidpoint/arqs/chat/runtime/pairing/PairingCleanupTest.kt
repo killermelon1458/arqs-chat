@@ -96,7 +96,9 @@ class PairingCleanupTest {
         bob.routeResult(bobPaired)
         bob.transport.onRedeem = {}
 
-        val discarded = bob.coordinator.discardPending(bobPaired.id).ok()
+        // The route attempt published the contact, so only the route can be given up.
+        assertTrue(bob.coordinator.discardPending(bobPaired.id) is PairingResult.Rejected)
+        val discarded = bob.coordinator.keepIdentityOnly(bobPaired.id).ok()
         assertEquals(Route.CleanupPending, discarded.route)
         assertEquals(ErrorCode.CleanupPending, cleanup(bob, bobPaired).rejected().code)
         assertEquals(2, relay.links.size)
@@ -138,12 +140,15 @@ class PairingCleanupTest {
     @Test
     fun cancellationDuringRedemptionCleansUpTheLateLink() {
         val (bobPaired, _) = paired()
-        bob.transport!!.onRedeem = { bob.coordinator.discardPending(bobPaired.id).ok() }
+        bob.transport!!.onRedeem = {
+            assertTrue(bob.coordinator.discardPending(bobPaired.id) is PairingResult.Rejected)
+            bob.coordinator.keepIdentityOnly(bobPaired.id).ok()
+        }
         assertEquals(ErrorCode.RouteUnavailable, bob.routeResult(bobPaired).rejected().code)
         assertTrue(relay.links.isEmpty())
         val stored = bob.session(bobPaired)
-        assertEquals(PairingStage.Cancelled, stored.stage)
+        assertTrue(stored.routeAbandoned)
         assertEquals(false, stored.needsCleanup())
-        assertEquals(listOf(RelationshipState.REVOKED), states(bob))
+        assertEquals(listOf(RelationshipState.ACTIVE), states(bob))
     }
 }
