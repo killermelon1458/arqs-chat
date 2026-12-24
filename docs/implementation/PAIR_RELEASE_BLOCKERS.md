@@ -12,3 +12,10 @@ Development acceptance and final security acceptance are separate gates. The own
 | SEC | Independent capable security/durability acceptance of the integrated candidate. | Outstanding; required before release regardless of test counts or development acceptance. |
 
 Keep this register current when corrections are assigned, validated, independently reviewed and integrated. No blocker may be marked resolved from a worker report alone; record the accepted commit and reproducible evidence. See the [complete independent review](PAIR_INDEPENDENT_REVIEW_865572.md) and [integration assignments](PAIR_INTEGRATION_ASSIGNMENTS.md).
+
+## Inbound delivery blockers (from IN review)
+
+| ID | Release blocker | Current disposition |
+| --- | --- | --- |
+| IN-R1 | Silent or unrecoverable loss after transport ACK: the 24-hour deferral window is shorter than the 7-day TTL, quota and clock refusals discard with only a count, no UI shows that count, and recovery relies on sender retry. The owner does not accept this as a delivery guarantee. | Open. Loss is recorded; needs the owner decisions in `tasks/IN.md`. |
+| IN-R2 | 200 or more retained packets can hide every newer packet, because the ARQS inbox has no cursor. | Open. Needs an ARQS cursor or defer operation, or an approved custody policy for unpublished peers. |
