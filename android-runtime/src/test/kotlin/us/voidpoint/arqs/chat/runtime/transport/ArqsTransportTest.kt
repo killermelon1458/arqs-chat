@@ -4,6 +4,7 @@ import us.voidpoint.arqs.chat.core.ports.CarrierPacket
 import us.voidpoint.arqs.chat.core.ports.Delivery
 import us.voidpoint.arqs.chat.core.ports.LinkOffer
 import us.voidpoint.arqs.chat.core.ports.Submission
+import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 import java.net.InetAddress
@@ -59,8 +60,8 @@ class ArqsTransportTest {
                 ttlSeconds = 300,
             )
             val result = transport.submit(packet)
-            val ok = result as TransportResult.Ok<Submission>
-            assertSame(Submission.Accepted, ok.value)
+            val ok = result as TransportResult.Ok<SubmissionReceipt>
+            assertSame(Submission.Accepted, ok.value.result)
 
             val req = requireNotNull(server.lastRequest("/packets")) { "missing /packets request" }
             assertEquals("POST", req.method)
@@ -86,8 +87,8 @@ class ArqsTransportTest {
         val transport = enrollTransport(server)
         try {
             val result = transport.submit(packet(endpointA, endpointB))
-            val ok = result as TransportResult.Ok<Submission>
-            assertSame(Submission.Duplicate, ok.value)
+            val ok = result as TransportResult.Ok<SubmissionReceipt>
+            assertSame(Submission.Duplicate, ok.value.result)
         } finally {
             transport.close()
             server.close()
@@ -275,7 +276,7 @@ class ArqsTransportTest {
                 null // drop the response: the request was processed but the client never saw it
             } else {
                 val sentId = Json.parseToJsonElement(body).jsonObject["packet_id"]?.jsonPrimitive?.content.orEmpty()
-                200 to "{\"result\":\"accepted\",\"packet_id\":\"$sentId\",\"delivery_id\":\"$ENDPOINT_B\"}"
+                200 to "{\"result\":\"accepted\",\"packet_id\":\"$sentId\",\"delivery_id\":\"$ENDPOINT_B\",\"expires_at\":\"2030-01-02T03:04:05Z\"}"
             }
         }
         val enrolled = runBlocking { enrollTestOnly(server.baseUrl) }
@@ -286,7 +287,8 @@ class ArqsTransportTest {
             val first = transport.submit(packet)
             assertSame(TransportFailure.Uncertain, (first as TransportResult.Failed).kind)
             val second = transport.submit(packet)
-            assertSame(Submission.Accepted, (second as TransportResult.Ok<Submission>).value)
+            assertSame(Submission.Accepted, (second as TransportResult.Ok<SubmissionReceipt>).value.result)
+            assertEquals(java.time.Instant.parse("2030-01-02T03:04:05Z"), second.value.expiresAt)
             val bodies = server.allRequests().filter { it.path == "/packets" }.map { it.body!! }
             assertEquals(2, bodies.size)
             assertEquals(bodies[0], bodies[1]) // retry sends a byte-identical body

@@ -10,7 +10,7 @@ import us.voidpoint.arqs.chat.core.ports.CarrierPacket
 import us.voidpoint.arqs.chat.core.ports.Delivery
 import us.voidpoint.arqs.chat.core.ports.LinkOffer
 import us.voidpoint.arqs.chat.core.ports.RouteLink
-import us.voidpoint.arqs.chat.core.ports.Submission
+import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
@@ -50,7 +50,7 @@ class InboundDispatcherTest {
             return TransportResult.Ok(Unit)
         }
 
-        override suspend fun submit(packet: CarrierPacket): TransportResult<Submission> = error("unused")
+        override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> = error("unused")
         override suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer> = error("unused")
         override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> = error("unused")
         override suspend fun listLinks(): TransportResult<List<RouteLink>> = error("unused")
