@@ -1,0 +1,115 @@
+package us.voidpoint.arqs.chat.runtime.platform
+
+import java.io.Closeable
+import java.util.UUID
+import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
+import us.voidpoint.arqs.chat.core.ports.CarrierPacket
+import us.voidpoint.arqs.chat.core.ports.Delivery
+import us.voidpoint.arqs.chat.core.ports.LinkOffer
+import us.voidpoint.arqs.chat.core.ports.RouteLink
+import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.chat.core.ports.TransportPort
+import us.voidpoint.arqs.chat.core.ports.TransportResult
+import us.voidpoint.arqs.chat.runtime.acceptance.InboundAcceptor
+import us.voidpoint.arqs.chat.runtime.pairing.PairingCoordinator
+import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
+import us.voidpoint.arqs.chat.runtime.transport.ArqsTransport
+import us.voidpoint.arqs.chat.runtime.transport.TransportConfig
+
+/**
+ * The stored ARQS credential named by a server record, or null while it cannot be read. The value
+ * must come from Keystore-protected storage that is excluded from backup.
+ */
+fun interface CredentialSource {
+    fun apiKey(credentialRef: String): String?
+}
+
+/** A client bound to one origin and credential. [Closeable] clients are closed on shutdown. */
+fun interface TransportFactory {
+    fun create(config: TransportConfig): TransportPort
+
+    companion object {
+        val Arqs = TransportFactory { ArqsTransport.fromConfig(it) }
+    }
+}
+
+/** One client per server record, retired records included, so their links can still be revoked. */
+internal class TransportCache(
+    private val credentials: CredentialSource,
+    private val factory: TransportFactory,
+) {
+    private data class Key(val serverId: Int, val origin: String, val endpoint: String, val credentialRef: String)
+
+    private val clients = HashMap<Key, TransportPort>()
+
+    @Synchronized
+    fun transport(server: ServerEntity): TransportPort? {
+        val endpoint = server.defaultEndpoint ?: return null
+        val key = Key(server.id, server.origin, endpoint, server.credentialRef)
+        clients[key]?.let { return it }
+        return try {
+            val apiKey = credentials.apiKey(server.credentialRef) ?: return null
+            factory.create(TransportConfig(server.origin, apiKey, UUID.fromString(endpoint)))
+                .also { clients[key] = it }
+        } catch (_: Exception) {
+            null // never surfaced: the cause may carry the origin or credential
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        for (client in clients.values) {
+            try {
+                (client as? Closeable)?.close()
+            } catch (_: Exception) {
+                // Shutting down.
+            }
+        }
+        clients.clear()
+    }
+}
+
+/** Everything that depends on the current enrollment; rebuilt when the server record changes. */
+internal class Binding(
+    val serverId: Int?,
+    val origin: String,
+    val endpoint: UUID?,
+    val transport: TransportPort?,
+    val acceptor: InboundAcceptor?,
+    val dispatcher: InboundDispatcher?,
+    val coordinator: PairingCoordinator,
+)
+
+/**
+ * The transport of the outbound workflow, which lives as long as the database while enrollments
+ * change. A packet is only handed to the client that owns its origin endpoint; otherwise the
+ * failure is transient, so a switched or unavailable enrollment never stops a message permanently.
+ */
+internal class ActiveTransport(private val binding: () -> Binding) : TransportPort {
+    override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
+        val current = binding()
+        val transport = current.transport?.takeIf { current.endpoint == packet.from } ?: return unavailable()
+        return transport.submit(packet)
+    }
+
+    override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> =
+        binding().transport?.poll(waitSeconds, limit) ?: unavailable()
+
+    override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> =
+        binding().transport?.ackReceived(deliveryId) ?: unavailable()
+
+    override suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer> =
+        binding().transport?.requestLink(endpoint) ?: unavailable()
+
+    override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> =
+        binding().transport?.redeemLink(code, endpoint) ?: unavailable()
+
+    override suspend fun listLinks(): TransportResult<List<RouteLink>> =
+        binding().transport?.listLinks() ?: unavailable()
+
+    override suspend fun revokeLink(id: UUID): TransportResult<Unit> =
+        binding().transport?.revokeLink(id) ?: unavailable()
+
+    private fun unavailable() = TransportResult.Failed(TransportFailure.Temporary)
+}
