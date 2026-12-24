@@ -40,6 +40,11 @@ private const val NETQ_LABEL_PREFIX = "arqs-chat-netq-"
 private const val MAX_TTL_WAIT_MILLIS = 120_000L
 private const val TTL_EXPIRY_GRACE_MILLIS = 1_000L
 
+// The pinned server rejects oversize packets with 400 and this detail, not only 413.
+private fun isSizeRejection(error: ARQSHTTPError): Boolean =
+    error.statusCode == 413 ||
+        (error.statusCode == 400 && error.detail.toString().contains("exceeds max packet bytes"))
+
 private fun packetBodyForBytes(size: Int): String = "x".repeat(size)
 
 private fun packetRequestJson(
@@ -469,7 +474,7 @@ class NetQServerQualificationTest {
                         packetId = packetId,
                     )
                 } catch (e: ARQSHTTPError) {
-                    if (e.statusCode != 413) {
+                    if (!isSizeRejection(e)) {
                         mayDeleteIdentities = false
                         throw e
                     }
@@ -477,7 +482,7 @@ class NetQServerQualificationTest {
                     recordedPackets.remove(packetId)
                     findings +=
                         "packet-size probe body_utf8_bytes=$bodyUtf8Bytes " +
-                            "request_json_utf8_bytes=$requestJsonUtf8Bytes outcome=http-413"
+                            "request_json_utf8_bytes=$requestJsonUtf8Bytes outcome=http-${e.statusCode}-size"
                     continue
                 } catch (e: Exception) {
                     mayDeleteIdentities = false
