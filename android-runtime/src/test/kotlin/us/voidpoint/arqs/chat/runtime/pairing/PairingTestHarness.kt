@@ -60,7 +60,11 @@ internal class GcmTestProtector : KeyProtector {
 }
 
 /** One installation: its own database, pinned E2EE engine, protector and coordinator. */
-internal class TestParty(val origin: String = TEST_ORIGIN, relay: FakeRelay? = null) : AutoCloseable {
+internal class TestParty(
+    val origin: String = TEST_ORIGIN,
+    relay: FakeRelay? = null,
+    private val routeOnly: Boolean = false,
+) : AutoCloseable {
     val transport = relay?.Client()
     private val routes = transport?.let { PairingRouteCoordinator(it, it.endpoint, origin) }
     val fixture = StorageTestFixture()
@@ -77,7 +81,7 @@ internal class TestParty(val origin: String = TEST_ORIGIN, relay: FakeRelay? = n
         clock = E2eeClock.system(),
     )
 
-    fun newCoordinator() = PairingCoordinator(chatStore, e2ee, protector, clock, origin, routes)
+    fun newCoordinator() = PairingCoordinator(chatStore, e2ee, protector, clock, origin, routes, routeOnly)
 
     /** Process restart: new engine and coordinator over the same durable state. */
     fun restart() {

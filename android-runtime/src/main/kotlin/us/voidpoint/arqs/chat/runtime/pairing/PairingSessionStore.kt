@@ -181,6 +181,7 @@ class ChatStorePairingSessionStore(
             put("created_at_ms", JsonPrimitive(session.createdAtMs))
             put("route_abandoned", JsonPrimitive(session.routeAbandoned))
             session.localEndpoint?.let { put("local_endpoint", JsonPrimitive(it)) }
+            session.contactId?.let { put("contact_id", JsonPrimitive(it)) }
             put("redeem_attempted", JsonPrimitive(session.redeemAttempted))
             put("baseline_link_ids", JsonArray(session.baselineLinkIds.map { JsonPrimitive(it) }))
             put("link_owned", JsonPrimitive(session.linkOwned))
@@ -257,6 +258,7 @@ class ChatStorePairingSessionStore(
             relationshipOwnership = relationshipOwnership,
             routeAbandoned = obj["route_abandoned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             localEndpoint = obj["local_endpoint"]?.jsonPrimitive?.content,
+            contactId = obj["contact_id"]?.jsonPrimitive?.content,
             redeemAttempted = obj["redeem_attempted"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             baselineLinkIds = obj.strings("baseline_link_ids"),
             linkOwned = obj["link_owned"]?.jsonPrimitive?.content?.toBoolean() ?: false,

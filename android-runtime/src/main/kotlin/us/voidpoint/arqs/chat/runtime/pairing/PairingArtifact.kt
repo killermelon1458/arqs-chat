@@ -37,6 +37,11 @@ data class RouteSection(
     val fingerprint: String?,
     /** Bidirectional link code on invitation initiation only. */
     val linkCode: String?,
+    /**
+     * Route-only: the full fingerprint the sender expects the recipient to have. PROPOSED field;
+     * the specification requires the value but has not frozen its name.
+     */
+    val peerFingerprint: String? = null,
 )
 
 /** Parsed Chat pairing artifact. Fields are unsigned routing/display hints. */
@@ -50,7 +55,8 @@ sealed interface PairingArtifact {
         override val exchangeId: UUID,
         override val mode: PairingMode,
         override val displayName: String?,
-        override val e2eeArtifact: String,
+        /** Null only for route-only offers, which establish no trust. */
+        override val e2eeArtifact: String?,
         override val route: RouteSection?,
     ) : PairingArtifact
 
@@ -96,6 +102,9 @@ class PairingArtifactCodec {
                     route.endpoint?.let { put("endpoint", JsonPrimitive(it.toString())) }
                     route.fingerprint?.let { put("fingerprint", JsonPrimitive(validateFingerprint(it))) }
                     route.linkCode?.let { put("link_code", JsonPrimitive(it)) }
+                    route.peerFingerprint?.let {
+                        put("peer_fingerprint", JsonPrimitive(validateFingerprint(it)))
+                    }
                 })
             }
         }
@@ -174,7 +183,14 @@ class PairingArtifactCodec {
                 endpoint = endpoint,
                 fingerprint = routeObj.stringField("fingerprint")?.let(::validateFingerprint),
                 linkCode = routeObj.stringField("link_code"),
+                peerFingerprint = routeObj.stringField("peer_fingerprint")?.let(::validateFingerprint),
             )
+        }
+        if (mode == PairingMode.RouteOnly && (e2eeArtifact != null || route == null)) {
+            throw PairingArtifactException("Route-only artifacts carry a route and no e2ee_artifact")
+        }
+        if (mode != PairingMode.RouteOnly && route?.peerFingerprint != null) {
+            throw PairingArtifactException("peer_fingerprint is only valid for route-only artifacts")
         }
 
         return when (kind) {
@@ -182,7 +198,8 @@ class PairingArtifactCodec {
                 exchangeId = exchangeId,
                 mode = mode,
                 displayName = displayName,
-                e2eeArtifact = e2eeArtifact ?: throw PairingArtifactException("Missing e2ee_artifact for invitation"),
+                e2eeArtifact = e2eeArtifact ?: if (mode == PairingMode.RouteOnly) null
+                    else throw PairingArtifactException("Missing e2ee_artifact for invitation"),
                 route = route,
             )
             "response" -> PairingArtifact.Response(

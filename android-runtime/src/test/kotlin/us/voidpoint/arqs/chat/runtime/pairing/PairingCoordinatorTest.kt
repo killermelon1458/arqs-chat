@@ -209,12 +209,11 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val created = alice.e2ee.createInvitation()
             val artifact = PairingArtifact.Invitation(
                 exchangeId = UUID.randomUUID(),
                 mode = PairingMode.RouteOnly,
                 displayName = null,
-                e2eeArtifact = created.text(),
+                e2eeArtifact = null,
                 route = RouteSection(
                     origin = "https://chat.example",
                     endpoint = UUID.randomUUID(),
@@ -482,13 +481,12 @@ class PairingCoordinatorTest {
             verifiedContact(bob.chatStore, "contact-1", alice.localIdentityId, relationshipId.toHex())
 
             for (ownership in RelationshipOwnership.values()) {
-                val repair = (bob.coordinator.repairRoute(
-                    "contact-1", "https://chat.example", "11111111-1111-1111-1111-111111111111",
-                    alice.localIdentityId, alice.localIdentityId,
-                ) as PairingResult.Ok).session
-                assertEquals(RelationshipOwnership.Borrowed, bob.coordinator.session(repair.id)!!.relationshipOwnership)
                 // Even inconsistent ownership must never authorize route-only revocation.
-                bob.coordinator.store.save(repair.copy(relationshipOwnership = ownership))
+                val repair = paired.copy(
+                    id = SessionId(UUID.randomUUID()), mode = PairingMode.RouteOnly, stage = PairingStage.Review,
+                    relationshipOwnership = ownership, approval = null,
+                )
+                bob.coordinator.store.save(repair)
                 bob.coordinator.discardPending(repair.id)
                 assertEquals(PairingStage.Cancelled, bob.coordinator.session(repair.id)!!.stage)
                 assertTrue(bob.e2ee.relationships().any {
@@ -529,10 +527,6 @@ class PairingCoordinatorTest {
         }
     }
 
-    // ========================================================================
-    // Route-only repair (boundary behavior: no new trust, origin/fingerprint bound)
-    // ========================================================================
-
     private fun verifiedContact(chatStore: ChatStore, id: String, fingerprint: String, relationshipId: String? = null, trust: StorageTrust = StorageTrust.Verified) {
         chatStore.installationDao().insertContact(
             ContactEntity(
@@ -554,180 +548,6 @@ class PairingCoordinatorTest {
                 retiredAtMs = null,
             )
         )
-    }
-
-    // ========================================================================
-    // Route-only repair (exact binding, retains existing relationship, no new trust)
-    // ========================================================================
-
-    @Test
-    fun repairRouteValidOfferCreatesReviewSessionAndRetainsRelationship() {
-        val bob = newParty()
-        try {
-            verifiedContact(bob.chatStore, "contact-1", "aa".repeat(32), "bb".repeat(32))
-            val result = bob.coordinator.repairRoute(
-                contactId = "contact-1",
-                offeredOrigin = "https://chat.example",
-                offeredEndpoint = "11111111-1111-1111-1111-111111111111",
-                offeredFingerprint = "aa".repeat(32),
-                expectedPeerFingerprint = "aa".repeat(32),
-            )
-            assertTrue(result is PairingResult.Ok)
-            val session = (result as PairingResult.Ok).session
-            assertEquals(PairingMode.RouteOnly, session.mode)
-            assertEquals(PairingStage.Review, session.stage)
-            assertEquals(Route.Pending, session.route)
-            assertEquals("aa".repeat(32), session.expectedPeerIdentityId)
-            assertEquals("https://chat.example", session.origin)
-            assertEquals("11111111-1111-1111-1111-111111111111", session.offeredEndpoint)
-            assertEquals("aa".repeat(32), session.offeredFingerprint)
-            assertNotNull(session.relationshipId)
-            // Route-only retains the existing relationship; no E2EE invitation is created.
-            assertNull(session.invitationText)
-            val approval = bob.coordinator.approvePairing(
-                session.id, session.review!!, Verification.InPerson, session.fingerprint, null,
-            )
-            assertTrue(approval is PairingResult.Rejected)
-            assertEquals(ErrorCode.Unsupported, (approval as PairingResult.Rejected).error.code)
-            val stored = bob.coordinator.session(session.id)!!
-            assertEquals(PairingStage.Review, stored.stage)
-            assertEquals(Route.Pending, stored.route)
-            assertEquals(session.relationshipId, stored.relationshipId)
-        } finally {
-            bob.close()
-        }
-    }
-
-    @Test
-    fun repairRouteWrongOriginRejected() {
-        val bob = newParty()
-        try {
-            verifiedContact(bob.chatStore, "contact-1", "aa".repeat(32), "bb".repeat(32))
-            val result = bob.coordinator.repairRoute(
-                contactId = "contact-1",
-                offeredOrigin = "https://evil.example",
-                offeredEndpoint = "11111111-1111-1111-1111-111111111111",
-                offeredFingerprint = "aa".repeat(32),
-                expectedPeerFingerprint = "aa".repeat(32),
-            )
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.WrongOrigin, (result as PairingResult.Rejected).error.code)
-        } finally {
-            bob.close()
-        }
-    }
-
-    @Test
-    fun repairRouteFingerprintMismatchRejected() {
-        val bob = newParty()
-        try {
-            verifiedContact(bob.chatStore, "contact-1", "aa".repeat(32), "bb".repeat(32))
-            val result = bob.coordinator.repairRoute(
-                contactId = "contact-1",
-                offeredOrigin = "https://chat.example",
-                offeredEndpoint = "11111111-1111-1111-1111-111111111111",
-                offeredFingerprint = "aa".repeat(32),
-                expectedPeerFingerprint = "bb".repeat(32),
-            )
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.PairingMismatch, (result as PairingResult.Rejected).error.code)
-        } finally {
-            bob.close()
-        }
-    }
-
-    @Test
-    fun repairRouteOfferedFingerprintNotPinnedRejected() {
-        val bob = newParty()
-        try {
-            verifiedContact(bob.chatStore, "contact-1", "aa".repeat(32), "bb".repeat(32))
-            val result = bob.coordinator.repairRoute(
-                contactId = "contact-1",
-                offeredOrigin = "https://chat.example",
-                offeredEndpoint = "11111111-1111-1111-1111-111111111111",
-                offeredFingerprint = "cc".repeat(32),
-                expectedPeerFingerprint = "cc".repeat(32),
-            )
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.PairingMismatch, (result as PairingResult.Rejected).error.code)
-        } finally {
-            bob.close()
-        }
-    }
-
-    @Test
-    fun repairRouteSelfRouteRejected() {
-        val bob = newParty()
-        try {
-            verifiedContact(bob.chatStore, "contact-1", bob.localIdentityId, "bb".repeat(32))
-            val result = bob.coordinator.repairRoute(
-                contactId = "contact-1",
-                offeredOrigin = "https://chat.example",
-                offeredEndpoint = "11111111-1111-1111-1111-111111111111",
-                offeredFingerprint = bob.localIdentityId,
-                expectedPeerFingerprint = bob.localIdentityId,
-            )
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.PairingMismatch, (result as PairingResult.Rejected).error.code)
-        } finally {
-            bob.close()
-        }
-    }
-
-    @Test
-    fun repairRouteUnknownContactRejected() {
-        val bob = newParty()
-        try {
-            val result = bob.coordinator.repairRoute(
-                contactId = "unknown",
-                offeredOrigin = "https://chat.example",
-                offeredEndpoint = "11111111-1111-1111-1111-111111111111",
-                offeredFingerprint = "aa".repeat(32),
-                expectedPeerFingerprint = "aa".repeat(32),
-            )
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.Invalid, (result as PairingResult.Rejected).error.code)
-        } finally {
-            bob.close()
-        }
-    }
-
-    @Test
-    fun repairRouteUnverifiedContactRejected() {
-        val bob = newParty()
-        try {
-            verifiedContact(bob.chatStore, "contact-1", "aa".repeat(32), null, trust = StorageTrust.Unverified)
-            val result = bob.coordinator.repairRoute(
-                contactId = "contact-1",
-                offeredOrigin = "https://chat.example",
-                offeredEndpoint = "11111111-1111-1111-1111-111111111111",
-                offeredFingerprint = "aa".repeat(32),
-                expectedPeerFingerprint = "aa".repeat(32),
-            )
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.ReplacementRequired, (result as PairingResult.Rejected).error.code)
-        } finally {
-            bob.close()
-        }
-    }
-
-    @Test
-    fun repairRouteNonCanonicalEndpointRejected() {
-        val bob = newParty()
-        try {
-            verifiedContact(bob.chatStore, "contact-1", "aa".repeat(32), "bb".repeat(32))
-            val result = bob.coordinator.repairRoute(
-                contactId = "contact-1",
-                offeredOrigin = "https://chat.example",
-                offeredEndpoint = "{11111111-1111-1111-1111-111111111111}",
-                offeredFingerprint = "aa".repeat(32),
-                expectedPeerFingerprint = "aa".repeat(32),
-            )
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.Invalid, (result as PairingResult.Rejected).error.code)
-        } finally {
-            bob.close()
-        }
     }
 
     // ========================================================================

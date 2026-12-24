@@ -193,7 +193,7 @@ class PairingArtifactTest {
         val text = codec.encode(atLimit)
         assertEquals(PAIRING_WRAPPER_MAX_BYTES, text.toByteArray(Charsets.UTF_8).size)
         assertEquals(atLimit, codec.decode(text))
-        val below = empty.copy(e2eeArtifact = atLimit.e2eeArtifact.dropLast(1))
+        val below = empty.copy(e2eeArtifact = atLimit.e2eeArtifact!!.dropLast(1))
         assertTrue(codec.encode(below).length < PAIRING_WRAPPER_MAX_BYTES)
         assertEquals(below, codec.decode(codec.encode(below)))
         assertThrows(IllegalArgumentException::class.java) {
