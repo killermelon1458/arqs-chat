@@ -6,7 +6,7 @@ Compare implementation complexity, security and durability sensitivity, availabi
 
 ## Current task allocation
 
-Snapshot: 2026-12-24. The [task registry](tasks/README.md) remains authoritative for readiness and progress.
+Snapshot: 2026-12-24, after PAIR-R12 integration. The [task registry](tasks/README.md) remains authoritative for readiness and progress.
 
 | Task | Current state | Recommended resource | Rationale and gate |
 |---|---|---|---|
@@ -15,9 +15,9 @@ Snapshot: 2026-12-24. The [task registry](tasks/README.md) remains authoritative
 | NET | Accepted | None | Accepted after transport/security corrections and combined validation. |
 | DB | Accepted | None | Accepted after durability corrections and Room fixture validation. |
 | NETQ | Review | Independent transport reviewer; no implementation worker | The coordinator's bounded harness is committed and offline-validated. The live server and protected cleanup inventory are involved, so do not substitute self-review or run the live gate before independent sign-off. If no qualified no-cost reviewer is available, recommend an owner-approved Claude/Codex review; do not incur its cost without approval. |
-| PAIR | Development accepted by owner at `865572aa604af35ba65fc41a791228e71d62c054`; immediate corrections/integration pending | Coordinator direct implementation in isolated `task/PAIR-R12`; prior Claude sessions are complete, and no new paid use is authorized | The complete independent review and 223-test evidence are recorded. R1/R2 are corrected together with regressions, blocked-contact policy is enforced inside PAIR, and targeted independent review passed. The full integrated offline gate remains pending. R3–R5 remain separate recovery, durability and release tasks; final security acceptance is outstanding. |
-| IN | Blocked on PAIR and transaction proof | Claude/Codex after prerequisites | Shared transaction/ACK ordering, crash recovery, deduplication and custody are high-consequence durability work. Freeze the exact contract first; independent durability review remains mandatory. |
-| OUT | Blocked on PAIR and bounded retry policy | Direct Copilot for a narrow policy decision; Claude/Codex for the full durable workflow | Immutable bytes/UUID retries, late receipts and history retention create substantial state-space. Do not delegate an underspecified retry policy to a free worker; define limits and acceptance before choosing the implementer. |
+| PAIR | Development accepted and integrated at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6` | No immediate implementation worker; direct coordinator correction completed | R1/R2 regressions and I5 blocked-contact enforcement passed targeted review and the 226-test integrated offline gate. R3-R5 remain release blockers; final security acceptance is outstanding. |
+| IN | Ready at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6`; execution pending | Claude/Codex recommended; owner approval required before paid execution | Transaction/ACK ordering, crash recovery, deduplication and bounded custody are high-consequence durability work. A self-contained assignment is in `tasks/IN.md`; independent durability review is mandatory. |
+| OUT | Blocked on bounded retry/TTL policy | Direct coordinator for the policy decision; Claude/Codex for the full durable workflow | Immutable bytes/UUID retries, late receipts and history retention create substantial state-space. Freeze numeric limits and acceptance before implementation allocation; independent capable review remains mandatory. |
 | LIFE | Blocked on PAIR, IN and OUT | Claude/Codex after prerequisites | Cross-cutting contact, route, generation, cleanup and history behavior benefits from a capable state-machine implementer and independent review. |
 | RT | Blocked on LIFE and Android/privacy gates | Android-capable Claude/Codex after prerequisites | Process lifecycle, background scheduling, backup/notification privacy and device behavior need focused Android expertise and a separate privacy reviewer. |
 | INT | Blocked on RT, NETQ and device authorization | Direct coordinator/Copilot for qualification orchestration; independent security and device reviewers | This is an evidence/qualification task, not a reason to create a parallel implementation. Live and device actions remain authorization-gated. |
@@ -30,7 +30,7 @@ Snapshot: 2026-12-24. The [task registry](tasks/README.md) remains authoritative
 - Earlier Kilo PAIR work produced a large draft and passing tests, but independent review found integration, trust-preservation and route-binding defects. The later Instant implementation and Claude review sessions are complete, not active workers.
 - The owner has authorized PAIR development acceptance at 865572; use the [complete report](PAIR_INDEPENDENT_REVIEW_865572.md) and [release blockers](PAIR_RELEASE_BLOCKERS.md) rather than repeating the audit. Do not incur new paid-agent charges without explicit authorization.
 - The current NETQ branch is a focused, coordinator-owned test change. Its implementation is complete; independent transport review, not more implementation, is the next gate.
-- As of this snapshot there is no separate backend implementation task in `Ready`: NETQ is in `Review`, PAIR is `In progress`, and downstream packages are blocked by prerequisites. Continue documentation and review preparation, but do not start blocked code to simulate parallel progress.
+- IN is the first downstream implementation package now Ready; its prerequisites WIRE, NET, DB and integrated PAIR are verified ancestors of the recorded base. OUT remains blocked by the unfrozen retry/TTL policy. PAIR-R3/R4/R5 remain constrained by their registered release prerequisites and ownership boundaries.
 
 ## Escalation controls
 

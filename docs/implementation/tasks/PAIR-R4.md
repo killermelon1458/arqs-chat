@@ -1,6 +1,6 @@
 # PAIR-R4 · Quarantine permanently unreadable sessions
 
-**Prerequisite** · PAIR-R12 integrated; coordinate with PAIR-R3 recovery and storage ownership.
+**Prerequisite** · PAIR-R12 integrated and PAIR-R3 accepted; sequence after PAIR-R3 to avoid overlapping session-recovery ownership.
 
 **Ownership** · PAIR session store/recovery and tests in `android-runtime/src/{main,test}/kotlin/us/voidpoint/arqs/chat/runtime/{pairing,security}/**`. Shared schema/interface changes require coordinator approval.
 

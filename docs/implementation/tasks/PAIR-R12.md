@@ -17,4 +17,5 @@
 - **PAIR tests:** all pairing package suites passed, 136 tests, zero failures/errors/skips. Command: `./gradlew --offline --no-daemon --max-workers=1 -ParqsMaven="$CHAT_MAVEN" :android-runtime:testDebugUnitTest --tests 'us.voidpoint.arqs.chat.runtime.pairing.*'`.
 - **Integrated candidate:** full contract/core/runtime and debug APK gate passed: 3 contract, 34 core, 189 runtime (226 total), zero failures/errors/skips; APK 4,577,231 bytes. Command: `./gradlew --offline --no-daemon --max-workers=1 -ParqsMaven="$CHAT_MAVEN" --rerun-tasks :contract:test :core:test :android-runtime:testDebugUnitTest :app:assembleDebug`.
 - **Persistent logs:** `$HOME/logs/arqs-chat/PAIR-R12/focused-002.log` and `integrated-full-001.log`; both are outside Git.
-- **Current boundary:** route-only remains disabled. Final security/durability acceptance is outstanding. Local-main fast-forward is still pending.
+- **Integrated revision:** `1d7fbd3574375613e43f222e63c3f8dd5f819cd6`; the coordinator fast-forwarded the validated candidate to local `main`.
+- **Current boundary:** route-only remains disabled. Final security/durability acceptance is outstanding; R3-R5 remain tracked release blockers.

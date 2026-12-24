@@ -4,7 +4,7 @@ Planning baseline `89a987b7951f508beac45a79c5a5dc006e5e0f1c` on local `main`. Al
 
 The [PAIR architecture, implementation, and reuse audit](PAIR_ARCHITECTURE_AUDIT.md) records the historical read-only audit and owner-facing recommendations. The current review and acceptance gates are in the linked review record and blocker register below.
 
-The [development resource allocation assessment](resource-allocation.md) records current executor recommendations and escalation gates. PAIR submission `865572aa604af35ba65fc41a791228e71d62c054` has owner-authorized development acceptance based on the independent review and 223 reproduced offline tests. R1/R2 and I5 now pass targeted review and the 226-test integrated candidate gate; local-main fast-forward is pending, and final security acceptance remains outstanding. See the [review record](PAIR_INDEPENDENT_REVIEW_865572.md), [release blockers](PAIR_RELEASE_BLOCKERS.md), and [task registry](tasks/README.md).
+The [development resource allocation assessment](resource-allocation.md) records current executor recommendations and escalation gates. PAIR submission `865572aa604af35ba65fc41a791228e71d62c054` has owner-authorized development acceptance based on the independent review and 223 reproduced offline tests. R1/R2 and I5 passed targeted review and the 226-test integrated gate; the accepted correction is on local `main` at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6`. `IN` is Ready at this base, while `OUT` awaits retry/TTL policy. Final security acceptance and R3-R5 remain outstanding. See the [review record](PAIR_INDEPENDENT_REVIEW_865572.md), [release blockers](PAIR_RELEASE_BLOCKERS.md), and [task registry](tasks/README.md).
 
 ## Decisions and freeze gates
 
