@@ -47,7 +47,7 @@ data class PairingSession(
     val stage: PairingStage,
     /** Session expiry (wall clock). */
     val expiresAt: Instant?,
-    /** Peer fingerprint being reviewed (hex). */
+    /** Peer fingerprint being reviewed (hex). Always shown; comparing it is the user's choice. */
     val fingerprint: String?,
     /** Source of the artifact (camera, paste, file). */
     val source: PairingSource?,
@@ -83,7 +83,7 @@ data class PairingSession(
     val wrapperText: String? = null,
     /** Canonical route endpoint UUID offered in the wrapper (route-only/combined). */
     val offeredEndpoint: String? = null,
-    /** Route fingerprint offered in the wrapper, independently compared; not a proof. */
+    /** Route fingerprint offered in the wrapper. Must equal the pinned peer; proves nothing by itself. */
     val offeredFingerprint: String? = null,
     /** Link ID from a redeemed link. */
     val linkId: String?,
@@ -115,6 +115,8 @@ data class PairingSession(
     val strayLinkIds: Set<String> = emptySet(),
     /** Route-only: the existing contact whose route is being repaired. */
     val contactId: String? = null,
+    /** How the user chose to trust the peer. Set only by an explicit approval. */
+    val trustMethod: TrustMethod? = null,
     /** Withdrawn, but the local invitation or owned relationship still has to be released. */
     val trustCleanupPending: Boolean = false,
     /** Route given up, but a link this session may have created still has to be revoked. */

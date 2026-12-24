@@ -403,9 +403,20 @@ class PairingCoordinator(
         return PairingResult.Ok(open)
     }
 
+    /** Contract-typed entry point; see the [TrustMethod] overload. */
+    fun approvePairing(
+        sessionId: SessionId,
+        review: ReviewHandle,
+        verification: Verification,
+        matchedFingerprint: String?,
+        replace: ContactId?,
+    ): PairingResult = approvePairing(sessionId, review, TrustMethod.of(verification), matchedFingerprint, replace)
+
     /**
-     * Explicit approval at the review stage. Re-inspects the artifact (never trusts a cached parse),
-     * re-binds the exact wrapper offer and requires an exact fingerprint match. The approval is
+     * Explicit approval at the review stage, by the trust method the user selected. Re-inspects the
+     * artifact (never trusts a cached parse) and re-binds the exact wrapper offer whatever the
+     * method. [matchedFingerprint] is required for [TrustMethod.IndependentFingerprint] and optional
+     * otherwise; a supplied value that differs from the reviewed peer is always rejected. The approval is
      * recorded durably before the E2EE engine acts on it. The engine commits independently of the
      * app store, so a failed completion record is never compensated by revocation: repeating the
      * approval recognises the committed relationship and finishes the record. [replace] optionally
@@ -414,7 +425,7 @@ class PairingCoordinator(
     fun approvePairing(
         sessionId: SessionId,
         review: ReviewHandle,
-        verification: Verification,
+        method: TrustMethod,
         matchedFingerprint: String?,
         replace: ContactId?,
     ): PairingResult = synchronized(lock) {
@@ -422,10 +433,10 @@ class PairingCoordinator(
             val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
 
             if (session.review != review) {
-                return PairingResult.Rejected(wrong(ErrorCode.Temporary, "review handle does not match session"))
+                return PairingResult.Rejected(wrong(ErrorCode.Invalid, "review handle does not match session"))
             }
             if (!session.isPending()) {
-                return PairingResult.Rejected(wrong(ErrorCode.RateLimited, "session is not in a reviewable stage"))
+                return PairingResult.Rejected(wrong(ErrorCode.Invalid, "session is not in a reviewable stage"))
             }
             // An earlier approval may already be committed. Expiry limits new decisions only.
             val committed = committedRelationship(session)
@@ -437,7 +448,7 @@ class PairingCoordinator(
             }
 
             if (session.mode == PairingMode.RouteOnly) {
-                return approveRouteOnly(session, verification, matchedFingerprint, replace)
+                return approveRouteOnly(session, method, matchedFingerprint, replace)
             }
 
             // Re-inspect at approval: never trust a previously parsed label. The stored artifact
@@ -445,7 +456,7 @@ class PairingCoordinator(
             val artifactText = when (session.role) {
                 PairingRole.Responder -> session.invitationText
                 PairingRole.Initiator -> session.responseText
-            } ?: return PairingResult.Rejected(wrong(ErrorCode.StorageUnavailable, "no artifact to approve"))
+            } ?: return PairingResult.Rejected(wrong(ErrorCode.Invalid, "no artifact to approve"))
 
             val inspected = try {
                 e2ee.inspectArtifact(artifactText)
@@ -469,13 +480,7 @@ class PairingCoordinator(
                 return rebind
             }
 
-            // The user must confirm the complete fingerprint in person or through an independent channel.
-            if (verification !in setOf(Verification.InPerson, Verification.IndependentFingerprint)) {
-                return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "independent peer verification is required"))
-            }
-            if (matchedFingerprint?.trim() != peerIdentityId) {
-                return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "fingerprint did not match reviewed peer"))
-            }
+            trustProblem(session, method, matchedFingerprint)?.let { return PairingResult.Rejected(it) }
 
             // Explicit replacement of an existing relationship. Once committed, the recorded choice
             // is authoritative and cannot be changed.
@@ -504,7 +509,10 @@ class PairingCoordinator(
             }
 
             // Record the decision first. If this fails the engine is never called.
-            val recording = session.copy(approval = intent, createdAtMs = clock.nowMillis())
+            val recording = session.copy(
+                approval = intent, createdAtMs = clock.nowMillis(),
+                trustMethod = session.trustMethod.takeIf { committed != null } ?: method,
+            )
             store.save(recording)
 
             // Exact retries return the engine's existing result, so this is safe to repeat.
@@ -534,7 +542,17 @@ class PairingCoordinator(
                 // A definite refusal committed nothing, so the intent must not linger.
                 val uncertain = e.category == ErrorCategory.STORAGE_FAILURE ||
                     e.category == ErrorCategory.KEY_UNAVAILABLE
-                if (committed == null && !uncertain) runCatching { store.save(recording.copy(approval = null)) }
+                if (committed == null && !uncertain) {
+                    runCatching { store.save(recording.copy(approval = null, trustMethod = null)) }
+                }
+                // Trust with this peer already exists, so only an explicit replacement can proceed.
+                if (e.category == ErrorCategory.PAIRING_CONFLICT && intent.replaceRelationshipId == null &&
+                    activeRelationshipWith(peerIdentityId)
+                ) {
+                    return PairingResult.Rejected(
+                        wrong(ErrorCode.ReplacementRequired, "peer is already trusted"),
+                    )
+                }
                 throw e
             }
 
@@ -580,6 +598,23 @@ class PairingCoordinator(
                     it.relationshipId.toHex() !in intent.priorRelationshipIds
             }?.relationshipId
         }
+    }
+
+    private fun activeRelationshipWith(peerIdentityId: String): Boolean = e2ee.relationships().any {
+        it.state == RelationshipState.ACTIVE && it.peerIdentityId.toHex() == peerIdentityId
+    }
+
+    /** Null when the selected method's requirement is met. */
+    private fun trustProblem(session: PairingSession, method: TrustMethod, typed: String?): ChatError? {
+        if (method == TrustMethod.DirectDevice && session.source != PairingSource.Camera) {
+            return wrong(ErrorCode.VerificationRequired, "direct-device confirmation needs a camera scan")
+        }
+        val compared = typed?.takeIf { it.isNotBlank() }
+            ?: return if (method == TrustMethod.IndependentFingerprint) {
+                wrong(ErrorCode.VerificationRequired, "fingerprint comparison was selected but not supplied")
+            } else null
+        return if (normalizeFingerprint(compared) == session.expectedPeerIdentityId) null
+        else wrong(ErrorCode.VerificationRequired, "fingerprint did not match reviewed peer")
     }
 
     /**
@@ -1133,14 +1168,13 @@ class PairingCoordinator(
     }
 
     /**
-     * Records the user's confirmation that this exact artifact came from the peer's device. A
-     * fingerprint match only selects the relationship, so in-person confirmation requires a
-     * camera scan; anything forwarded needs an independently authenticated channel. The link is
-     * established afterwards by [retryPairingRoute]. Called with [lock] held.
+     * Records the user's approval of this exact artifact by the selected trust method. A
+     * fingerprint match only selects the relationship and never authenticates the route fields.
+     * The link is established afterwards by [retryPairingRoute]. Called with [lock] held.
      */
     private fun approveRouteOnly(
         session: PairingSession,
-        verification: Verification,
+        method: TrustMethod,
         matchedFingerprint: String?,
         replace: ContactId?,
     ): PairingResult {
@@ -1149,14 +1183,7 @@ class PairingCoordinator(
             if (session.role == PairingRole.Responder) PairingStage.Review else PairingStage.Response
         if (session.stage != expectedStage || replace != null) return PairingResult.Rejected(mismatch())
         rebindWrapper(session)?.let { return it }
-        if (verification == Verification.InPerson && session.source != PairingSource.Camera) {
-            return PairingResult.Rejected(
-                wrong(ErrorCode.VerificationRequired, "forwarded offers need an authenticated channel"),
-            )
-        }
-        if (matchedFingerprint?.trim() != session.expectedPeerIdentityId) {
-            return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "fingerprint did not match contact"))
-        }
+        trustProblem(session, method, matchedFingerprint)?.let { return PairingResult.Rejected(it) }
         val (relationshipId, problem) =
             repairTarget(session.contactId?.let { chatStore.installationDao().contact(it) })
         if (relationshipId == null) return PairingResult.Rejected(requireNotNull(problem))
@@ -1165,7 +1192,7 @@ class PairingCoordinator(
         }
         val routes = routes ?: return PairingResult.Rejected(routeUnavailable())
         val updated = session.copy(
-            stage = PairingStage.Paired, route = Route.Pending,
+            stage = PairingStage.Paired, route = Route.Pending, trustMethod = method,
             localEndpoint = session.localEndpoint ?: routes.localEndpoint.toString(),
             createdAtMs = clock.nowMillis(),
         )

@@ -339,7 +339,7 @@ class PairingCoordinatorTest {
             assertEquals(aliceSession.exchangeId, aliceResponse.exchangeId)
 
             val aliceComplete = alice.coordinator.approvePairing(
-                aliceResponse.id, aliceResponse.review!!, Verification.InPerson, bob.localIdentityId, null,
+                aliceResponse.id, aliceResponse.review!!, TrustMethod.TrustedChannel, null, null,
             )
             assertTrue(aliceComplete is PairingResult.Ok)
             val alicePaired = (aliceComplete as PairingResult.Ok).session

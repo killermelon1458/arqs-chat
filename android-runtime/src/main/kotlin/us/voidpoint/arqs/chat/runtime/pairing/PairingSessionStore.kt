@@ -182,6 +182,7 @@ class ChatStorePairingSessionStore(
             put("route_abandoned", JsonPrimitive(session.routeAbandoned))
             session.localEndpoint?.let { put("local_endpoint", JsonPrimitive(it)) }
             session.contactId?.let { put("contact_id", JsonPrimitive(it)) }
+            session.trustMethod?.let { put("trust_method", JsonPrimitive(it.name)) }
             put("trust_cleanup_pending", JsonPrimitive(session.trustCleanupPending))
             put("link_cleanup_pending", JsonPrimitive(session.linkCleanupPending))
             put("redeem_attempted", JsonPrimitive(session.redeemAttempted))
@@ -261,6 +262,8 @@ class ChatStorePairingSessionStore(
             routeAbandoned = obj["route_abandoned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             localEndpoint = obj["local_endpoint"]?.jsonPrimitive?.content,
             contactId = obj["contact_id"]?.jsonPrimitive?.content,
+            trustMethod = obj["trust_method"]?.jsonPrimitive?.content
+                ?.let { name -> TrustMethod.entries.firstOrNull { it.name == name } },
             trustCleanupPending = obj["trust_cleanup_pending"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             linkCleanupPending = obj["link_cleanup_pending"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             redeemAttempted = obj["redeem_attempted"]?.jsonPrimitive?.content?.toBoolean() ?: false,

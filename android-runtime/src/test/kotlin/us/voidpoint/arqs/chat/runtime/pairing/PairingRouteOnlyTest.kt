@@ -232,4 +232,26 @@ class PairingRouteOnlyTest {
         }
         assertFalse(relay.links.isNotEmpty())
     }
+
+    @Test
+    fun trustedChannelApprovesAPastedOfferWithoutComparison() {
+        val pasted = bob.import(alice.export(offer()), PairingSource.Paste)
+        val approved = bob.coordinator.approvePairing(
+            pasted.id, pasted.review!!, TrustMethod.TrustedChannel, null, null,
+        ).ok()
+        assertEquals(TrustMethod.TrustedChannel, bob.session(approved).trustMethod)
+        assertEquals(Route.Active, bob.routeResult(approved).ok().route)
+        assertTrustUntouched()
+    }
+
+    @Test
+    fun routeTamperingIsRejectedUnderEveryMethod() {
+        val scanned = bob.import(alice.export(offer()), PairingSource.Camera)
+        bob.coordinator.store.save(scanned.copy(offeredEndpoint = UUID.randomUUID().toString()))
+        for (method in TrustMethod.entries) {
+            val result = bob.coordinator.approvePairing(scanned.id, scanned.review!!, method, alice.identity, null)
+            assertEquals(method.name, ErrorCode.PairingMismatch, result.rejected().code)
+        }
+        assertEquals(0, bob.transport!!.redeemCalls)
+    }
 }

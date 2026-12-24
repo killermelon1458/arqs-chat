@@ -33,7 +33,7 @@ data class RouteSection(
     val origin: String?,
     /** Offered endpoint UUID. */
     val endpoint: UUID?,
-    /** Full 32-byte peer contact fingerprint (hex), independently compared; not a proof. */
+    /** Full 32-byte sender fingerprint (hex). Checked against the signed or pinned identity; not a proof. */
     val fingerprint: String?,
     /** Bidirectional link code on invitation initiation only. */
     val linkCode: String?,
