@@ -1,6 +1,6 @@
 # PAIR-R5 route repair design (proposal)
 
-**Status:** Revised 2026-12-24 for the owner decisions (last section). One point is open and is not to be implemented until the owner chooses: [inbound traffic on the previous link](#conflict-inbound-on-the-previous-link). Independent review pending; not implemented. Route-only stays disabled. Requirements remain in [PAIR-R5](tasks/PAIR-R5.md).
+**Status:** Proposed 2026-12-24. Owner decisions 1–4, 6 and 7 approved; decision 5 conflicts with inbound route binding, so its handling (options A–D) awaits the owner. Independently reviewed at `f32fabb`; corrections applied at `89221af`, not re-reviewed. Not implemented.
 
 ## Basis in pinned E2EE `8c83d1a`
 
