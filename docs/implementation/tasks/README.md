@@ -1,5 +1,7 @@
 # Implementation task registry
 
+Incoming coordinators: read the [coordination state](../COORDINATION_STATE.md) for in-flight work and known discrepancies.
+
 This registry controls readiness and records progress. A prerequisite counts only after review, reproducible validation and integration onto the approved local baseline. The coordinator updates rows using the accepted commit, claims and delivery evidence. Allowed states are Planned, Blocked, Ready, In progress, Review and Accepted. Current executor choices and escalation recommendations are in the [resource allocation assessment](../resource-allocation.md); recommendations do not authorize paid work.
 
 Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`**. WIRE and NET submissions started from **`382b0e300cb7db64cbbb9013bf1bfa5f7cd7b881`**, which contains FND and both task documents. The correction bases are the submitted branch heads recorded below. Before marking another row Ready, record the exact execution base and verify that each accepted prerequisite is an ancestor.
