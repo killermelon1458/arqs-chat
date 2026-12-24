@@ -48,6 +48,8 @@ data class PairingRecovery(
     val deferred: List<SessionId>,
     /** Rows that exist but cannot be read. */
     val unreadable: List<PairingSessionUnreadableException>,
+    /** Paired identities whose route can still be retried. */
+    val routePending: List<PairingSession>,
 )
 
 /**
@@ -434,6 +436,7 @@ class PairingCoordinator(
                 relationshipId = relationshipId,
                 relationshipOwnership = if (newlyCreated) RelationshipOwnership.Owned else RelationshipOwnership.Unknown,
                 responseText = responseText,
+                route = if (session.mode == PairingMode.IdentityOnly) Route.Missing else Route.Pending,
                 remoteCompletionKnown = remoteCompletionKnown,
                 error = null,
                 replacing = replace != null,
@@ -528,8 +531,8 @@ class PairingCoordinator(
         if (session.mode == PairingMode.RouteOnly) {
             return PairingResult.Rejected(unsupportedRouteOnly())
         }
-        if (!session.isPending()) {
-            return PairingResult.Rejected(wrong(ErrorCode.Invalid, "session is not pending"))
+        if (!session.isPending() && !session.needsRoute()) {
+            return PairingResult.Rejected(wrong(ErrorCode.Invalid, "session has no route to retry"))
         }
         // Stale-generation rejection: the route/contact has changed since the session began.
         if (session.routeGeneration != null && session.routeGeneration != currentRouteGeneration) {
@@ -549,10 +552,15 @@ class PairingCoordinator(
         }
     }
 
-    /** Keep an identity-only pairing without establishing a route. */
+    /**
+     * Keep the identity without establishing a route. For a paired session with an incomplete
+     * route this abandons route retries and leaves trust untouched.
+     */
     fun keepIdentityOnly(sessionId: SessionId) {
         val session = store.load(sessionId) ?: return
-        if (session.mode == PairingMode.IdentityOnly && session.isPending()) {
+        if (session.mode != PairingMode.RouteOnly && session.needsRoute()) {
+            store.save(session.copy(route = Route.Missing, routeAbandoned = true, createdAtMs = clock.nowMillis()))
+        } else if (session.mode == PairingMode.IdentityOnly && session.isPending()) {
             try { store.save(session.copy(stage = PairingStage.IdentityOnly, createdAtMs = clock.nowMillis())) } catch (_: Exception) { }
         }
     }
@@ -674,7 +682,7 @@ class PairingCoordinator(
                 }
             }
         }
-        return PairingRecovery(recovered, deferred, scan.unreadable)
+        return PairingRecovery(recovered, deferred, scan.unreadable, scan.sessions.filter { it.needsRoute() })
     }
 
     /** Permanent inspection failures mark the session expired; transient key/storage/clock failures do not. */

@@ -177,6 +177,7 @@ class ChatStorePairingSessionStore(
             put("relationship_ownership", JsonPrimitive(session.relationshipOwnership.name))
             put("replacing", JsonPrimitive(session.replacing))
             put("created_at_ms", JsonPrimitive(session.createdAtMs))
+            put("route_abandoned", JsonPrimitive(session.routeAbandoned))
         }
         return obj.toString()
     }
@@ -240,6 +241,7 @@ class ChatStorePairingSessionStore(
             linkId = linkId, linkOfferCode = linkOfferCode, linkOfferExpiresAt = linkOfferExpiresAt,
             relationshipId = relationshipId, replacing = replacing, createdAtMs = createdAtMs,
             relationshipOwnership = relationshipOwnership,
+            routeAbandoned = obj["route_abandoned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
         )
     }
 

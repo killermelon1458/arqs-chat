@@ -86,6 +86,8 @@ data class PairingSession(
     val createdAtMs: Long,
     /** Only explicitly owned relationships may be revoked by discard. */
     val relationshipOwnership: RelationshipOwnership = RelationshipOwnership.Unknown,
+    /** The user kept the identity and gave up on a route for this session. */
+    val routeAbandoned: Boolean = false,
 ) {
 
     /** Contract-facing view of this session. */
@@ -106,6 +108,13 @@ data class PairingSession(
 
     /** Whether this session is still in a pending (non-terminal) stage. */
     fun isPending(): Boolean = stage !in listOf(PairingStage.Paired, PairingStage.Expired, PairingStage.Cancelled)
+
+    /**
+     * Identity is paired but its route is not yet established. Artifact expiry does not apply:
+     * trust already exists and the route has its own offer lifetime.
+     */
+    fun needsRoute(): Boolean = stage == PairingStage.Paired && mode != PairingMode.IdentityOnly &&
+        !routeAbandoned && (route == Route.Missing || route == Route.Pending)
 
     /** Whether the session has expired against the clock. */
     fun isExpired(nowMillis: Long): Boolean = expiresAt != null && nowMillis >= expiresAt!!.toEpochMilli()
