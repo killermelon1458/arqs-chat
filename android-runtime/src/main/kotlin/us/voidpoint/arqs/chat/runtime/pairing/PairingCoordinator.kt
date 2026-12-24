@@ -22,6 +22,7 @@ import us.voidpoint.arqs.chat.runtime.storage.RouteState
 import us.voidpoint.arqs.chat.runtime.contacts.ApprovedIdentity
 import us.voidpoint.arqs.chat.runtime.contacts.ContactPublisher
 import us.voidpoint.arqs.chat.runtime.contacts.Publication
+import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 import kotlin.coroutines.cancellation.CancellationException
@@ -575,6 +576,9 @@ class PairingCoordinator(
                     }
                     replaceUnpublished
                 } else if (replaceContactId != null) {
+                    // A peer that already has a contact keeps it; another choice cannot be honoured.
+                    val own = chatStore.installationDao().contactByActiveIdentity(peerIdentityId)
+                    if (own != null && own.id != replaceContactId) return PairingResult.Rejected(mismatch())
                     chatStore.installationDao().contact(replaceContactId)?.relationshipId
                         ?: return PairingResult.Rejected(notFound())
                 } else null
@@ -937,12 +941,18 @@ class PairingCoordinator(
         if (activeOnly) chatStore.transportDao().hasActiveRouteRow(linkId)
         else chatStore.transportDao().hasRouteRow(linkId)
 
-    /** A published contact must still be this exact verified, unblocked relationship. */
+    /**
+     * A published contact must still be this exact verified, unblocked relationship, and the user
+     * must not have disabled it. The disable is checked here because it may not yet have reached
+     * this session.
+     */
     private fun contactPermitsRoute(session: PairingSession): Boolean {
         val contact = session.expectedPeerIdentityId
             ?.let { chatStore.installationDao().contactByActiveIdentity(it) } ?: return false
+        val relationshipId = contact.relationshipId
         return !contact.blocked && contact.trust == StorageTrust.Verified &&
-            contact.relationshipId == session.relationshipId?.toHex()
+            relationshipId != null && relationshipId == session.relationshipId?.toHex() &&
+            (session.mode == PairingMode.RouteOnly || !chatStore.isRouteDisabled(contact.id, relationshipId))
     }
 
     private fun relationshipActive(session: PairingSession): Boolean =
@@ -1418,7 +1428,8 @@ class PairingCoordinator(
         val linkId = session.linkId
         if (session.route != Route.Active || linkId == null) return session
         val transport = chatStore.transportDao()
-        if (transport.activeServer()?.origin != origin) return session
+        if (session.origin != origin || transport.activeServer()?.origin != origin) return session
+        if (!contactPermitsRoute(session)) return session
         // Any earlier row, even a retired one, means the route has since been managed elsewhere.
         if (lastGeneration(contactId) != null || hasRouteRow(linkId, activeOnly = false)) return session
         val pending = session.copy(route = Route.Pending, createdAtMs = clock.nowMillis())

@@ -13,6 +13,7 @@ import us.voidpoint.arqs.chat.core.ports.ChatEvent
 import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
+import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
@@ -58,9 +59,9 @@ private sealed interface Admission {
  * Shared Room/E2EE acceptance. All app effects of a new message run inside the engine's acceptance
  * transaction, so they commit or roll back together with the replay record. Every message needs a
  * published, verified, unblocked contact bound to the same relationship, arriving on that contact's
- * active route, checked in that transaction. Blocked and retired contacts and disconnected,
- * mismatched or revoked routes are permanent rejects; an unpublished contact or a missing or pending
- * route leaves the packet on the server.
+ * active route, checked in that transaction. Blocked and retired contacts, relationships the user
+ * disconnected and mismatched or unusable active routes are permanent rejects; an unpublished
+ * contact or an absent or pending route leaves the packet unaccepted and retained.
  *
  * Deferred ciphertext is held by the engine's own bounded custody, with loss metadata in
  * [DeferredLedger]. Call [reprocessDeferred] at startup and after confirmed contact or route
@@ -357,11 +358,12 @@ class InboundAcceptor(
     private fun routeFailure(contact: ContactEntity, route: PacketRoute?): Exception? {
         val dao = store.transportDao()
         val active = dao.activeRoute(contact.id)
-            // Only retired generations: the contact was disconnected.
-            ?: return if (dao.latestRouteGeneration(contact.id) == null) {
-                RouteUnavailableException()
-            } else {
+            // Without an active row, only the user's own disable is final. Retired rows alone also
+            // occur while a new relationship of this contact awaits its route.
+            ?: return if (contact.relationshipId?.let { store.isRouteDisabled(contact.id, it) } == true) {
                 PermanentRejectException()
+            } else {
+                RouteUnavailableException()
             }
         return when (active.status) {
             RouteState.Missing, RouteState.Pending -> RouteUnavailableException()

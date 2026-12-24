@@ -35,6 +35,9 @@ import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.storage.*
 import us.voidpoint.arqs.e2ee.ApplicationContext
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
+import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import us.voidpoint.arqs.e2ee.DeferredEnvelopes
 import us.voidpoint.arqs.e2ee.E2eeClock
 import us.voidpoint.arqs.e2ee.E2eeConfig
@@ -136,6 +139,13 @@ class InboundAcceptorTest {
                     generation = 0, activeKey = "contact-${peer.identity}", createdAtMs = 1, updatedAtMs = 1,
                     retiredAtMs = null,
                 ),
+            )
+        }
+
+        /** The evidence lifecycle leaves when the user disconnects. */
+        fun disable(peer: Party, relationship: RelationshipId) {
+            RoomLifecycleStore(store).schedule(
+                CleanupJob(CleanupKind.RouteSessions, "contact-${peer.identity}", relationship.toHex()), 2,
             )
         }
 
@@ -387,6 +397,8 @@ class InboundAcceptorTest {
         alice.setRouteStatus(bob, RouteState.Pending)
         assertEquals(unrouted, alice.accept(envelope))
         alice.store.transportDao().retireRoute("route-${bob.identity}", 2, 2)
+        assertEquals("a retired row alone awaits a route", unrouted, alice.accept(envelope))
+        alice.disable(bob, rel)
         assertEquals(rejected, alice.accept(envelope))
         assertEquals(ReceiptState.Sent, alice.receiptIntent(bob, id)!!.state)
     }
@@ -799,6 +811,47 @@ class InboundAcceptorTest {
 
         assertTrue(alice.history(bob).isEmpty())
         assertNull(alice.receiptIntent(bob, id))
+        assertEquals(DeferredStatus(refused = 1), alice.acceptor.deferredStatus())
+    }
+
+    /** A held envelope of a published contact whose only route row has been retired. */
+    private fun heldWithARetiredRoute(): Triple<Party, Party, RelationshipId> {
+        val alice = Party()
+        val bob = Party()
+        val (rel, response) = respond(alice, bob)
+        assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+        complete(alice, response)
+        alice.publish(bob, rel)
+        alice.store.transportDao().retireRoute("route-${bob.identity}", 2, 2)
+        return Triple(alice, bob, rel)
+    }
+
+    @Test
+    fun deferredEntrySurvivesReprocessingWhileItsContactAwaitsARoute() {
+        val (alice, bob, _) = heldWithARetiredRoute()
+
+        assertEquals(DeferredReport(retained = 1), alice.acceptor.reprocessDeferred())
+        assertEquals(1, alice.e2ee.deferredEnvelopes().quotaUsage())
+
+        alice.store.transportDao().insertRoute(
+            RouteEntity(
+                id = "new-route", linkId = "new-link", contactId = "contact-${bob.identity}", serverId = 1,
+                localEndpoint = alice.endpoint.toString(), remoteEndpoint = bob.endpoint.toString(),
+                status = RouteState.Active, generation = 1, activeKey = "contact-${bob.identity}",
+                createdAtMs = 3, updatedAtMs = 3, retiredAtMs = null,
+            ),
+        )
+        assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+        assertEquals(1, alice.history(bob).size)
+    }
+
+    @Test
+    fun deferredEntryOfADisconnectedContactIsRefused() {
+        val (alice, bob, rel) = heldWithARetiredRoute()
+        alice.disable(bob, rel)
+
+        assertEquals(DeferredReport(rejected = 1), alice.acceptor.reprocessDeferred())
+        assertTrue(alice.history(bob).isEmpty())
         assertEquals(DeferredStatus(refused = 1), alice.acceptor.deferredStatus())
     }
 

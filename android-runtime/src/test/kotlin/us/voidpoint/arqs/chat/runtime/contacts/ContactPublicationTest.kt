@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.runtime.contacts
 
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,7 +18,21 @@ import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingStage
 import us.voidpoint.arqs.chat.contract.Route
+import us.voidpoint.arqs.chat.core.inbound.AckReason
+import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
+import us.voidpoint.arqs.chat.core.inbound.PacketRoute
+import us.voidpoint.arqs.chat.core.inbound.RetainReason
+import us.voidpoint.arqs.chat.core.lifecycle.LifecycleEngine
+import us.voidpoint.arqs.chat.core.ports.ChatContent
+import us.voidpoint.arqs.chat.core.ports.ChatEvent
+import us.voidpoint.arqs.chat.core.ports.CodecLimits
+import us.voidpoint.arqs.chat.core.ports.CodecResult
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.chat.core.wire.createChatCodec
+import us.voidpoint.arqs.chat.runtime.acceptance.InboundAcceptor
+import us.voidpoint.arqs.chat.runtime.lifecycle.E2eeTrustRevoker
+import us.voidpoint.arqs.chat.runtime.lifecycle.PairingRouteSessions
+import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import us.voidpoint.arqs.chat.runtime.pairing.FakeRelay
 import us.voidpoint.arqs.chat.runtime.pairing.PairingResult
 import us.voidpoint.arqs.chat.runtime.pairing.PairingSession
@@ -79,6 +96,132 @@ class ContactPublicationTest {
         val session = paired()
         bob.coordinator.store.delete(session.id)
         return session.relationshipId!!.toHex()
+    }
+
+    private fun lifecycle(party: TestParty = bob, sessionsAvailable: Boolean = true) = LifecycleEngine(
+        RoomLifecycleStore(party.chatStore),
+        E2eeTrustRevoker(party.e2ee),
+        PairingRouteSessions { party.coordinator.takeIf { sessionsAvailable } },
+        { party.transport },
+        { _, _ -> false },
+        { _, _, _ -> Admission.Accepted(Unit) },
+        System::currentTimeMillis,
+    )
+
+    private fun activeRoute(contactId: String) = bob.chatStore.transportDao().activeRoute(contactId)
+
+    private fun envelope(from: TestParty, session: PairingSession): ByteArray {
+        val event = ChatEvent(UUID.randomUUID(), Instant.now(), ChatContent.Text("hi", null))
+        val bytes = (createChatCodec().encode(event, CodecLimits(4_096, 4)) as CodecResult.Value).value
+        return from.e2ee.seal(session.relationshipId!!, bytes).envelopeBytes()
+    }
+
+    private fun deliver(from: TestParty, envelope: ByteArray) =
+        InboundAcceptor(bob.chatStore, bob.e2ee, bob.transport!!.endpoint)
+            .accept(envelope, PacketRoute(from.transport!!.endpoint, bob.transport.endpoint))
+
+    @Test
+    fun disconnectedContactWithAnUnrecordedRouteNeverRegainsOne() {
+        val session = routed()
+        assertEquals(Route.Active, bob.routeResult(session).ok().route)
+        val contactId = contacts(bob).single().id
+        lifecycle().disconnect(contactId)
+
+        addServer(bob)
+        bob.restart()
+        assertEquals(Route.Active, bob.coordinator.publishRecovered().published.single().session.route)
+        assertTrue(bob.routeResult(session) is PairingResult.Rejected)
+        assertNull(activeRoute(contactId))
+
+        // Only a new relationship of the same contact may have a route again.
+        val replaced = bob.approveResult(
+            bob.import(alice.export(alice.startRouted())), alice, contactId,
+        ).ok()
+        assertEquals(Route.Active, bob.routeResult(replaced).ok().route)
+        assertNotNull(activeRoute(contactId))
+    }
+
+    @Test
+    fun pendingRouteIsNotPromotedEvenWhenLifecycleRecoveryNeverRan() {
+        addServer(bob)
+        val session = routed()
+        publish(bob, session)
+        val contactId = contacts(bob).single().id
+        lifecycle(sessionsAvailable = false).disconnect(contactId)
+        bob.restart()
+        assertTrue(bob.session(session).needsRoute())
+
+        assertEquals(ErrorCode.RouteUnavailable, bob.routeResult(session).rejected().code)
+        assertEquals(0, bob.transport!!.redeemCalls)
+        assertNull(activeRoute(contactId))
+    }
+
+    @Test
+    fun disconnectDuringRedemptionPreventsPromotionWithoutLifecycleRecovery() {
+        addServer(bob)
+        val session = routed()
+        publish(bob, session)
+        val contactId = contacts(bob).single().id
+        bob.transport!!.onRedeem = { lifecycle(sessionsAvailable = false).disconnect(contactId) }
+        assertEquals(ErrorCode.RouteUnavailable, bob.routeResult(session).rejected().code)
+        assertNull(activeRoute(contactId))
+    }
+
+    @Test
+    fun blockSurvivesRemovalAndRefusesRePairing() {
+        val session = paired()
+        publish(bob, session)
+        val contactId = contacts(bob).single().id
+        lifecycle().setBlocked(contactId, true)
+        lifecycle().remove(contactId, deleteHistory = true)
+        runBlocking { lifecycle().runCleanup() }
+        assertTrue(contacts(bob).isEmpty())
+
+        val again = bob.coordinator.importPairing(
+            alice.export(alice.start(PairingMode.IdentityOnly)),
+            us.voidpoint.arqs.chat.contract.PairingSource.Paste,
+        )
+        assertEquals(ErrorCode.Blocked, again.rejected().code)
+        assertTrue(bob.coordinator.publishRecovered().published.isEmpty())
+        assertTrue(contacts(bob).isEmpty())
+    }
+
+    @Test
+    fun packetsOfAContinuedContactWaitForItsNewRoute() {
+        addServer(bob)
+        bob.routeResult(routed()).ok()
+        val contactId = contacts(bob).single().id
+        TestParty(relay = relay).use { reinstalled ->
+            val paired = bob.approveResult(
+                bob.import(reinstalled.export(reinstalled.startRouted())), reinstalled, contactId,
+            ).ok()
+            val theirs = reinstalled.approve(reinstalled.import(bob.export(paired)), bob)
+            publish(bob, paired)
+            val message = envelope(reinstalled, theirs)
+            assertNull(activeRoute(contactId))
+            assertEquals(InboundDisposition.Retain(RetainReason.RouteUnavailable), deliver(reinstalled, message))
+
+            bob.routeResult(paired).ok()
+            assertEquals(InboundDisposition.Release(AckReason.Committed), deliver(reinstalled, message))
+        }
+    }
+
+    @Test
+    fun aChosenContactIsNotDroppedWhenTheIdentityAlreadyHasOne() {
+        publish(bob, paired())
+        val own = contacts(bob).single()
+        bob.e2ee.revokeRelationship(bob.e2ee.relationships().single().relationshipId)
+        bob.chatStore.installationDao().updateContact(own.copy(trust = Trust.Revoked))
+        TestParty(relay = relay).use { carol ->
+            publish(bob, bob.approve(bob.import(carol.export(carol.start(PairingMode.IdentityOnly))), carol))
+            val other = contacts(bob).single { it.id != own.id }
+
+            val result = bob.approveResult(review(), alice, other.id)
+
+            assertEquals(ErrorCode.PairingMismatch, result.rejected().code)
+            assertEquals(other, bob.chatStore.installationDao().contact(other.id))
+            assertEquals(1, states(bob).count { it == RelationshipState.ACTIVE })
+        }
     }
 
     @Test

@@ -50,6 +50,11 @@ class ContactPublisher(
 
         val existing = dao.contactByActiveIdentity(peer)
         if (existing != null) {
+            val chosen = identity.replaceContactId
+            // Never drop the user's choice of contact silently.
+            if (chosen != null && chosen != existing.id && existing.relationshipId != identity.relationshipId) {
+                return@inTransaction refused(ErrorCode.PairingMismatch)
+            }
             return@inTransaction when {
                 existing.retiredAtMs != null -> refused(ErrorCode.Cancelled)
                 existing.relationshipId != identity.relationshipId -> rebind(existing, identity)
