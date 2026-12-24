@@ -1,49 +1,40 @@
 # Coordination state
 
-Snapshot for the next coordinator. Reconciled 2026-12-24 from Git, task pages, protected logs and the previous Copilot session. The [task registry](tasks/README.md) stays authoritative for readiness; this page records what is in flight and where documents lag behind evidence. Rewrite it at each handoff.
+Handoff snapshot for the next coordinator, rewritten 2026-12-24 after RT integration. The [task registry](tasks/README.md) is authoritative for readiness and revisions; [release blockers](PAIR_RELEASE_BLOCKERS.md) and each task page hold review results.
 
 ## Coordinator
 
-Claude Code, since GitHub Copilot's allowance ran out. Publication follows the standing policy in `AGENTS.md`. No merge of unaccepted work, deploy, release, force-push or additional billing.
+Claude Code, since GitHub Copilot's allowance ran out. Publication follows the Git policy in `AGENTS.md`. No merge of unaccepted work, deploy, release, force-push or additional billing. Claude workers need no per-worker approval until the promotional usage reset (`resource-allocation.md`, whose older rows are out of date).
 
-## Owner decisions, 2026-12-24
+## State
 
-- Retry budget is five per transport packet; up to 18 automatic submissions per logical message is acceptable under the approved limits.
-- Silent message loss after transport ACK is not an accepted delivery guarantee. No application delivery receipt before durable acceptance.
-- R3 belongs with contact publication and recovery; R4 and R5 follow their real technical prerequisites.
-- Until the promotional usage reset, Claude workers need no per-worker approval (see `resource-allocation.md`).
+- Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4, IN, OUT, LIFE, RT. None is security or release accepted. No device case has run, and the engines are not yet wired into the app.
+- NETQ: review, on `task/NETQ`; remaining measurements in progress.
+- PAIR-R5: design proposed, not approved. INT, UI, WIREUP: blocked.
 
-## In flight
+## Method
 
-| Item | State | Next step |
-| --- | --- | --- |
-| IN | Accepted (development), integrated at `012e601`; release blockers IN-R1, IN-R2 | Owner decisions in `tasks/IN.md` |
-| OUT | Accepted (development), integrated at `fa79a12` | Wiring obligations in `tasks/OUT.md` |
-| NETQ | `task/NETQ` `161f2b5`; offline gate 234 tests, 1 gated skip, at `fdd9951`; live probes done | Remaining cases in `net-qualification.md` |
-| PAIR-R3 | Accepted (development), integrated at `651d02d` | PAIR-R4 is Ready |
-| LIFE | Accepted (development), integrated at `ad71b72`; LIFE-R1 to R3 open | R3 integration must close LIFE-R1 and address R3 |
-| RT | Accepted (development), integrated at `cd237c0` | Seams in `tasks/RT.md`; no device case run |
-| PAIR-R4 | Accepted (development), integrated at `ccf732a`; lost-key case open | Owner decision on confirmed-missing keys |
-| PAIR-R5 | Planned; design proposed in `PAIR_R5_DESIGN.md` | Owner decisions, then review; code after R3 |
+One worker per task in its own worktree, separate read-only reviewer, coordinator reruns the full gate on the merged tree, then integrates and pushes. At most two implementation workers. Serialize Gradle: `flock $HOME/.gradle/arqs-chat.lock ./gradlew --offline --no-daemon --max-workers=1 -ParqsMaven="$CHAT_MAVEN" ...` with JDK `~/.local/share/arqs-chat/jdk-21`, SDK `~/Android/Sdk`, Maven `.arqs-maven` in the main checkout. Logs: `$HOME/logs/arqs-chat/`. Task and `coordinator/*` worktrees under `$HOME/git-worktrees/` are preserved.
 
-PAIR and PAIR-R12: development-accepted at `1d7fbd3`. R1, R2, I5 cleared for development only. R3-R5 and final security acceptance open; route-only disabled.
+## Waiting on the owner
 
-Gradle runs are serialized with `flock $HOME/.gradle/arqs-chat.lock`.
+| Topic | Question | Recommendation | Where |
+| --- | --- | --- | --- |
+| Inbound loss | Extend 24 h deferral to at least the 7-day TTL? | Yes | `tasks/IN.md` |
+| Inbound loss | One resend before expiry after hearing from the recipient? | Yes | `tasks/IN.md` |
+| Inbound loss | Quota or clock refusal: drop but show it? | Yes for V1 | `tasks/IN.md` |
+| Inbound loss | App custody for unpublished peers? | Yes, per-contact cap, 7 days | `tasks/IN.md` |
+| Inbound | Pending route: keep holding unacknowledged? | Yes | `tasks/IN.md` |
+| ARQS | Request an inbox cursor or defer operation? | Yes, follow-up | IN-R2 |
+| Route repair | Seven design decisions | See table | `PAIR_R5_DESIGN.md` |
+| Pairing spec | Discard after a route attempt is now refused | Amend spec | `tasks/PAIR-R3.md` |
+| Lost key | Allow explicit quarantine after repeated confirmed failures? | Yes | `tasks/PAIR-R4.md` |
+| Activation | UI work and Compose pins; devices for INT | Owner's call | registry |
 
-## Carry-forward points
+## WIREUP and integration obligations
 
-- IN review findings and owner decisions: `tasks/IN.md`.
-- OUT must match: receipt intent `recipientIdentityId` is the peer receiving the receipt; outgoing rows store recipient = peer, sender = local identity.
-- WIREUP must call `reprocessDeferred()` at startup and after contact publication.
-- A revision-0 profile name cannot replace a different pairing-derived name.
+See the acceptance sections of `tasks/IN.md`, `OUT.md`, `LIFE.md`, `PAIR-R3.md`, `PAIR-R4.md` and `RT.md`: notably a credential store, `ChatRuntimeOwner` in the app, `AndroidE2ee.load`, UI for quarantined rows and deferred losses, and a `Retry-After` source.
 
-## Other discrepancies
+## History
 
-- `PAIR_CLAUDE_HANDOFF.md` and the older `resource-allocation.md` rows predate the OUT freeze and IN review.
-- `.codex/` notes and `/home/obtuse` paths in older task text are historical.
-
-## Evidence
-
-- Session export `/tmp/arqs-copilot-session.md` (not durable). Checkpoints: `~/.copilot/session-state/c8471b55-06e4-492b-b917-3faa841dc65c/checkpoints/`.
-- Logs: `$HOME/logs/arqs-chat/{IN,NETQ,PAIR-R12}/`.
-- Toolchain: JDK `~/.local/share/arqs-chat/jdk-21`, SDK `~/Android/Sdk`, Maven `.arqs-maven` in the main checkout; `--max-workers=1`, one Gradle run at a time.
+Predecessor checkpoints: `~/.copilot/session-state/c8471b55-06e4-492b-b917-3faa841dc65c/checkpoints/`. `.codex/` notes and `/home/obtuse` paths in old task text are historical.
