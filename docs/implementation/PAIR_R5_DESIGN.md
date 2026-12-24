@@ -150,12 +150,12 @@ Previous link, each with a fake relay that enforces one link per pair:
 7. Crash between promotion and announce, and between confirmation and revocation.
 8. Repeated repair: never more than one retained link; original deadline kept.
 9. Block, disconnect and remove during retention, during an unanswered offer and after redemption: all attributable links revoked at once, offline retry, ambiguous link retained and disclosed. Other contacts' links untouched.
+10. At most two announces per side per promotion.
+11. Previous-pair inbound: per the owner's choice above.
 12. Redemption after cancel or block but before code expiry is found by the later listing and revoked; cleanup does not finish before expiry plus skew. Repeat with a second offer outstanding (cancelled, invitation, combined, unreadable, quarantined): no wrong revocation.
 13. Route payload over the carrier, direct and deferred: rejected, no replay record.
 14. Window: closes on promotion, ignores other destination endpoints, ends on disconnect. Expiry bounds at each limit.
 15. Repair back to an older pair revokes the retained link before redemption.
-10. At most two announces per side per promotion.
-11. Previous-pair inbound: per the owner's choice above.
 
 ## Changes needed
 
