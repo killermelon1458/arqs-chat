@@ -1,0 +1,112 @@
+package us.voidpoint.arqs.chat.runtime.pairing
+
+import us.voidpoint.arqs.chat.contract.APPLICATION_CONTEXT
+import us.voidpoint.arqs.chat.contract.Admission
+import us.voidpoint.arqs.chat.contract.PairingBytes
+import us.voidpoint.arqs.chat.contract.PairingMode
+import us.voidpoint.arqs.chat.contract.PairingSource
+import us.voidpoint.arqs.chat.contract.Verification
+import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
+import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
+import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.StorageTestFixture
+import us.voidpoint.arqs.e2ee.ApplicationContext
+import us.voidpoint.arqs.e2ee.E2eeClock
+import us.voidpoint.arqs.e2ee.E2eeConfig
+import us.voidpoint.arqs.e2ee.store.KeyProtector
+import us.voidpoint.arqs.e2ee.store.KeyUnavailableException
+import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+internal const val TEST_ORIGIN = "https://chat.example"
+
+/** AES-GCM protector that authenticates associated data and can inject wrap/unwrap failures. */
+internal class GcmTestProtector : KeyProtector {
+    private val key = SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "AES")
+
+    /** When set, the matching operation throws with this `permanent` value. */
+    var wrapFailure: Boolean? = null
+    var unwrapFailure: Boolean? = null
+
+    /** Lets this many further wraps succeed before [wrapFailure] applies. */
+    var wrapsBeforeFailure = 0
+
+    override fun wrap(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
+        wrapFailure?.let {
+            if (wrapsBeforeFailure > 0) wrapsBeforeFailure-- else throw KeyUnavailableException(it, "injected wrap")
+        }
+        val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        return nonce + cipher(Cipher.ENCRYPT_MODE, nonce, associatedData).doFinal(plaintext)
+    }
+
+    override fun unwrap(wrapped: ByteArray, associatedData: ByteArray): ByteArray {
+        unwrapFailure?.let { throw KeyUnavailableException(it, "injected unwrap") }
+        return try {
+            cipher(Cipher.DECRYPT_MODE, wrapped.copyOf(12), associatedData).doFinal(wrapped, 12, wrapped.size - 12)
+        } catch (e: AEADBadTagException) {
+            throw KeyUnavailableException(true, "authentication failed", e)
+        }
+    }
+
+    private fun cipher(mode: Int, nonce: ByteArray, associatedData: ByteArray) =
+        Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(mode, key, GCMParameterSpec(128, nonce))
+            updateAAD(associatedData)
+        }
+}
+
+/** One installation: its own database, pinned E2EE engine, protector and coordinator. */
+internal class TestParty(val origin: String = TEST_ORIGIN) : AutoCloseable {
+    val fixture = StorageTestFixture()
+    var chatStore: ChatStore = fixture.open()
+    val protector = GcmTestProtector()
+    val clock = FakePairingClock(System.currentTimeMillis())
+    var e2ee = newE2ee()
+    val identity = e2ee.initializeIdentity()
+    var coordinator = newCoordinator()
+
+    private fun newE2ee() = ChatE2ee(
+        store = ChatE2eeSecurityStore(chatStore), protector = protector,
+        context = ApplicationContext.of(APPLICATION_CONTEXT), config = E2eeConfig.defaults(),
+        clock = E2eeClock.system(),
+    )
+
+    fun newCoordinator() = PairingCoordinator(chatStore, e2ee, protector, clock, origin)
+
+    /** Process restart: new engine and coordinator over the same durable state. */
+    fun restart() {
+        e2ee = newE2ee()
+        coordinator = newCoordinator()
+    }
+
+    fun start(mode: PairingMode): PairingSession = coordinator.startPairing(mode, null).ok()
+
+    fun export(session: PairingSession): PairingBytes =
+        (coordinator.exportPairing(session.id) as Admission.Accepted<PairingBytes>).value
+
+    fun import(bytes: PairingBytes, source: PairingSource = PairingSource.Paste): PairingSession =
+        coordinator.importPairing(bytes, source).ok()
+
+    fun approveResult(session: PairingSession, peer: TestParty, replace: String? = null): PairingResult =
+        coordinator.approvePairing(
+            session.id, session.review!!, Verification.IndependentFingerprint, peer.identity,
+            replace?.let { us.voidpoint.arqs.chat.contract.ContactId(java.util.UUID.fromString(it)) },
+        )
+
+    fun approve(session: PairingSession, peer: TestParty): PairingSession = approveResult(session, peer).ok()
+
+    override fun close() = fixture.close()
+}
+
+internal fun PairingResult.ok(): PairingSession = when (this) {
+    is PairingResult.Ok -> session
+    is PairingResult.Rejected -> throw AssertionError("rejected: $error")
+}
+
+internal fun PairingResult.rejected() = (this as PairingResult.Rejected).error
+
+internal fun pairingText(bytes: PairingBytes): String = String(bytes.copyBytes(), Charsets.UTF_8)
+internal fun pairingBytes(text: String) = PairingBytes(text.toByteArray(Charsets.UTF_8))

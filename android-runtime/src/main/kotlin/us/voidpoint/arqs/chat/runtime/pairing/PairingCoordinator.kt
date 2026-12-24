@@ -163,6 +163,7 @@ class PairingCoordinator(
             }
 
             val now = clock.nowMillis()
+            existingImport(text, now)?.let { return it }
             val initiation = if (artifact is PairingArtifact.Response) {
                 val reference = artifact.reference
                     ?: return PairingResult.Rejected(mismatch())
@@ -231,7 +232,9 @@ class PairingCoordinator(
             val session = when (artifact) {
                 is PairingArtifact.Invitation -> PairingSession(
                     id = SessionId(UUID.randomUUID()), mode = artifact.mode, role = PairingRole.Responder, stage = stage,
-                    expiresAt = null, // E2EE engine enforces real expiry on re-inspect
+                    // The wrapper carries no expiry and the E2EE engine only enforces it on the
+                    // initiator, so bound the responder's review window locally.
+                    expiresAt = Instant.ofEpochMilli(now + invitationLifetimeMillis),
                     fingerprint = peerIdentityId, source = source, review = review, route = Route.Missing,
                     remoteCompletionKnown = false, displayHint = displayNameOf(artifact),
                     error = null, exchangeId = artifact.exchangeId,
@@ -271,6 +274,20 @@ class PairingCoordinator(
         } catch (e: Exception) {
             PairingResult.Rejected(wrong(ErrorCode.Invalid, e.message ?: "import failed"))
         }
+    }
+
+    /**
+     * An exact re-import of an artifact already under review returns that session unchanged. A
+     * declined or cancelled artifact may be imported again; an expired one stays expired.
+     */
+    private fun existingImport(text: String, now: Long): PairingResult? {
+        val same = store.listPending().firstOrNull { it.wrapperText == text }
+        if (same != null) {
+            if (!same.isExpired(now)) return PairingResult.Ok(same)
+            store.save(same.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now))
+            return PairingResult.Rejected(expired())
+        }
+        return null
     }
 
     /**
@@ -418,27 +435,44 @@ class PairingCoordinator(
     }
 
     /**
-     * Re-bind the exact wrapper offer: exchange/mode/origin/endpoints/link/generation must match
-     * what was bound at import. Returns a rejection when the binding drifted, null when valid.
+     * Re-bind the exact wrapper offer retained at import. Every parsed field must agree with the
+     * value bound in the session, and the embedded E2EE artifact must be the exact text that is
+     * about to be accepted. Missing evidence fails closed. Returns null when the binding holds.
      */
     private fun rebindWrapper(session: PairingSession): PairingResult? {
-        session.wrapperText?.let { wrapper ->
-            return try {
-                val reparsed = PairingArtifactCodec().decode(wrapper)
-                when {
-                    reparsed.exchangeId != session.exchangeId -> PairingResult.Rejected(mismatch())
-                    reparsed.mode != session.mode -> PairingResult.Rejected(mismatch())
-                    reparsed.route?.endpoint?.toString() != session.offeredEndpoint -> PairingResult.Rejected(mismatch())
-                    reparsed.route?.fingerprint != session.offeredFingerprint -> PairingResult.Rejected(mismatch())
-                    session.origin != null && reparsed.route?.origin != session.origin ->
-                        PairingResult.Rejected(wrong(ErrorCode.WrongOrigin, "origin binding changed"))
-                    else -> null
-                }
-            } catch (e: PairingArtifactException) {
-                PairingResult.Rejected(mismatch())
-            }
+        val wrapper = session.wrapperText ?: return PairingResult.Rejected(mismatch())
+        val reparsed = try {
+            PairingArtifactCodec().decode(wrapper)
+        } catch (e: PairingArtifactException) {
+            return PairingResult.Rejected(mismatch())
         }
-        return null
+        val route = reparsed.route
+        if (route?.origin != null && route.origin != this.origin) {
+            return PairingResult.Rejected(wrong(ErrorCode.WrongOrigin, "origin binding changed"))
+        }
+        val responder = session.role == PairingRole.Responder
+        val kindMatches = if (responder) {
+            reparsed is PairingArtifact.Invitation
+        } else {
+            reparsed is PairingArtifact.Response && reparsed.reference == session.exchangeId
+        }
+        val boundArtifact = if (responder) session.invitationText else session.responseText
+        val routeMatches = if (session.mode == PairingMode.IdentityOnly) {
+            route == null
+        } else {
+            route != null &&
+                route.origin == session.origin &&
+                route.endpoint?.toString() == session.offeredEndpoint &&
+                route.fingerprint == session.offeredFingerprint &&
+                (route.fingerprint == null || route.fingerprint == session.expectedPeerIdentityId) &&
+                route.linkCode == if (responder) session.linkOfferCode else null
+        }
+        val bound = kindMatches && routeMatches &&
+            reparsed.exchangeId == session.exchangeId &&
+            reparsed.mode == session.mode &&
+            reparsed.displayName == session.displayHint &&
+            reparsed.e2eeArtifact == boundArtifact
+        return if (bound) null else PairingResult.Rejected(mismatch())
     }
 
     /** Decline an inbound pairing: no trust, no route, no side effects beyond local cancellation. */
