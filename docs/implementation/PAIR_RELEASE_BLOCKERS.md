@@ -27,3 +27,10 @@ Keep this register current when corrections are assigned, validated, independent
 | LIFE-R1 | A block does not survive remove and re-pair. | Cleared for development at `651d02d`, tested through the lifecycle engine. |
 | LIFE-R2 | A disconnected or removed contact's pending route can be promoted after a crash. | Cleared for development at `651d02d`: pairing checks the persisted disable job. |
 | LIFE-R3 | A route verified without a route row is not revoked at the relay. | Republication onto a disconnected contact fixed at `651d02d`; the unrevoked relay link remains open. |
+
+## Platform release blockers (from RT review)
+
+| ID | Release blocker | Current disposition |
+| --- | --- | --- |
+| RT-R1 | A link listing that is consistently wrong for 60 seconds (for example a restored server database) permanently revokes routes. Trust is kept. | Open. Needs a recoverable state or authenticated route repair (R5). |
+| RT-R2 | No device behaviour is verified: process reclaim, reboot, Doze, job delivery, notifications, Keystore, backup and transfer. | Open; belongs to INT with device authorization. |

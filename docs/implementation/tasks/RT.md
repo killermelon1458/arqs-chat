@@ -32,3 +32,9 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 Correction extends to `core/outbound` and `runtime/outbound` for B1.
 
 **Seams owed (WIREUP or coordinator)** · An ARQS credential store; `ChatRuntimeOwner` on the app's `Application`; `AndroidE2ee.load` so permanent key loss is detected; sender identity in IN's `DeferredReport`; per-origin transports in `PairingCoordinator` for retired servers; `androidTest` dependencies. No device case has run.
+
+## Development acceptance (2026-12-24)
+
+Re-check of `0745271f02c05301a342911e5c9caf27a71d4541` closed B1 and B2 by inspection. Coordinator gate on the tree merged with PAIR-R4: contract 3, core 94, runtime 323, no failures, errors or skips. Integrated at `cd237c048987cef4ba56fd00953eb7af5ea35fdd`. No device, emulator or live-server case has run, and the runtime does not yet run in the app.
+
+**Residuals** · Inviter route retries can stretch to 6 hours after the peer redeems (consider a lower cap for verify-only). Retry hints on the shared transport can cross sessions in a narrow race. A permanent key loss is not marked `Lost`. Deferred accepts do not trigger post-expiry resend. Commit durability before ACK is unverified.

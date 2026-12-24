@@ -22,7 +22,7 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the s
 | NETQ | `task/NETQ` `161f2b5`; offline gate 234 tests, 1 gated skip, at `fdd9951`; live probes done | Remaining cases in `net-qualification.md` |
 | PAIR-R3 | Accepted (development), integrated at `651d02d` | PAIR-R4 is Ready |
 | LIFE | Accepted (development), integrated at `ad71b72`; LIFE-R1 to R3 open | R3 integration must close LIFE-R1 and address R3 |
-| RT | Submitted `96d600a`; review and merged gate running | Correct findings, integrate |
+| RT | Accepted (development), integrated at `cd237c0` | Seams in `tasks/RT.md`; no device case run |
 | PAIR-R4 | Accepted (development), integrated at `ccf732a`; lost-key case open | Owner decision on confirmed-missing keys |
 | PAIR-R5 | Planned; design proposed in `PAIR_R5_DESIGN.md` | Owner decisions, then review; code after R3 |
 
