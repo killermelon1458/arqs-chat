@@ -3,7 +3,7 @@
 
 Use the [registry](README.md) for the execution base and prerequisites and [AGENTS.md](../../../AGENTS.md) for worktree, Git and reporting rules.
 
-**Ownership** · Durability integration worker / independent capable reviewer. Allowed files: :core inbound/** and :android-runtime acceptance/**. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, deployment, or pushes.
+**Ownership** · Durability integration worker / independent capable reviewer. Allowed files: :core inbound/** and :android-runtime acceptance/**. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, or deployment. Publication follows the Git publication policy in AGENTS.md.
 
 **Canonical references** · Messaging Protocol: Inbound dispositions; Validation: Messaging and receipts. Find the named documents in the [canonical index](../../README.md). Read the [freeze record](../README.md) for blocking decisions.
 
@@ -28,3 +28,30 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 ## Submitted implementation under review
 
 Claude committed the initial implementation as `3d9fef92208d159579ee4d587b501d7a7ec38d82` on `task/IN`, based on `90401819fb211beb5632a482960c1dec2c7f376b`. The worker reported 254 passing tests (3 contract, 45 core, 206 runtime), debug APK assembly and checksum-verified Maven. This evidence has not yet been reproduced by the coordinator. Independent review identified terminal deferral dispositions incorrectly retained without ACK, deferred duplicate recovery not re-arming delivery receipt intent, and the WIREUP startup/publication call requirement. The first two corrections are in progress on the same task branch; the third is assigned to WIREUP. Do not accept or integrate IN until corrections, coordinator validation and independent durability review pass. Protected worker logs are under `$HOME/logs/arqs-chat/IN/`.
+
+## Independent review of `8151b0b` (2026-12-24): accept with corrections
+
+Transaction, commit-before-ACK and receipt ordering held on inspection; the reviewer ran no tests. Blocking findings:
+
+- **B1** · Packet endpoints are dropped, so route binding is never verified.
+- **B2** · The server returns the oldest queued packets with a limit and no cursor. Retained packets (unpublished, unverified, blocked-but-not-revoked contacts, persistent handler failures) can fill a batch and starve all contacts.
+- **B3** · Deferred ciphertext acknowledged before publication can expire after 24 hours, or be refused by quota or an unreliable clock and acknowledged, leaving no evidence. The sender keeps the message, but only manual retry recovers it reliably.
+
+In correction: route checks, rejection of blocked and retired contacts, batch size 200, loss visibility with expiry and quota tests, per-entry failure isolation. No development acceptance until corrections, a re-review, coordinator validation and the owner decisions below.
+
+**Open owner decisions** · (1) Raise the deferral window from 24 hours to at least the seven-day packet TTL. (2) Allow one resend before TTL expiry after authenticated communication from the recipient (amends the outbound policy). (3) Accept quota and clock refusals as acknowledged drops with visibility, or require otherwise. (4) Bounded app custody for authenticated but unpublished peers, and its residence time. (5) Disposition for a route that is still pending (currently: retain unacknowledged). (6) Whether to pursue an ARQS cursor or defer operation.
+
+## Re-review of `6808d0a` (2026-12-24): not accepted
+
+Code inspection only. Queued for correction when an implementation slot frees.
+
+- **Blocking R1** · With an unusable clock, pinned deferral returns `PERMANENT_REJECT / UNKNOWN_PEER`; IN acknowledges and records nothing. Retain while the clock is unusable, or record that rejection. The same path affects a redelivery after a failed ledger write.
+- **Blocking R2** · A batch of 200 large packets risks Android memory, timeout or the client's response cap, and the dispatcher never lowers the limit, so a poll can fail permanently (inferred, not measured). Shrink on failure; grow only when retained packets fill a batch.
+- **Also fix** · Reconcile the deferred ledger when its table is full; do not report a route-pending duplicate as expired after release; handle route-rejected entries that stay in engine custody.
+- **Record or decide** · Route rejections leave no evidence; 200 or more retained packets still starve the inbox; a generic quarantine cleanup would delete loss evidence (WIREUP and cleanup owners).
+
+## Development acceptance (2026-12-24)
+
+Final re-review of `432aa753b9d2a1cab0ab7a138adee8a1210cc586` closed both re-review blockers by inspection. The coordinator reproduced the offline gate on that head: contract 3, core 49, runtime 229, no failures, errors or skips, debug APK built. Integrated at `012e6017e8a8f9f41572e7760f5033a77c4cc45f`; code is identical to the reviewed head. This supersedes the earlier note that acceptance waits on the owner decisions: they are carried as release blockers instead. It is not security or release acceptance.
+
+**Residuals** · A memory failure on the client's reading thread can still crash the app (inferred). A refused entry can be counted twice. Refused entries hold engine quota until expiry. Authenticated route rejects leave no record. Ledger rows share the quarantine table and must not be expired by generic cleanup. WIREUP must pass `ownEndpoint` and call `reprocessDeferred()` after startup, contact publication and route publication.

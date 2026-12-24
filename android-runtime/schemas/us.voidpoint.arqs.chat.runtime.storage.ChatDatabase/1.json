@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "ea7ac2c18008200b3563ff4faf200d01",
+    "identityHash": "922964af69bad740acbf1a509cba253f",
     "entities": [
       {
         "tableName": "installation",
@@ -547,7 +547,7 @@
       },
       {
         "tableName": "outbox",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `kind` TEXT NOT NULL, `conversationId` TEXT, `recipientIdentityId` TEXT, `routeId` TEXT, `relationshipId` TEXT, `generation` INTEGER NOT NULL, `dedupeKey` TEXT NOT NULL, `payload` BLOB, `contentDigest` TEXT, `state` TEXT NOT NULL, `attemptCount` INTEGER NOT NULL, `nextAttemptAtMs` INTEGER, `lastError` TEXT, `terminalReason` TEXT, `createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `kind` TEXT NOT NULL, `conversationId` TEXT, `recipientIdentityId` TEXT, `routeId` TEXT, `relationshipId` TEXT, `generation` INTEGER NOT NULL, `dedupeKey` TEXT NOT NULL, `payload` BLOB, `contentDigest` TEXT, `state` TEXT NOT NULL, `attemptCount` INTEGER NOT NULL, `nextAttemptAtMs` INTEGER, `lastError` TEXT, `terminalReason` TEXT, `createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, `postExpiryCount` INTEGER NOT NULL, `lastPostExpiryAtMs` INTEGER, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -641,6 +641,17 @@
             "columnName": "updatedAtMs",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "postExpiryCount",
+            "columnName": "postExpiryCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastPostExpiryAtMs",
+            "columnName": "lastPostExpiryAtMs",
+            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -675,7 +686,7 @@
       },
       {
         "tableName": "outbox_attempt",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`outboxId` TEXT NOT NULL, `attemptNumber` INTEGER NOT NULL, `packetId` TEXT NOT NULL, `envelope` BLOB NOT NULL, `serializedSubmission` TEXT NOT NULL, `submittedAtMs` INTEGER NOT NULL, `acceptanceEvidence` TEXT, `errorCode` TEXT, `errorMessage` TEXT, `terminal` INTEGER NOT NULL, PRIMARY KEY(`outboxId`, `attemptNumber`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`outboxId` TEXT NOT NULL, `attemptNumber` INTEGER NOT NULL, `packetId` TEXT NOT NULL, `envelope` BLOB NOT NULL, `serializedSubmission` TEXT NOT NULL, `submittedAtMs` INTEGER NOT NULL, `acceptanceEvidence` TEXT, `errorCode` TEXT, `errorMessage` TEXT, `terminal` INTEGER NOT NULL, `origin` TEXT NOT NULL, `requestedTtlSeconds` INTEGER NOT NULL, `serverExpiresAtMs` INTEGER, `retryCount` INTEGER NOT NULL, `retryDeadlineMs` INTEGER, `nextRetryAtMs` INTEGER, `lastSubmittedAtMs` INTEGER, `rateTimesMs` TEXT NOT NULL, PRIMARY KEY(`outboxId`, `attemptNumber`))",
         "fields": [
           {
             "fieldPath": "outboxId",
@@ -732,6 +743,50 @@
             "fieldPath": "terminal",
             "columnName": "terminal",
             "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "origin",
+            "columnName": "origin",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestedTtlSeconds",
+            "columnName": "requestedTtlSeconds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverExpiresAtMs",
+            "columnName": "serverExpiresAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "retryCount",
+            "columnName": "retryCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "retryDeadlineMs",
+            "columnName": "retryDeadlineMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "nextRetryAtMs",
+            "columnName": "nextRetryAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastSubmittedAtMs",
+            "columnName": "lastSubmittedAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "rateTimesMs",
+            "columnName": "rateTimesMs",
+            "affinity": "TEXT",
             "notNull": true
           }
         ],
@@ -1254,7 +1309,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ea7ac2c18008200b3563ff4faf200d01')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '922964af69bad740acbf1a509cba253f')"
     ]
   }
 }

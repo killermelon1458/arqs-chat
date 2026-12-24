@@ -38,3 +38,7 @@ Snapshot: 2026-12-24, after PAIR-R12 integration. The [task registry](tasks/READ
 2. Before an approved external assignment, provide its relevant task-page and canonical-spec sections, exact base/head and existing worktree state, pinned API references, current defects, negative cases, exact offline validation and independent-review requirements.
 3. Keep the assigned worktree and dependency repositories isolated/read-only as required. Never overwrite staged or unstaged work while transferring ownership.
 4. Preserve task status and prerequisites until review, reproducible validation and integration are recorded. An agent's completion report is not acceptance.
+
+## Temporary authorization (2026-12-24)
+
+Until the promotional Claude usage reset (date not stated by the owner), the coordinator may start Claude implementation and review workers from included usage without per-worker approval. No additional billing is authorized. Validation, independent security review and worktree isolation are unchanged; at most two implementation workers run at once, and Gradle runs are serialized with `flock $HOME/.gradle/arqs-chat.lock`. This section supersedes the per-run approval rule and the OUT and IN rows above until the reset.

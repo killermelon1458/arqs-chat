@@ -11,3 +11,7 @@ Use the library-profile baseline in [build.md](../build.md) for offline validati
 An independent read-only code review examined `task/NETQ` at `a5bc95111914c4ba58deb7e1aeab16378098e0b0` against execution base `8234436b1abc4d3685ca4ae340d27b34d2712d13`. It found no significant issues in the reviewed changes and confirmed the expected base ancestry and clean submitted worktree. The reviewer did not run live-server/device tests or access external services. It could not rerun offline NETQ tests because its execution environment lacked `javac`; Gateway's pinned JDK was independently checked and provides `javac 21.0.9`, so coordinator offline validation remains available.
 
 This review is not NETQ acceptance. Boundary probes and the corrected authorization harness remain unrerun; the actual server version/limits remain unverified. Coordinator offline validation and any authorized live qualification must use the documented pinned environment and protected cleanup inventory. No live resource was created by this review.
+
+## Live runs (2026-12-24)
+
+Two further runs completed the 262,144 and 262,145-byte probes; both bodies are rejected with HTTP 400. All runs are cleaned up. The record, missing first-run evidence and unmeasured cases are in [net-qualification.md](../net-qualification.md). Branch head `161f2b5`; harness change independently reviewed, no blocking defect.

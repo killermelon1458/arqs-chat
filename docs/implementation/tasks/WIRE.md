@@ -3,7 +3,7 @@
 
 Use the [registry](README.md) for the execution base and prerequisites and [AGENTS.md](../../../AGENTS.md) for worktree, Git and reporting rules.
 
-**Ownership** · Bounded worker / protocol reviewer. Allowed files: `core/src/{main,test}/kotlin/us/voidpoint/arqs/chat/core/wire/**` and `core/src/test/resources/chat-wire/**`. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, deployment, or pushes.
+**Ownership** · Bounded worker / protocol reviewer. Allowed files: `core/src/{main,test}/kotlin/us/voidpoint/arqs/chat/core/wire/**` and `core/src/test/resources/chat-wire/**`. Own corresponding package tests. Shared dependency, contract, schema or interface changes outside ownership require coordinator review. Consume and produce the v1 interfaces in [the shared contract](../contract.md), subject to the accepted FND revision. No unrelated implementation, or deployment. Publication follows the Git publication policy in AGENTS.md.
 
 **Canonical references** · Messaging Protocol: Protected payload model and Size and delivery constraints. Find the named documents in the [canonical index](../../README.md). Read the [freeze record](../README.md) for blocking decisions.
 

@@ -18,6 +18,7 @@ import us.voidpoint.arqs.chat.core.ports.Delivery
 import us.voidpoint.arqs.chat.core.ports.LinkOffer
 import us.voidpoint.arqs.chat.core.ports.RouteLink
 import us.voidpoint.arqs.chat.core.ports.Submission
+import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
@@ -88,7 +89,7 @@ class ArqsTransport private constructor(
         config.defaultEndpointId,
     )
 
-    override suspend fun submit(packet: CarrierPacket): TransportResult<Submission> {
+    override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
         if (packet.from != defaultEndpointId || packet.to == packet.from || packet.base64Body.isEmpty()) {
             return TransportResult.Failed(TransportFailure.Invalid)
         }
@@ -106,7 +107,7 @@ class ArqsTransport private constructor(
             if (result.packetId != packet.id) {
                 throw ARQSProtocolError("Packet ID mismatch: sent ${packet.id}, server echoed ${result.packetId}")
             }
-            submissionOf(result.result)
+            SubmissionReceipt(submissionOf(result.result), result.expiresAt)
         }
     }
 
