@@ -11,6 +11,24 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 
 **Validation** · Run the applicable exact baseline in [build.md](../build.md). Record test class names and XML results. Before activation add the task-specific command for any device or live gate whose environment is still unavailable.
 
-## Ready assignment preparation
+## Frozen assignment (2026-12-24)
 
-The package owns only `core/src/main/kotlin/us/voidpoint/arqs/chat/core/outbound/**` and its matching test package. The accepted base provides `core/src/main/kotlin/us/voidpoint/arqs/chat/core/ports/ChatWire.kt`, `TransportPort.kt`, the shared contract, and the Room outbox/receipt-intent DAOs in `android-runtime/src/main/kotlin/us/voidpoint/arqs/chat/runtime/storage/ChatDao.kt`. No `core/outbound/` implementation or tests exist on the accepted base. IN is a separate task under review; do not edit its paths. Use the pinned ARQS/E2EE references and local Maven as specified in `build.md`; no upstream builds, dependency changes, live-server tests or work outside the assigned package. Report the exact base/head, tests, XML counts and unresolved shared seams; independent durability review is mandatory before acceptance.
+**Execution base** · The local `main` commit that introduced this section. WIRE, NET, DB and PAIR are ancestors.
+
+**Executor** · One Claude worker in `$HOME/git-worktrees/arqs-chat-OUT` on `task/OUT`; a separate Claude reviewer. Commit locally; no push.
+
+**Owned paths** (this section extends the ownership line above):
+- `core/src/{main,test}/kotlin/us/voidpoint/arqs/chat/core/outbound/**`
+- `android-runtime/src/{main,test}/kotlin/us/voidpoint/arqs/chat/runtime/outbound/**` for the Room and E2EE adapter
+- Seam: `core/.../ports/TransportPort.kt`, only so a submission result carries the server-reported expiry; matching changes to `runtime/transport/ArqsTransport.kt`, its test and the `submit` signature in test fakes
+- Seam: outbox and outbox-attempt entities and `OutboxDao` in `runtime/storage/`, the exported schema `1.json` and storage tests. Schema v1 is unreleased, so edit it in place. Give new fields Kotlin defaults so IN still compiles; do not change `receipt_intent` or other entities incompatibly.
+
+**Do not edit** · `contract/**`, build files, lockfiles, IN paths (`inbound/`, `acceptance/`), pairing and contact-publication paths. Report any other seam needed.
+
+**Persisted evidence required by the policy** · requested TTL (604,800 s default, on every packet including receipts and profiles), server `expires_at`, per-packet retry count and 24-hour horizon, next attempt time, what created each packet attempt (initial, post-expiry, manual), per-message post-expiry count and time, and enough history to enforce the 60 per minute retry cap across restart. Five retries apply per transport packet.
+
+**Conventions shared with IN** · A receipt intent's `recipientIdentityId` is the peer receiving the receipt. Outgoing messages store recipient = peer and sender = local identity.
+
+**Out of scope** · Scheduling and process lifecycle (RT), inbound handling, live-server tests, dependency changes. Deferred-custody recovery is under IN review and may add a follow-up requirement.
+
+**Delivery** · Report base and head, exact commands, XML counts, seam changes and unresolved decisions.
