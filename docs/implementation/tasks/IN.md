@@ -40,3 +40,12 @@ Transaction, commit-before-ACK and receipt ordering held on inspection; the revi
 In correction: route checks, rejection of blocked and retired contacts, batch size 200, loss visibility with expiry and quota tests, per-entry failure isolation. No development acceptance until corrections, a re-review, coordinator validation and the owner decisions below.
 
 **Open owner decisions** · (1) Raise the deferral window from 24 hours to at least the seven-day packet TTL. (2) Allow one resend before TTL expiry after authenticated communication from the recipient (amends the outbound policy). (3) Accept quota and clock refusals as acknowledged drops with visibility, or require otherwise. (4) Bounded app custody for authenticated but unpublished peers, and its residence time. (5) Disposition for a route that is still pending (currently: retain unacknowledged). (6) Whether to pursue an ARQS cursor or defer operation.
+
+## Re-review of `6808d0a` (2026-12-24): not accepted
+
+Code inspection only. Queued for correction when an implementation slot frees.
+
+- **Blocking R1** · With an unusable clock, pinned deferral returns `PERMANENT_REJECT / UNKNOWN_PEER`; IN acknowledges and records nothing. Retain while the clock is unusable, or record that rejection. The same path affects a redelivery after a failed ledger write.
+- **Blocking R2** · A batch of 200 large packets risks Android memory, timeout or the client's response cap, and the dispatcher never lowers the limit, so a poll can fail permanently (inferred, not measured). Shrink on failure; grow only when retained packets fill a batch.
+- **Also fix** · Reconcile the deferred ledger when its table is full; do not report a route-pending duplicate as expired after release; handle route-rejected entries that stay in engine custody.
+- **Record or decide** · Route rejections leave no evidence; 200 or more retained packets still starve the inbox; a generic quarantine cleanup would delete loss evidence (WIREUP and cleanup owners).
