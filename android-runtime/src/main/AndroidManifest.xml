@@ -1,1 +1,22 @@
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Required for network-constrained jobs. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Required for persisted jobs, so pending work is rescheduled after a device restart. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Requested at run time by the UI on Android 13+; without it nothing is posted. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
+      Nothing of this app may be backed up or transferred to another device. allowBackup=false does
+      not stop device-to-device transfer on Android 12+, so explicit rules are needed.
+    -->
+    <application
+        android:dataExtractionRules="@xml/arqs_chat_data_extraction_rules"
+        android:fullBackupContent="@xml/arqs_chat_full_backup_content">
+        <service
+            android:name="us.voidpoint.arqs.chat.runtime.platform.ChatSyncJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+    </application>
+</manifest>
