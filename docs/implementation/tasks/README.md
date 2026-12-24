@@ -19,7 +19,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [PAIR-R4](PAIR-R4.md) | PAIR-R12, PAIR-R3 (ownership overlap only) | Planned · required before release; starts when R3 is accepted | Claude worker; independent durability review |
 | [PAIR-R5](PAIR-R5.md) | PAIR-R12, PAIR-R3 | Planned · mandatory V1 release gate; wire-shape design may start now | Claude worker; separate security review; keep route-only disabled until qualification |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Review · `task/IN` head `6808d0ac2572406db8518e36d94a861969fe52ee`, base `90401819fb211beb5632a482960c1dec2c7f376b` | Corrections submitted; re-review and coordinator offline validation running |
-| [OUT](OUT.md) | WIRE, DB, NET, PAIR | In progress · `task/OUT`, frozen assignment in `OUT.md` | Claude worker; independent durability review |
+| [OUT](OUT.md) | WIRE, DB, NET, PAIR | Review · `task/OUT` head `b181a1ae5b5a34bcd6c08a7b6580ec9411cdf448`, base `e55c1cc` | Submitted; independent durability review running; coordinator offline validation pending |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
 | [RT](RT.md) | LIFE | Blocked · prerequisites | Android worker; Android privacy review |
 | [INT](INT.md) | RT, NETQ | Blocked · prerequisites plus device authorization | Coordinator; independent security and device review |
