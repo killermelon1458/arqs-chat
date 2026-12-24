@@ -397,6 +397,13 @@ data class CleanupTaskEntity(
     val updatedAtMs: Long,
 )
 
+@Entity(tableName = "pairing_session")
+data class PairingSessionEntity(
+    @PrimaryKey val id: String,
+    /** Serialized session encrypted and authenticated by the injected KeyProtector. */
+    val protectedPayload: ByteArray,
+)
+
 data class QuarantineStatsEntity(
     val count: Int,
     val bytes: Int,

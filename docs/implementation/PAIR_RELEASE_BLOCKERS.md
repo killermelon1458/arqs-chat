@@ -4,8 +4,8 @@ Development acceptance and final security acceptance are separate gates. The own
 
 | ID | Release blocker | Current disposition |
 | --- | --- | --- |
-| R1 | Old pairing-session discard must not revoke an established published relationship or its route. | Immediate correction with regression tests; required before PAIR integration. |
-| R2 | A stale/cancelled session must not claim or revoke a relationship another session created. | Immediate correction with crash/restart and double-discard regression; required before PAIR integration. |
+| R1 | Old pairing-session discard must not revoke an established published relationship or its route. | Corrected in PAIR-R12 commit `ffe2a0b823350199be647cbbcc392bbf739445bd`; targeted independent review found no significant issue; pairing and integrated offline gates pass. Main fast-forward pending. |
+| R2 | A stale/cancelled session must not claim or revoke a relationship another session created. | Corrected in PAIR-R12 commit `ffe2a0b823350199be647cbbcc392bbf739445bd`; crash/restart double-discard regression passes; targeted review found no significant issue; integrated offline gate passes. Main fast-forward pending. |
 | R3 | Recover paired-but-unpublished identities and provide safe, explicitly user-approved resolution of ownerless trust. | Registered with PAIR recovery and WIREUP contact publication; required before release. |
 | R4 | Distinguish temporary session unavailability from permanent corruption; quarantine permanently unreadable rows without blocking unrelated pairing/cleanup or losing ownership claims. | Registered as a bounded persistence/recovery task; required before release. |
 | R5 | Complete and independently qualify authenticated route repair (or an equivalent authenticated re-offer). | Mandatory V1 release gate; route-only stays disabled until it passes. |

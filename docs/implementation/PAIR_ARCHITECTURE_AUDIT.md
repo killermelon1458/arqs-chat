@@ -1,7 +1,11 @@
 # PAIR architecture, implementation, and reuse audit
 
-**Status:** Read-only audit for owner review · 2026-12-22
+**Status:** Historical read-only audit for owner review · 2026-12-22
 **Scope:** PAIR implementation at the preserved task worktree; no PAIR code, dependencies, or architecture were changed during this audit.
+
+## Current status (2026-12-24)
+
+The owner subsequently authorized PAIR development acceptance at `865572aa604af35ba65fc41a791228e71d62c054` based on a completed independent Claude review and 223 reproduced offline tests. This supersedes the earlier recommendation below to keep that submission unaccepted. The complete current review is in [PAIR_INDEPENDENT_REVIEW_865572.md](PAIR_INDEPENDENT_REVIEW_865572.md); R1–R5 remain registered in [PAIR_RELEASE_BLOCKERS.md](PAIR_RELEASE_BLOCKERS.md). Final security/durability acceptance remains outstanding, and route-only stays disabled until R5 is independently qualified.
 
 ## Executive summary
 

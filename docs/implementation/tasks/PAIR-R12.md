@@ -9,3 +9,12 @@
 **Acceptance** · Add regressions for R1's published contact and route-pending contact; reproduce R2's approval-intent crash, second-session pairing/publication, then both discards and prove the relationship remains active. Add a blocked-contact test proving import/approval cannot establish or restore trust. Keep explicit approval, user-selected trust methods, replacement authorization, exact wrapper/E2EE binding and route-only fail-closed behavior unchanged. Do not revoke ambiguous or borrowed trust.
 
 **Validation** · Run focused pairing cleanup, coordinator, trust and route-only tests first. The coordinator runs the complete offline contract/core/runtime suite and debug APK build after integration. Record exact commands, test counts, XML results and commit. Obtain targeted independent review of R1/R2/I5 before integration.
+
+## Coordinator validation record
+
+- **Correction commit:** `ffe2a0b823350199be647cbbcc392bbf739445bd`, based on `865572aa604af35ba65fc41a791228e71d62c054`.
+- **Targeted independent review:** no significant issues found in R1/R2/I5 changes.
+- **PAIR tests:** all pairing package suites passed, 136 tests, zero failures/errors/skips. Command: `./gradlew --offline --no-daemon --max-workers=1 -ParqsMaven="$CHAT_MAVEN" :android-runtime:testDebugUnitTest --tests 'us.voidpoint.arqs.chat.runtime.pairing.*'`.
+- **Integrated candidate:** full contract/core/runtime and debug APK gate passed: 3 contract, 34 core, 189 runtime (226 total), zero failures/errors/skips; APK 4,577,231 bytes. Command: `./gradlew --offline --no-daemon --max-workers=1 -ParqsMaven="$CHAT_MAVEN" --rerun-tasks :contract:test :core:test :android-runtime:testDebugUnitTest :app:assembleDebug`.
+- **Persistent logs:** `$HOME/logs/arqs-chat/PAIR-R12/focused-002.log` and `integrated-full-001.log`; both are outside Git.
+- **Current boundary:** route-only remains disabled. Final security/durability acceptance is outstanding. Local-main fast-forward is still pending.

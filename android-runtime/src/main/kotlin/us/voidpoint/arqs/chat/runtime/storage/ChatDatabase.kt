@@ -18,6 +18,7 @@ import androidx.room.RoomDatabase
         RouteEntity::class,
         QuarantineEntity::class,
         CleanupTaskEntity::class,
+        PairingSessionEntity::class,
     ],
     version = 1,
     exportSchema = true,
@@ -30,6 +31,8 @@ abstract class ChatDatabase : RoomDatabase() {
     abstract fun outboxDao(): OutboxDao
 
     abstract fun transportDao(): TransportDao
+
+    abstract fun pairingSessionDao(): PairingSessionDao
 
     companion object {
         const val VERSION: Int = 1
