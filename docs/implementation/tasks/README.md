@@ -16,7 +16,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [PAIR-R3](PAIR-R3.md) | PAIR-R12, WIREUP contact publication | Planned · ownerless/unpublished trust recovery | Pair recovery, contact publication and inbound availability must agree |
 | [PAIR-R4](PAIR-R4.md) | PAIR-R12, PAIR-R3 | Planned · required before release; sequence after PAIR-R3 to avoid overlapping session-recovery ownership | Bounded permanent-corruption quarantine and retryable temporary unavailability; independent durability review |
 | [PAIR-R5](PAIR-R5.md) | PAIR-R12, PAIR-R3 | Blocked · mandatory V1 release gate | Authenticated route repair; keep route-only disabled until independent qualification |
-| [IN](IN.md) | WIRE, DB, NET, PAIR | Ready · execution base `1d7fbd3574375613e43f222e63c3f8dd5f819cd6`; every accepted prerequisite verified as an ancestor | Claude/Codex recommended for transactional durability; self-contained assignment prepared, paid execution requires owner approval |
+| [IN](IN.md) | WIRE, DB, NET, PAIR | Ready · execution base `90401819fb211beb5632a482960c1dec2c7f376b`; every accepted prerequisite verified as an ancestor | Claude recommended; self-contained assignment prepared, owner has authorized a fresh Claude session |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Blocked · numeric bounded retry/TTL policy is not frozen | Define retry limits and acceptance before implementation allocation; then independent capable review |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
 | [RT](RT.md) | LIFE | Blocked · prerequisites | Android worker; Android privacy review |
