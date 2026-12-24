@@ -1,0 +1,98 @@
+package us.voidpoint.arqs.chat.runtime.pairing
+
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import us.voidpoint.arqs.chat.contract.ErrorCode
+import us.voidpoint.arqs.chat.contract.PairingStage
+import us.voidpoint.arqs.chat.contract.Route
+
+/** Links left by exchanges that end without completing, and the QR size of what is exchanged. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26])
+class PairingLinkLifecycleTest {
+    private val relay = FakeRelay()
+    private val alice = TestParty(relay = relay)
+    private val bob = TestParty(relay = relay)
+
+    @After fun tearDown() { alice.close(); bob.close() }
+
+    private fun cleanup(session: PairingSession) = runBlocking { alice.coordinator.retryCleanup(session.id) }
+
+    /** Bob approves and redeems; alice imports the response but has not approved it. */
+    private fun answered(start: PairingSession): Pair<PairingSession, PairingSession> {
+        val accepted = bob.approve(bob.import(alice.export(start)), alice)
+        bob.routeResult(accepted).ok()
+        return accepted to alice.import(bob.export(accepted))
+    }
+
+    @Test
+    fun anExpiredInvitationRevokesTheLinkThePeerRedeemed() {
+        val (_, response) = answered(alice.startRouted())
+        assertEquals(1, relay.links.size)
+        alice.clock.nowMillis += 11 * 60_000
+
+        val recovery = alice.coordinator.recoverPending()
+        assertEquals(listOf(response.id), recovery.cleanupPending.map { it.id })
+        val expired = alice.session(response)
+        assertEquals(PairingStage.Expired, expired.stage)
+        assertEquals(Route.CleanupPending, expired.route)
+        assertEquals(Route.Missing, cleanup(response).ok().route)
+        assertTrue(relay.links.isEmpty())
+    }
+
+    @Test
+    fun cleanupWaitsWhileAnUnansweredOfferCouldOwnTheLink() {
+        val first = alice.startRouted()
+        val second = alice.startRouted()
+        val (_, response) = answered(first)
+        alice.coordinator.cancelPairing(first.id).ok()
+
+        assertEquals(ErrorCode.CleanupPending, cleanup(response).rejected().code)
+        assertEquals("the link might belong to the second offer", 1, relay.links.size)
+
+        alice.coordinator.cancelPairing(second.id).ok()
+        cleanup(response).ok()
+        assertTrue(relay.links.isEmpty())
+    }
+
+    @Test
+    fun endedExchangesWithTheSamePeerDoNotStrandEachOthersLink() {
+        val (_, response) = answered(alice.startRouted())
+        alice.coordinator.cancelPairing(response.id).ok()
+        // A second ended session naming the same peer endpoint must not protect the link.
+        alice.coordinator.store.save(
+            alice.session(response).copy(id = us.voidpoint.arqs.chat.contract.SessionId(java.util.UUID.randomUUID())),
+        )
+        cleanup(response).ok()
+        assertTrue(relay.links.isEmpty())
+    }
+
+    @Test
+    fun aLateResponseSaysWhyTheInvitationCannotBeAnswered() {
+        val start = alice.startRouted()
+        val reply = bob.export(bob.approve(bob.import(alice.export(start)), alice))
+        alice.clock.nowMillis += 11 * 60_000
+        alice.coordinator.recoverPending()
+        assertEquals(
+            ErrorCode.Expired,
+            alice.coordinator.importPairing(reply, us.voidpoint.arqs.chat.contract.PairingSource.Camera).rejected().code,
+        )
+    }
+
+    @Test
+    fun combinedInvitationAndResponseEachFitOneQrCode() {
+        val start = alice.startRouted()
+        val invitation = alice.export(start)
+        val response = bob.export(bob.approve(bob.import(invitation), alice))
+        // Version 40 at the lowest correction level holds 2953 bytes.
+        println("qr-bytes invitation=${invitation.copyBytes().size} response=${response.copyBytes().size}")
+        assertTrue(invitation.copyBytes().size <= 2953)
+        assertTrue(response.copyBytes().size <= 2953)
+    }
+}

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "fceda461aaed25732ce62dcd834db87e",
+    "identityHash": "ea7ac2c18008200b3563ff4faf200d01",
     "entities": [
       {
         "tableName": "installation",
@@ -1226,11 +1226,35 @@
             "createSql": "CREATE INDEX IF NOT EXISTS `index_cleanup_task_state_nextAttemptAtMs` ON `${TABLE_NAME}` (`state`, `nextAttemptAtMs`)"
           }
         ]
+      },
+      {
+        "tableName": "pairing_session",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `protectedPayload` BLOB NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "protectedPayload",
+            "columnName": "protectedPayload",
+            "affinity": "BLOB",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'fceda461aaed25732ce62dcd834db87e')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ea7ac2c18008200b3563ff4faf200d01')"
     ]
   }
 }

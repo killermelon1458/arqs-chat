@@ -2,6 +2,10 @@
 
 Planning baseline `89a987b7951f508beac45a79c5a5dc006e5e0f1c` on local `main`. All ten planning documents match Agent Exchange `db1bbb0e392e666a58acecc3f62650b7834ff7bd` after link normalization. [Canonical planning index](../README.md)
 
+The [PAIR architecture, implementation, and reuse audit](PAIR_ARCHITECTURE_AUDIT.md) records the historical read-only audit and owner-facing recommendations. The current review and acceptance gates are in the linked review record and blocker register below.
+
+The [development resource allocation assessment](resource-allocation.md) records current executor recommendations and escalation gates. PAIR submission `865572aa604af35ba65fc41a791228e71d62c054` has owner-authorized development acceptance based on the independent review and 223 reproduced offline tests. R1/R2 and I5 passed targeted review and the 226-test integrated gate; the accepted correction is on local `main` at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6`. `IN` is Ready at this base, while `OUT` awaits retry/TTL policy. Final security acceptance and R3-R5 remain outstanding. See the [review record](PAIR_INDEPENDENT_REVIEW_865572.md), [release blockers](PAIR_RELEASE_BLOCKERS.md), and [task registry](tasks/README.md).
+
 ## Decisions and freeze gates
 
 | Status | Area | Decision or evidence |
@@ -15,7 +19,7 @@ Planning baseline `89a987b7951f508beac45a79c5a5dc006e5e0f1c` on local `main`. Al
 | Pending authorization | Deployment inputs | The disposable origin, policy, and deployed limits are NETQ inputs listed in [build.md](build.md). |
 | Review required | Wire and pair formats | Freeze strict UTF-8 JSON Chat event v1 and proposed `arqschat1:` Base64URL text wrapper with the upstream artifact intact. Require matching context/relationship, exact invite/response association, source verification, no trust promotion from route fields, and explicit route-only review. Confirm artifact cap, QR fit and distinct invitation/link expiry. |
 | Review required | Storage | Shared Room/SQLite with E2EE runner owning acceptance transaction. Persist app dedup, tombstones, replay-to-receipt lookup and receipt intent together with acceptance. Test rollback on handler/DAO failure. ACK only from committed disposition. Retain immutable outbound event and exact sealed bytes/packet ID for uncertain retry. |
-| Blocked on qualification | Resource policy | Proposed single poll owner per enrollment, bounded batch and concurrency, backoff with jitter and finite retry horizon, per-peer and global custody caps, eviction/expiry with defined dispositions. Freeze numeric values after upstream and disposable fixture budget/TTL evidence. Stop automatic resend for terminal route/block failures. |
+| Partially approved | Resource policy | Owner-approved outbound retry, packet-TTL, rate-cap and post-expiry resubmission defaults are defined in the [V1 technical specification](../technical/ARQS_Chat_V1_Technical_Specification.md#v1-outbound-delivery-policy); NETQ must verify deployed support. Inbound poll ownership, batch/concurrency and quarantine/custody caps remain qualification-gated. Stop automatic resend for terminal route/block failures. |
 
 ### Route and custody policy
 
