@@ -62,6 +62,8 @@ data class PairingRecovery(
     val unreadable: List<PairingSessionUnreadableException>,
     /** Paired identities whose route can still be retried. */
     val routePending: List<PairingSession>,
+    /** Withdrawn or abandoned work that [PairingCoordinator.retryCleanup] still has to finish. */
+    val cleanupPending: List<PairingSession>,
 )
 
 /**
@@ -627,19 +629,110 @@ class PairingCoordinator(
     }
 
     /**
-     * Decline an inbound pairing: no trust, no route, no side effects beyond local cancellation.
-     * Throws [PairingSessionUnreadableException] rather than ignoring a row it cannot read.
+     * Decline an inbound pairing before approval: no trust and no route are created. Throws
+     * nothing for unreadable state; it is returned as a rejection.
      */
-    fun declinePairing(sessionId: SessionId) {
-        val session = store.load(sessionId) ?: return
-        try { store.save(session.copy(stage = PairingStage.Cancelled, error = declined(), createdAtMs = clock.nowMillis())) } catch (_: Exception) { }
+    fun declinePairing(sessionId: SessionId): PairingResult = withdraw(sessionId, completedAllowed = false)
+
+    /** Cancel a locally initiated pairing so that no response can be accepted for it. */
+    fun cancelPairing(sessionId: SessionId): PairingResult = withdraw(sessionId, completedAllowed = false)
+
+    /**
+     * Discard an incomplete pairing, including a paired identity whose route never completed.
+     * Only a relationship this session created is revoked; borrowed and ambiguous trust stays.
+     * A pairing with an active route is an established contact and is not discarded here.
+     */
+    fun discardPending(sessionId: SessionId): PairingResult = withdraw(sessionId, completedAllowed = true)
+
+    /**
+     * Records the withdrawal first, then releases local trust state. Remote link revocation is
+     * left to [retryCleanup].
+     */
+    private fun withdraw(sessionId: SessionId, completedAllowed: Boolean): PairingResult = synchronized(lock) {
+        try {
+            val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
+            if (session.stage == PairingStage.Cancelled) return finishTrustCleanup(session)
+            val completed = session.stage == PairingStage.Paired
+            if (completed && (!completedAllowed || session.route == Route.Active)) {
+                return PairingResult.Rejected(wrong(ErrorCode.Invalid, "pairing is already complete"))
+            }
+            val committed = if (session.relationshipId == null) committedRelationship(session) else null
+            val relationshipId = session.relationshipId ?: committed
+            val ownership = committed?.let { ownershipOf(session, it) } ?: session.relationshipOwnership
+            val revoke = session.mode != PairingMode.RouteOnly && ownership == RelationshipOwnership.Owned &&
+                relationshipId != null
+            val links = mayHaveLink(session)
+            val withdrawn = session.copy(
+                stage = PairingStage.Cancelled, error = declined(), createdAtMs = clock.nowMillis(),
+                relationshipId = relationshipId.takeIf { revoke },
+                relationshipOwnership = if (revoke) ownership else RelationshipOwnership.Unknown,
+                trustCleanupPending = revoke || session.invitationId != null,
+                linkCleanupPending = links,
+                route = if (links) Route.CleanupPending else Route.Missing,
+            )
+            store.save(withdrawn)
+            finishTrustCleanup(withdrawn)
+        } catch (e: Exception) {
+            PairingResult.Rejected(toChatError(e))
+        }
     }
 
-    /** Cancel a locally initiated pairing: invalidates the pending invitation locally. */
-    fun cancelPairing(sessionId: SessionId) {
-        val session = store.load(sessionId) ?: return
-        session.invitationId?.let { e2ee.cancelInvitation(it) }
-        try { store.save(session.copy(stage = PairingStage.Cancelled, error = declined(), createdAtMs = clock.nowMillis())) } catch (_: Exception) { }
+    /** Whether this session could have caused a link it can still identify. */
+    private fun mayHaveLink(session: PairingSession): Boolean =
+        session.linkOwned || session.redeemAttempted || session.linkCleanupPending ||
+            (session.role == PairingRole.Initiator && session.linkOfferCode != null && session.offeredEndpoint != null)
+
+    /** Idempotent release of the invitation and owned relationship. Called with [lock] held. */
+    private fun finishTrustCleanup(session: PairingSession): PairingResult {
+        if (!session.trustCleanupPending) return PairingResult.Ok(session)
+        return try {
+            session.invitationId?.let { invitationId ->
+                try {
+                    e2ee.cancelInvitation(invitationId)
+                } catch (e: E2eeException) {
+                    // Already unable to accept a response.
+                    if (e.category !in setOf(
+                            ErrorCategory.PAIRING_ALREADY_USED, ErrorCategory.PAIRING_EXPIRED,
+                            ErrorCategory.UNKNOWN_INVITATION,
+                        )
+                    ) throw e
+                }
+            }
+            session.relationshipId?.let { e2ee.revokeRelationship(it) }
+            val released = session.copy(
+                trustCleanupPending = false, relationshipId = null,
+                relationshipOwnership = RelationshipOwnership.Unknown,
+            )
+            store.save(released)
+            PairingResult.Ok(released)
+        } catch (e: Exception) {
+            PairingResult.Rejected(cleanupPending())
+        }
+    }
+
+    /**
+     * Keep the identity without establishing a route. For a paired session with an incomplete
+     * route this abandons route retries and leaves trust untouched.
+     */
+    fun keepIdentityOnly(sessionId: SessionId): PairingResult = synchronized(lock) {
+        try {
+            val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
+            val updated = if (session.mode != PairingMode.RouteOnly && session.needsRoute()) {
+                val links = mayHaveLink(session)
+                session.copy(
+                    route = if (links) Route.CleanupPending else Route.Missing, routeAbandoned = true,
+                    linkCleanupPending = links, createdAtMs = clock.nowMillis(),
+                )
+            } else if (session.mode == PairingMode.IdentityOnly && session.isPending()) {
+                session.copy(stage = PairingStage.IdentityOnly, createdAtMs = clock.nowMillis())
+            } else {
+                return PairingResult.Rejected(wrong(ErrorCode.Invalid, "nothing to keep without a route"))
+            }
+            store.save(updated)
+            PairingResult.Ok(updated)
+        } catch (e: Exception) {
+            PairingResult.Rejected(toChatError(e))
+        }
     }
 
     /** Contact and route rows as they were when a route operation began. */
@@ -726,6 +819,10 @@ class PairingCoordinator(
         } else {
             routes.verify(remote, pinned)
         }
+        if (withdrawnDuringCall(sessionId, check)) {
+            retryCleanup(sessionId)
+            return PairingResult.Rejected(staleRoute())
+        }
         return when (check) {
             is RouteCheck.Verified -> promote(sessionId, session, snapshot, check, remote)
             RouteCheck.NotLinked -> routePending(sessionId)
@@ -751,19 +848,96 @@ class PairingCoordinator(
         store.load(sessionId)?.let { store.save(it.copy(strayLinkIds = it.strayLinkIds + linkId.toString())) }
     }
 
-    /** Revoke wrongly bound links this session created. Failures stay recorded. */
-    suspend fun retryCleanup(sessionId: SessionId): PairingResult {
+    /**
+     * If the session gave up its route while a call was in flight, keep whatever that call may
+     * have created on the cleanup list.
+     */
+    private fun withdrawnDuringCall(sessionId: SessionId, check: RouteCheck): Boolean = synchronized(lock) {
+        val current = store.load(sessionId) ?: return false
+        if (current.stage != PairingStage.Cancelled && !current.routeAbandoned) return false
+        if (current.redeemAttempted || (check is RouteCheck.Verified && check.redeemed)) {
+            store.save(current.copy(
+                linkCleanupPending = true, route = Route.CleanupPending,
+                strayLinkIds = if (check is RouteCheck.Mismatched) {
+                    current.strayLinkIds + check.strayLinkId.toString()
+                } else current.strayLinkIds,
+            ))
+        }
+        true
+    }
+
+    /**
+     * Retry outstanding cleanup: local trust release, then revocation of links this session
+     * created. Links that predate it, or that anything else refers to, are preserved. Anything
+     * that fails stays recorded for a later retry.
+     */
+    suspend fun retryCleanup(sessionId: SessionId): PairingResult = try {
+        cleanUp(sessionId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        PairingResult.Rejected(toChatError(e))
+    }
+
+    private suspend fun cleanUp(sessionId: SessionId): PairingResult {
+        synchronized(lock) {
+            val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
+            finishTrustCleanup(session)
+        }
         val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
         for (id in session.strayLinkIds) {
-            val routes = routes ?: return PairingResult.Rejected(routeUnavailable())
+            val routes = routes ?: return PairingResult.Rejected(cleanupPending())
             if (!routes.revoke(UUID.fromString(id))) continue
             synchronized(lock) {
                 store.load(sessionId)?.let { store.save(it.copy(strayLinkIds = it.strayLinkIds - id)) }
             }
         }
+        if (session.linkCleanupPending && revokeOwnedLinks(session)) {
+            synchronized(lock) {
+                store.load(sessionId)?.let {
+                    store.save(it.copy(
+                        linkCleanupPending = false, linkOwned = false, linkId = null, route = Route.Missing,
+                    ))
+                }
+            }
+        }
         val current = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
-        return if (current.strayLinkIds.isEmpty()) PairingResult.Ok(current)
-        else PairingResult.Rejected(cleanupPending())
+        return if (current.needsCleanup()) PairingResult.Rejected(cleanupPending()) else PairingResult.Ok(current)
+    }
+
+    /** True once no link attributable to this session remains. */
+    private suspend fun revokeOwnedLinks(session: PairingSession): Boolean {
+        val routes = routes ?: return false
+        if (session.localEndpoint != routes.localEndpoint.toString()) return false
+        val recorded = parseCanonicalUuid(session.linkId).takeIf { session.linkOwned }
+        val candidates = if (recorded != null) listOf(recorded) else {
+            val remote = parseCanonicalUuid(session.offeredEndpoint) ?: return true
+            val links = when (val listed = routes.links()) {
+                is TransportResult.Ok -> listed.value
+                is TransportResult.Failed -> return false
+            }
+            links.filter { routes.binds(it, remote) && it.id.toString() !in session.baselineLinkIds }.map { it.id }
+        }
+        var clean = true
+        for (id in candidates) {
+            val referenced = synchronized(lock) { linkReferencedElsewhere(session, id.toString()) }
+                ?: return false
+            if (!referenced && !routes.revoke(id)) clean = false
+        }
+        return clean
+    }
+
+    /** Null when unreadable rows make the answer unknown. Called with [lock] held. */
+    private fun linkReferencedElsewhere(session: PairingSession, linkId: String): Boolean? {
+        val scan = store.scan()
+        val bySession = scan.sessions.any {
+            it.id != session.id && it.stage != PairingStage.Cancelled && it.linkId == linkId
+        }
+        if (bySession || routeSnapshot(session).let { snapshot ->
+                snapshot.contactId?.let { chatStore.transportDao().activeRoute(it)?.linkId } == linkId
+            }
+        ) return true
+        return if (scan.unreadable.isEmpty()) false else null
     }
 
     /**
@@ -817,33 +991,6 @@ class PairingCoordinator(
             generation = previous?.let { it.generation + 1 } ?: 0L, activeKey = contactId,
             createdAtMs = now, updatedAtMs = now, retiredAtMs = null,
         ))
-    }
-
-    /**
-     * Keep the identity without establishing a route. For a paired session with an incomplete
-     * route this abandons route retries and leaves trust untouched.
-     */
-    fun keepIdentityOnly(sessionId: SessionId) {
-        val session = store.load(sessionId) ?: return
-        if (session.mode != PairingMode.RouteOnly && session.needsRoute()) {
-            store.save(session.copy(route = Route.Missing, routeAbandoned = true, createdAtMs = clock.nowMillis()))
-        } else if (session.mode == PairingMode.IdentityOnly && session.isPending()) {
-            try { store.save(session.copy(stage = PairingStage.IdentityOnly, createdAtMs = clock.nowMillis())) } catch (_: Exception) { }
-        }
-    }
-
-    /** Discard a pending pairing locally: revoke newly accepted trust only if no prior relationship. */
-    fun discardPending(sessionId: SessionId) {
-        val loaded = store.load(sessionId) ?: return
-        val committed = if (loaded.relationshipId == null) committedRelationship(loaded) else null
-        val session = if (committed == null) loaded else loaded.copy(
-            relationshipId = committed, relationshipOwnership = ownershipOf(loaded, committed),
-        )
-        if (session.mode != PairingMode.RouteOnly && session.relationshipOwnership == RelationshipOwnership.Owned) {
-            session.relationshipId?.let { e2ee.revokeRelationship(it) }
-        }
-        try { store.save(session.copy(stage = PairingStage.Cancelled, relationshipId = null,
-            relationshipOwnership = RelationshipOwnership.Unknown, createdAtMs = clock.nowMillis())) } catch (_: Exception) { }
     }
 
     // ------------------------------------------------------------------------
@@ -1062,7 +1209,11 @@ class PairingCoordinator(
                 }
             }
         }
-        return PairingRecovery(recovered, deferred, scan.unreadable, scan.sessions.filter { it.needsRoute() })
+        return PairingRecovery(
+            recovered, deferred, scan.unreadable,
+            routePending = scan.sessions.filter { it.needsRoute() },
+            cleanupPending = scan.sessions.filter { it.needsCleanup() },
+        )
     }
 
     /** Permanent inspection failures mark the session expired; transient key/storage/clock failures do not. */

@@ -115,6 +115,10 @@ data class PairingSession(
     val strayLinkIds: Set<String> = emptySet(),
     /** Route-only: the existing contact whose route is being repaired. */
     val contactId: String? = null,
+    /** Withdrawn, but the local invitation or owned relationship still has to be released. */
+    val trustCleanupPending: Boolean = false,
+    /** Route given up, but a link this session may have created still has to be revoked. */
+    val linkCleanupPending: Boolean = false,
 ) {
 
     /** Contract-facing view of this session. */
@@ -142,6 +146,8 @@ data class PairingSession(
      */
     fun needsRoute(): Boolean = stage == PairingStage.Paired && mode != PairingMode.IdentityOnly &&
         !routeAbandoned && (route == Route.Missing || route == Route.Pending)
+
+    fun needsCleanup(): Boolean = trustCleanupPending || linkCleanupPending || strayLinkIds.isNotEmpty()
 
     /** Whether the session has expired against the clock. */
     fun isExpired(nowMillis: Long): Boolean = expiresAt != null && nowMillis >= expiresAt!!.toEpochMilli()
