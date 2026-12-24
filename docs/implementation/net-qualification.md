@@ -1,6 +1,6 @@
 # NETQ qualification record
 
-**Status:** In review. Not accepted. Reconciled 2026-12-24.
+**Status:** In review. All planned cases measured 2026-12-24; awaiting reviewer sign-off.
 
 ## Authorization and service
 
@@ -14,6 +14,7 @@ The owner authorized ordinary qualification on `https://arqs.voidpoint.us` on 20
 | `authfollowup-20261222T234029Z` | Corrected harness passed | Both identities deleted |
 | `boundary-20261224T204625Z` | Failed at the 262,144-byte probe: the server returned HTTP 400 and the harness accepted only 413 | Harness stopped before identity deletion. Coordinator confirmed empty inboxes, deleted both identities by hand and saw HTTP 401 from both keys afterwards |
 | `boundary2-20261224T204731Z` | Passed after the harness accepted the pinned server's 400 size rejection | Both identities deleted by the harness |
+| `cases-20261224T223019Z` | Passed at `c31a1e8` after coordinator offline validation and a read-only pre-run review | Both identities deleted by the harness; inventory `complete`, nothing outstanding |
 
 No run has outstanding resources.
 
@@ -26,27 +27,25 @@ No run has outstanding resources.
 | Public enrollment, endpoint create and delete | Passed |
 | Bidirectional link mode | Passed; only the link code expiry was asserted, not link expiry |
 | Same packet ID and body resent | `duplicate`; the lost response was simulated by discarding it |
-| Body of 262,144 bytes (262,365-byte request) | Rejected: HTTP 400, size |
-| Body of 262,145 bytes (262,366-byte request) | Rejected: HTTP 400, size |
-| One-second TTL | Advertised expiry about 1.1 s; no delivery afterwards (delivery before expiry was not confirmed) |
+| Same packet ID, different content | HTTP 409, packet ID conflict. That the retained content stayed unchanged was not positively asserted |
+| Packet accounting at 262,144 bytes (262,100 body bytes) | Accepted; echo verified |
+| Packet accounting at 262,145 bytes (262,101 body bytes) | HTTP 400, size |
+| `ttl_seconds` = 1 | `expires_at` as requested; no delivery observed afterwards (delivery before expiry was not confirmed) |
+| Same ID and body after expiry | **Accepted** as a new delivery with a new expiry: the server no longer remembered the ID |
+| Same body under a new ID after expiry | Accepted |
+| `ttl_seconds` = 604,800 | `expires_at` as requested |
+| `ttl_seconds` = 315,360,000 | `expires_at` as requested; no upper bound observed |
 | Invalid API key | HTTP 401 |
 | ACK, link revocation, identity deletion and count upper-bound checks | Passed, except as described for the third run |
 
-The pinned server limits headers, body, data and meta together, so a body of 262,144 bytes exceeding the limit matches its 262,144-byte default. It does not give the largest accepted body.
+Size accounting is the pinned `payload_size_bytes`: headers, body, data and meta together, with 44 bytes of envelope overhead for these probes. The deployed limit matches the 262,144-byte default for this payload shape.
 
-## Not yet measured
+**Policy reconciliation** · The seven-day TTL is supported. The approved outbound policy already uses a new packet ID after expiry. Since the server accepts an expired ID again, server duplicate detection cannot protect against re-delivery after expiry; recipient-side deduplication on the logical message UUID must.
 
-Requested TTL of 604,800 s and its `expires_at`; TTL bounds; the largest accepted size; conflicting content under a reused packet ID; resubmission after expiry. Independent review of the harness size-rejection change found no blocking defect.
+## Remaining unknowns
 
-## Prepared cases (offline, not yet run live)
+Deployed server version; the true maximum TTL, if any; link (as opposed to link code) expiry; delivery before a short TTL elapses; rate limits and `Retry-After` behaviour, which were not probed.
 
-The harness now covers these; none is a measured result.
+## Harness follow-ups (non-blocking, from the pre-run review)
 
-| Case | What is recorded |
-| --- | --- |
-| Packet accounting of 262,144 and 262,145 bytes, computed as the pinned `payload_size_bytes` does (262,100 and 262,101 body bytes) | Accepted or size rejection for each. Neither is assumed; a rejection of the exact case is a finding |
-| Same packet ID, different content, while retained | Server category (reference: 409) |
-| Identical request after a one-second TTL expires, then the same body under a new ID | Result, whether the delivery ID and expiry changed, and acceptance of the new ID |
-| `ttl_seconds` of 604,800 and 315,360,000 | `expires_at` relative to request start, or the rejection category |
-
-One run sends at most 7 packet IDs in 10 requests (two identities, two extra endpoints, one link) and removes them. A 4xx answer (other than 408, 425 and 499) to a new ID releases that packet from the inventory; other failures keep the identities. A run that cannot finish cleanup is marked `cleanup_required` with its outstanding count. The body-size probes in the results above (262,144 and 262,145 body bytes) are replaced by the accounting boundary.
+An uncertain resend of a reopened expired ID could be recorded as acknowledged through the old expired delivery (identities are still retained). An empty poll after the conflicting resend is not flagged.
