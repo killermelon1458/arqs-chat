@@ -43,3 +43,11 @@ No Gradle run by the reviewer. Queued for correction when an implementation slot
 - **Also** · One throwing item must not abort `drain()`; test an exhausted uncertain packet followed by peer communication.
 
 **Integration** · Two IN test fakes must adopt `SubmissionReceipt`. No caller yet for `onDeliveryReceipt`, `onPeerCommunication` or `abandon` (assign to RT/WIREUP with IN). Post-expiry resubmission is inert until then. The pinned client exposes no `Retry-After` header; resolve before release.
+
+## Development acceptance (2026-12-24)
+
+The reviewer closed all three blockers on `a6c0da22e327971415c7a41edb6dd238e674b47f` by inspection. The coordinator merged it with IN, adapted the two IN test fakes to `SubmissionReceipt`, and ran the offline gate on that tree: contract 3, core 86, runtime 238, no failures, errors or skips. Integrated at `fa79a12a59663e368a1ef88cb6693486f9510b51`. Not security or release acceptance.
+
+**Wiring still owed (RT, WIREUP)** · Construct one `OutboundEngine` per database and schedule `drain()`. Call `onDeliveryReceipt`, `onPeerCommunication` (new authenticated events only) and `abandon` on history deletion. Until then post-expiry resubmission is inert and delivered items keep their payload.
+
+**Before release** · `Retry-After` is not surfaced by the pinned client and would apply to one item only. Finished outbox rows are never pruned. Owner may revisit: 1-hour receipt re-arm suppression, 128 KiB payload limit, no post-expiry resubmission for receipts and profiles.
