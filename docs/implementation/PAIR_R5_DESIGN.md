@@ -16,6 +16,10 @@ Unsigned wrapper route fields are not authenticated by a fingerprint match. No p
 
 The responder redeems and verifies the link before exporting the response, because the link ID does not exist earlier.
 
+**Expiry bounds.** `issued_at` and `expires_at` are integer epoch seconds. Reject at import and approval unless `0 < expires_at - issued_at <= 600`, `issued_at <= now + 120` and `now <= expires_at + 120`. A response's `expires_at` must not exceed its offer's. An already committed approval may finish after expiry.
+
+**Carrier rejection.** A verified payload starting with `arqschat-route1\n` is never passed to `acceptVerified`, so no replay state is committed. `InboundAcceptor.receive` releases it as rejected. The `VERIFIED` branch of `reprocessDeferred` adds it to `refused` and records the refusal; the engine's non-accepting handler leaves its custody entry to expire.
+
 ## States
 
 Offerer: `Invitation` (lifetime the earlier of 10 minutes and code expiry) → `Response` (opened, digest matches) → `Paired/Pending` (approved) → `Active` (link verified, contact and route snapshot unchanged).
@@ -33,6 +37,7 @@ The pinned relay (`471ddc7`, `arqs-server/app/main.py`, `redeem_link_code`) allo
 - **Same endpoint pair** (expired code, lost reply, one side lost its route row): the existing link is adopted or, if already revoked, replaced. There is no second link and nothing to retain. Never schedule cleanup for a link ID equal to the active one.
 - **Condemned link on the same pair** (a retired row of this contact whose link the relay still lists: pending cleanup, or falsely detected as revoked, RT-R1): it blocks redemption and may not be adopted again. Revoke it before the offer is requested or redeemed. If that fails, report cleanup pending and do not redeem.
 - **Different endpoint pair:** the only case with a previous link to retain.
+- **Repair back to an older pair:** a retired row of this contact, retained ones included, whose endpoints equal the pair being repaired is condemned. Revoke it before redemption and finish its `RouteUnconfirmed` job; the link being replaced then follows the normal rules.
 
 In the current code an enrollment has one default endpoint, and it changes only with a new enrollment (for example a server switch away and back). The side that moved retired and scheduled revocation of its old links then (existing lifecycle rule, unchanged by this design), and no longer polls the old endpoint. A retained previous link therefore normally matters only to the side that did **not** move, and cannot carry traffic in both directions.
 
@@ -49,7 +54,11 @@ In the current code an enrollment has one default endpoint, and it changes only 
 | C. Responder does not promote on redemption: old route stays active, new one is a candidate until authenticated traffic arrives on it | No early switch of sending. Still two receive bindings; needs a candidate state, and the offerer must send first |
 | D. Revoke on promotion after all | Simplest; reverses decision 5, justified only by the relay constraint above |
 
-The retention mechanics below are the same for A and B. C would replace the responder's promotion rule.
+Revocation on the relay does not remove packets already queued: `revoke_link` only marks the link and its directed routes. They stay pollable until ACK or expiry, so retaining the link (A) delivers nothing extra to the app compared with revoking it (D). What the app then does with them is decided by its route binding, not by the retention.
+
+**Reviewer recommendation:** D, which reverses the owner's amendment; otherwise A. The choice is the owner's.
+
+The retention mechanics below are the same for A and B. C would replace the responder's promotion rule. Under D the retained row, `RouteUnconfirmed`, `RouteAnnounce` and their storage are not needed; the replaced link gets its `Link` job at promotion, and the repair window and disable rules still apply.
 
 ### Retention and confirmation
 
@@ -67,13 +76,27 @@ Steps 2 and 3 apply even when the route row is unchanged (`publishRoute` returns
 
 **Deadline without confirmation.** Schedule the `Link` jobs for the retained rows anyway and finish; do not announce. The new route stays active and unconfirmed (`remoteCompletionKnown` false); messages show only the evidence actually received. No automatic rollback and no new offer. The user can repair again.
 
-**Restart.** Jobs, rows and announce outbox items are persisted, so maintenance resumes them; the deadline is absolute and never reset by restart. A failed revocation follows the existing `Link` job backoff and parking.
+**Storage (options A to C only).** A `RouteUnconfirmed` job is one `cleanup_task` row:
+
+| Value | Stored as |
+| --- | --- |
+| New route row ID and retained row ID (empty if none) | `target` = `newRouteId\|retainedRowId` (`targetId`, and part of the job ID) |
+| Original deadline | `nextAttemptAtMs`; a replacement job copies it with the retained row ID |
+| Confirmed flag | New `CleanupJob.confirmed`, persisted as `terminalReason = "confirmed"` |
+
+`schedule()` resets `nextAttemptAtMs`, so creating or replacing this job needs a store operation that sets the deadline, and `schedule()` must not be used to re-arm it. The job only schedules local `Link` jobs, so it has no remote backoff of its own.
+
+**Restart and clock.** Jobs, rows and announce outbox items are persisted, so maintenance resumes them; restart never resets a deadline. A deadline is wall-clock time. Setting the clock back never makes it due early; whenever a deadline is more than 7 days ahead of now, rewrite it as now plus 7 days. The same rule bounds `RepairWindow`. A clock set forward can end either early. A failed revocation follows the existing `Link` job backoff and parking.
 
 **Repeated repair.** At most one retained previous link per contact. If the route being replaced is itself still unconfirmed and an older row is retained, revoke the unconfirmed one at once and keep the older one with its original deadline. Otherwise the replaced link becomes the retained one and any older retained link is revoked. Re-adopting the same link (lost response, then a new offer) restarts confirmation and announce but not a retained link's deadline.
 
 ### Traffic arriving before the offerer imports
 
-The responder promotes and announces before the offerer has imported the response. If the pair differs, the offerer's `InboundAcceptor` today rejects that packet permanently; with no active route after a disconnect it does the same. When the offer is created, the offerer records `RepairWindow(contactId, sessionId)`, lasting 7 days. While one is open, a route mismatch or a disabled, absent route for that verified, unblocked contact is **retained** (`RouteUnavailable`), not rejected; it is accepted after promotion or expires at the relay. Retained packets count against the known inbox limit (IN-R2).
+The responder promotes and announces before the offerer has imported the response. If the pair differs, the offerer's `InboundAcceptor` today rejects that packet permanently; with no active route after a disconnect it does the same. When the offer is created, the offerer records `RepairWindow` with `target` = `sessionId|offerEndpoint` and a 7-day deadline.
+
+While it is open, a packet from that verified, unblocked contact **addressed to the offer's own endpoint** that fails only on route mismatch, or on a disabled and absent route, is retained (`RouteUnavailable`), not rejected. Other destinations follow current rules. Retained packets count against the known inbox limit (IN-R2).
+
+The window closes when the offerer promotes (in the same transaction), at its deadline, or on disable. **Disconnect with a window open** completes the window and abandons the repair session: retained and later packets then follow current disconnect rules (permanent reject and ACK on their next delivery), and the response can no longer be promoted. An offer made after the disconnect opens a new window.
 
 ### Block, disconnect and remove
 
@@ -81,12 +104,22 @@ All three revoke every link of the contact at once, regardless of confirmation (
 
 - `retireRoutes` already takes every row not `Revoked`, including a retained one, and schedules its `Link` job.
 - The existing `RouteSessions`, `PeerSessions` and `ServerSessions` jobs must also abandon the route-only sessions in their scope and clean up the links they own (`PairingRouteSessions` skips route-only today). Disable also completes `RouteUnconfirmed`, `RouteAnnounce` and `RepairWindow`.
-- An unanswered offer names no peer endpoint, so a link redeemed from it cannot always be attributed. Revoke a listed link that is absent from the offer's baseline and unclaimed only when no other outstanding offer of ours could have created it; otherwise leave it and disclose it. The relay has no code cancellation, so redemption stays possible until the code expires. Inbound stays rejected locally.
+#### Orphan links from offers
+
+An **outstanding offer** is every offer of ours whose link code has not expired (plus the 120-second skew), whatever became of its session: pending, cancelled, abandoned, expired session, invitation, combined or route-only. An unreadable or quarantined row may hold one and its code expiry cannot be read, so it counts as outstanding. An ended offer also counts until its cleanup has listed once after code expiry.
+
+- `mayHaveLink` must be true for every session holding its own offer code, including an unanswered route-only offer. Today it requires `offeredEndpoint`, and `revokeOwnedLinks` returns without it.
+- With no peer endpoint, candidates are listed links of the offer's local endpoint that are absent from its baseline and not claimed by any route row or other session.
+- Revoke a candidate only when no other outstanding offer could have created it; otherwise leave it and disclose it. An unreadable row keeps cleanup pending, as now. A quarantined row makes such a candidate retained and disclosed.
+- After cancel, abandon, block, disconnect or remove, cleanup stays pending until code expiry plus skew and then **lists again** before finishing, because the relay has no code cancellation and redemption stays possible until then (server default 600 seconds). An empty earlier listing does not finish it.
+- Inbound stays rejected locally throughout.
 
 ## Persistence and schema
 
 - **No Room schema or contract change.** Retained links are existing retired `route` rows. The jobs are `cleanup_task` rows.
-- **Flag, coordinator approval needed:** three new `CleanupKind` values (`RouteUnconfirmed`, `RouteAnnounce`, `RepairWindow`) in `core`. An earlier build cannot read them. These jobs are not user-visible cleanup: `pendingCleanup` and `retryCleanup` must exclude them, or a retry would end retention early.
+- **Flag, coordinator approval needed:** three new `CleanupKind` values (`RouteUnconfirmed`, `RouteAnnounce`, `RepairWindow`) in `core`. An earlier build cannot read them. These jobs are not user-visible cleanup: `pendingCleanup`, `retryCleanup` and the outstanding count returned by `runCleanup` must exclude them, or a retry would end retention early.
+- **`else` branches:** `RoomLifecycleStore.type` ends in `else -> ContactRemove`, so give each new kind an explicit branch (`CleanupType.Other`). `LifecycleEngine.sessionScope` returns null for unknown kinds, which is correct for these; `attempt` needs a branch for each.
+- **Downgrade:** an earlier build's `jobs()` calls `CleanupKind.valueOf` on every unfinished row and throws. While any new-kind job is unfinished, that build cannot recover or run any lifecycle cleanup (including block revocation), does not retry pairing routes, fails to schedule, and reports an error after a disable has already committed. Completed rows are not read. Downgrade is therefore unsupported.
 - **Session payload** (encrypted blob): add the sealed envelope, offer digest, approval message ID and expected link ID, all with defaults so existing rows decode.
 
 ## Ownership
@@ -117,6 +150,10 @@ Previous link, each with a fake relay that enforces one link per pair:
 7. Crash between promotion and announce, and between confirmation and revocation.
 8. Repeated repair: never more than one retained link; original deadline kept.
 9. Block, disconnect and remove during retention, during an unanswered offer and after redemption: all attributable links revoked at once, offline retry, ambiguous link retained and disclosed. Other contacts' links untouched.
+12. Redemption after cancel or block but before code expiry is found by the later listing and revoked; cleanup does not finish before expiry plus skew. Repeat with a second offer outstanding (cancelled, invitation, combined, unreadable, quarantined): no wrong revocation.
+13. Route payload over the carrier, direct and deferred: rejected, no replay record.
+14. Window: closes on promotion, ignores other destination endpoints, ends on disconnect. Expiry bounds at each limit.
+15. Repair back to an older pair revokes the retained link before redemption.
 10. At most two announces per side per promotion.
 11. Previous-pair inbound: per the owner's choice above.
 
