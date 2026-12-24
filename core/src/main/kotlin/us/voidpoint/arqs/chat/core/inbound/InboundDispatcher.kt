@@ -1,0 +1,108 @@
+package us.voidpoint.arqs.chat.core.inbound
+
+import us.voidpoint.arqs.chat.core.ports.Delivery
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.chat.core.ports.TransportPort
+import us.voidpoint.arqs.chat.core.ports.TransportResult
+import java.util.UUID
+
+data class DeliveryReport(val deliveryId: UUID, val disposition: InboundDisposition, val acknowledged: Boolean)
+
+sealed interface PollReport {
+    /** Retained or unacknowledged deliveries are redelivered; the caller owns backoff. */
+    data class Processed(val deliveries: List<DeliveryReport>) : PollReport
+    data class PollFailed(val failure: TransportFailure, val retryAfterSeconds: Long?) : PollReport
+    data object IdentityLost : PollReport
+}
+
+/**
+ * The single node-wide poll consumer: accept durably, then ACK. Use one instance per active
+ * enrollment and never call [pollOnce] concurrently. [acceptance] blocks the calling thread.
+ */
+class InboundDispatcher(
+    private val transport: TransportPort,
+    private val acceptance: InboundAcceptance,
+    private val limits: InboundLimits = InboundLimits(),
+) {
+    private var identityLost = false
+    private var batch = limits.initialBatch
+
+    /** Smallest batch size that has failed for size, time or memory and not yet been retried. */
+    private var failedBatch: Int? = null
+
+    suspend fun pollOnce(waitSeconds: Int): PollReport {
+        if (identityLost || acceptance.identityLost()) return PollReport.IdentityLost
+        val requested = batch
+        return try {
+            receive(waitSeconds, requested)
+        } catch (_: OutOfMemoryError) {
+            // Unacknowledged deliveries are redelivered; a smaller batch needs less memory.
+            shrink(requested)
+            PollReport.PollFailed(TransportFailure.Oversize, null)
+        }
+    }
+
+    private suspend fun receive(waitSeconds: Int, requested: Int): PollReport {
+        val deliveries = when (val result = transport.poll(waitSeconds, requested)) {
+            is TransportResult.Failed -> {
+                // The adapter reports a timeout as Temporary and an over-cap response as Oversize.
+                if (result.kind in SHRINKING) shrink(requested)
+                return PollReport.PollFailed(result.kind, result.retryAfterSeconds)
+            }
+            is TransportResult.Ok -> result.value.take(requested)
+        }
+        val reports = ArrayList<DeliveryReport>(deliveries.size)
+        for (delivery in deliveries) {
+            val disposition = dispose(delivery)
+            if (disposition == InboundDisposition.IdentityLost) {
+                identityLost = true
+                return PollReport.IdentityLost
+            }
+            val acknowledged = disposition is InboundDisposition.Release &&
+                transport.ackReceived(delivery.id) is TransportResult.Ok
+            reports += DeliveryReport(delivery.id, disposition, acknowledged)
+        }
+        adapt(requested, reports)
+        return PollReport.Processed(reports)
+    }
+
+    private fun adapt(requested: Int, reports: List<DeliveryReport>) {
+        val retained = reports.count { it.disposition is InboundDisposition.Retain }
+        when {
+            // Retained packets fill the batch: only a larger one can see past them.
+            retained >= requested -> grow(limits.maxBatch)
+            retained == 0 && batch > limits.initialBatch -> batch = limits.initialBatch
+            batch < limits.initialBatch -> grow(limits.initialBatch)
+        }
+    }
+
+    private fun shrink(requested: Int) {
+        failedBatch = requested
+        batch = maxOf(1, requested / 2)
+    }
+
+    /** Doubles towards [ceiling], closing in on a failed size before trying it again. */
+    private fun grow(ceiling: Int) {
+        var next = minOf(batch * 2, ceiling)
+        val failed = failedBatch
+        if (failed != null && next >= failed) {
+            next = batch + (failed - batch) / 2
+            if (next == batch) failedBatch = null
+        }
+        batch = maxOf(batch, next)
+    }
+
+    private fun dispose(delivery: Delivery): InboundDisposition {
+        val envelope = CarrierEnvelope.envelopeOf(delivery.packet, limits)
+            ?: return InboundDisposition.Release(AckReason.Rejected)
+        return try {
+            acceptance.accept(envelope, PacketRoute(delivery.packet.from, delivery.packet.to))
+        } catch (_: Exception) {
+            InboundDisposition.Retain(RetainReason.Transient)
+        }
+    }
+
+    private companion object {
+        val SHRINKING = setOf(TransportFailure.Oversize, TransportFailure.Temporary, TransportFailure.Uncertain)
+    }
+}

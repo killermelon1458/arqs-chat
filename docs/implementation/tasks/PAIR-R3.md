@@ -9,3 +9,14 @@
 **Acceptance** · Simulate a crash after E2EE pairing commits but before contact publication; restart and recover the same identity/session, publish exactly one contact/conversation, and avoid silently replacing trust. Exercise ownerless trust, explicit replacement/revocation choices, cancellation, restart and unavailable protected keys. Inbound messages are accepted only for a published, unblocked contact. Publication must happen before route retry.
 
 **Validation** · Focused PAIR recovery and publication tests (the IN gating integration test follows IN acceptance) plus the full offline gate for the integrated base. Record exact commands, results, ownership and any quarantine/recovery limits. Independent durability review required.
+
+## Independent review of `0116522` (2026-12-24): correction required
+
+The coordinator's gate passed on the merge with `main` (contract 3, core 92, runtime 275), but acceptance waits on:
+
+- **Blocking** · A disconnected contact can regain a route through re-verification of a route that had no row (LIFE-R3).
+- **IN interaction** · After continuity or same-identity re-pair retires a route, IN permanently rejects the peer until the new route is promoted.
+
+Both are in correction. **Owner decision:** publication now precedes route retry, so `discardPending` is refused after any route attempt, while the pairing specification and product requirements offer discarding after route failure. Amend the specification or add a safe un-publish.
+
+**Follow-ups** · Rebind retires a route without scheduling link cleanup; a kept same-endpoint route is usable before the new session verifies it; a removed contact with a newer unpublished approval can be republished; OUT offers retry on old-identity rows that `retry` rejects.

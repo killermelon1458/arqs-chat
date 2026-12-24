@@ -163,6 +163,27 @@ interface OutboxDao {
     )
     fun due(nowMs: Long, limit: Int): List<OutboxItemEntity>
 
+    /** Like [due], but includes reservations left in Sending by an interrupted submission. */
+    @Query(
+        "SELECT * FROM outbox WHERE state IN ('Pending', 'Waiting', 'Sending') " +
+            "AND (nextAttemptAtMs IS NULL OR nextAttemptAtMs <= :nowMs) " +
+            "ORDER BY COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
+    )
+    fun runnable(nowMs: Long, limit: Int): List<OutboxItemEntity>
+
+    @Query("SELECT * FROM outbox WHERE recipientIdentityId = :recipientIdentityId AND kind = :kind ORDER BY createdAtMs ASC")
+    fun outboxFor(recipientIdentityId: String, kind: String): List<OutboxItemEntity>
+
+    @Query("SELECT rateTimesMs FROM outbox_attempt WHERE lastSubmittedAtMs > :sinceMs AND rateTimesMs != ''")
+    fun rateTimes(sinceMs: Long): List<String>
+
+    @Query(
+        "SELECT * FROM receipt_intent WHERE state = 'Pending' " +
+            "AND (nextAttemptAtMs IS NULL OR nextAttemptAtMs <= :nowMs) " +
+            "ORDER BY COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
+    )
+    fun pendingReceipts(nowMs: Long, limit: Int): List<ReceiptIntentEntity>
+
     @Query("SELECT * FROM receipt_intent WHERE id = :id")
     fun receiptIntent(id: String): ReceiptIntentEntity?
 

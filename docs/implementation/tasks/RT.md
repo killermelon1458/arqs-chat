@@ -10,3 +10,15 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 **Deliverables and acceptance** · Test foreground/background scheduling, single poll ownership, shutdown/restart, permissions, privacy of notifications/backups and persisted queue under process death. Retry counters, deadlines, packet expiry evidence and post-expiry attempt counts survive process restarts without resetting budgets or bursting overdue work. Scheduling follows the [authoritative outbound delivery policy](../../technical/ARQS_Chat_V1_Technical_Specification.md#v1-outbound-delivery-policy); do not add a separate reconciliation/polling protocol. Headless real-library path without production UI. Review the exact diff and reproduce targeted tests before recording acceptance.
 
 **Validation** · Run the applicable exact baseline in [build.md](../build.md). Record test class names and XML results. Before activation add the task-specific command for any device or live gate whose environment is still unavailable.
+
+## Frozen assignment (2026-12-24)
+
+**Execution base** · The `main` commit that introduced this section. LIFE is an ancestor.
+
+**Executor** · One Claude worker in `$HOME/git-worktrees/arqs-chat-RT` on `task/RT`; separate Claude privacy and durability reviewer.
+
+**Owned paths** · `android-runtime/src/{main,test}/kotlin/us/voidpoint/arqs/chat/runtime/platform/**`, `android-runtime/src/androidTest/**`, a harness package, and the `android-runtime` manifest. No new dependencies: use framework scheduling (`JobScheduler`). Best-effort background delivery, no permanent foreground service, no push service.
+
+**Scope** · Headless composition of the accepted engines: one poll owner, inbound dispatch, outbound `drain()`, lifecycle `recover()` and `runCleanup()` before any route retry, `reprocessDeferred()` at startup and after publication, and notification privacy. See the wiring obligations in `IN.md`, `OUT.md` and `LIFE.md`.
+
+**Do not edit** · Other packages, `runtime/contacts/**` and `runtime/pairing/**` (PAIR-R3), storage, contract, build files and lockfiles. Report missing seams instead, including any that need IN, OUT or LIFE changes. No device is available: state device cases as not run.

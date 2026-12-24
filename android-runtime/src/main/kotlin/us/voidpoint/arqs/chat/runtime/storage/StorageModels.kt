@@ -281,8 +281,11 @@ data class OutboxItemEntity(
     val terminalReason: String?,
     val createdAtMs: Long,
     val updatedAtMs: Long,
+    val postExpiryCount: Int = 0,
+    val lastPostExpiryAtMs: Long? = null,
 )
 
+/** One transport packet of an outbox item. [submittedAtMs] is when the packet was created. */
 @Entity(
     tableName = "outbox_attempt",
     primaryKeys = ["outboxId", "attemptNumber"],
@@ -299,6 +302,16 @@ data class OutboxAttemptEntity(
     val errorCode: String?,
     val errorMessage: String?,
     val terminal: Boolean,
+    /** What created the packet: initial, post-expiry, manual or receipt re-arm. */
+    val origin: String = "Initial",
+    val requestedTtlSeconds: Int = 604_800,
+    val serverExpiresAtMs: Long? = null,
+    val retryCount: Int = 0,
+    val retryDeadlineMs: Long? = null,
+    val nextRetryAtMs: Long? = null,
+    val lastSubmittedAtMs: Long? = null,
+    /** Comma-separated recent submission times counted against the aggregate retry cap. */
+    val rateTimesMs: String = "",
 )
 
 @Entity(

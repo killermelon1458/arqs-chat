@@ -1,0 +1,251 @@
+package us.voidpoint.arqs.chat.runtime.lifecycle
+
+import us.voidpoint.arqs.chat.contract.ErrorCode
+import us.voidpoint.arqs.chat.core.lifecycle.ActiveServer
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
+import us.voidpoint.arqs.chat.core.lifecycle.HistoryEntry
+import us.voidpoint.arqs.chat.core.lifecycle.LifecycleContact
+import us.voidpoint.arqs.chat.core.lifecycle.LifecycleRoute
+import us.voidpoint.arqs.chat.core.lifecycle.LifecycleStore
+import us.voidpoint.arqs.chat.core.lifecycle.OwnName
+import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.CleanupState
+import us.voidpoint.arqs.chat.runtime.storage.CleanupTaskEntity
+import us.voidpoint.arqs.chat.runtime.storage.CleanupType
+import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
+import us.voidpoint.arqs.chat.runtime.storage.Direction
+import us.voidpoint.arqs.chat.runtime.storage.EnrollmentStatus
+import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.MessageTombstoneEntity
+import us.voidpoint.arqs.chat.runtime.storage.OutboxState
+import us.voidpoint.arqs.chat.runtime.storage.RouteState
+import us.voidpoint.arqs.chat.runtime.storage.SendStatus
+import us.voidpoint.arqs.chat.runtime.storage.ServerState
+import us.voidpoint.arqs.chat.runtime.storage.Trust
+
+private const val TARGET = "life."
+private const val TASK = "life:"
+private const val GIVEN_UP = "routes-given-up"
+
+/** States in which the outbound workflow still acts on its own. */
+private val SCHEDULED = setOf(OutboxState.Pending, OutboxState.Waiting, OutboxState.Sending)
+
+/** [LifecycleStore] over the shared Room database. Calls block; keep them off the main thread. */
+class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
+    private val app get() = chat.installationDao()
+    private val messages get() = chat.messageDao()
+    private val outbox get() = chat.outboxDao()
+    private val transport get() = chat.transportDao()
+
+    override fun <T> transaction(block: () -> T): T = chat.inTransaction(block)
+
+    override fun contact(id: String): LifecycleContact? = app.contact(id)?.toContact()
+
+    override fun contacts(): List<LifecycleContact> = app.activeContacts().map { it.toContact() }
+
+    // No DAO query finds removed rows or retired routes by owner, so these read the database directly.
+    override fun contactsWithIdentity(identity: String): List<LifecycleContact> =
+        ids("SELECT id FROM contact WHERE identityId = ? OR activeIdentityId = ? ORDER BY id", identity, identity)
+            .mapNotNull(::contact)
+
+    override fun setBlocked(contactId: String, blocked: Boolean, nowMs: Long) =
+        update(contactId) { it.copy(blocked = blocked) }
+
+    override fun revokeTrust(contactId: String, nowMs: Long) = update(contactId) { it.copy(trust = Trust.Revoked) }
+
+    override fun retireContact(contactId: String, nowMs: Long) =
+        update(contactId) { it.copy(activeIdentityId = null, retiredAtMs = nowMs) }
+
+    override fun advanceContact(contactId: String, nowMs: Long) =
+        update(contactId) { it.copy(updatedAtMs = maxOf(nowMs, it.updatedAtMs + 1)) }
+
+    // Presentation changes leave updatedAtMs alone: it guards route and relationship binding.
+    override fun setNickname(contactId: String, nickname: String?, nowMs: Long) =
+        update(contactId) { it.copy(nickname = nickname) }
+
+    override fun setMuted(contactId: String, muted: Boolean, nowMs: Long) {
+        update(contactId) { it.copy(muted = muted) }
+        app.conversationByContact(contactId)?.let { app.setMuted(it.id, muted, nowMs) }
+    }
+
+    override fun retireRoutes(contactId: String, nowMs: Long): List<String> {
+        val ids = ids("SELECT id FROM route WHERE contactId = ? AND status != 'Revoked' ORDER BY id", contactId)
+        for (id in ids) setRoute(id, RouteState.CleanupPending, nowMs)
+        return ids
+    }
+
+    override fun routeRevoked(linkId: String, nowMs: Long): String? {
+        val id = ids("SELECT id FROM route WHERE linkId = ? AND activeKey IS NOT NULL", linkId).firstOrNull()
+            ?: return null
+        setRoute(id, RouteState.Revoked, nowMs)
+        return transport.route(id)?.contactId
+    }
+
+    override fun route(routeId: String): LifecycleRoute? = transport.route(routeId)?.let {
+        LifecycleRoute(it.id, it.linkId, it.serverId, it.activeKey != null)
+    }
+
+    override fun markLinkRevoked(routeId: String, nowMs: Long) {
+        if (transport.route(routeId)?.activeKey == null) setRoute(routeId, RouteState.Revoked, nowMs)
+    }
+
+    override fun haltMessages(recipient: String, reason: ErrorCode, nowMs: Long) {
+        val local = mutableMapOf<String, String>()
+        for (item in outbox.outboxFor(recipient, "Message")) {
+            if (item.state !in SCHEDULED) continue
+            outbox.updateOutbox(
+                item.copy(
+                    state = OutboxState.Failed, nextAttemptAtMs = null, lastError = reason.name, updatedAtMs = nowMs,
+                ),
+            )
+            item.conversationId?.let { local[item.dedupeKey] = it }
+        }
+        for (conversationId in local.values.toSet()) {
+            val halted = messages.history(conversationId).filter {
+                it.direction == Direction.Outgoing && it.recipientIdentityId == recipient && it.messageId in local &&
+                    it.evidence != Evidence.PeerAccepted && it.evidence != Evidence.Read
+            }
+            for (row in halted) {
+                messages.updateMessage(
+                    row.copy(
+                        sendStatus = SendStatus.Failed, retryable = true, failureReason = reason.name,
+                        updatedAtMs = maxOf(row.updatedAtMs, nowMs),
+                    ),
+                )
+            }
+        }
+    }
+
+    override fun history(conversationId: String): List<HistoryEntry> = messages.history(conversationId).map {
+        HistoryEntry(it.recipientIdentityId, it.senderIdentityId, it.messageId, it.direction == Direction.Outgoing)
+    }
+
+    override fun erase(conversationId: String, entry: HistoryEntry, nowMs: Long) {
+        if (messages.tombstone(entry.recipient, entry.sender, entry.messageId) == null) {
+            messages.insertTombstone(
+                MessageTombstoneEntity(
+                    entry.recipient, entry.sender, entry.messageId, conversationId, nowMs, "local", null,
+                ),
+            )
+        }
+        messages.deleteMessage(entry.recipient, entry.sender, entry.messageId)
+    }
+
+    override fun refreshConversation(conversationId: String, clearDraft: Boolean, nowMs: Long) {
+        val conversation = app.conversation(conversationId) ?: return
+        val rows = messages.history(conversationId)
+        app.updateConversation(
+            conversation.copy(
+                draft = if (clearDraft) null else conversation.draft,
+                draftReplyToId = if (clearDraft) null else conversation.draftReplyToId,
+                unreadCount = minOf(conversation.unreadCount, rows.count { it.direction == Direction.Incoming }),
+                lastMessageAtMs = rows.lastOrNull()?.acceptedAtMs,
+                updatedAtMs = nowMs,
+            ),
+        )
+    }
+
+    override fun ownName(): OwnName? = app.installation()?.let { OwnName(it.displayName, it.displayNameRevision) }
+
+    override fun setOwnName(name: OwnName, nowMs: Long) {
+        val current = checkNotNull(app.installation())
+        app.updateInstallation(
+            current.copy(displayName = name.name, displayNameRevision = name.revision, updatedAtMs = nowMs),
+        )
+    }
+
+    override fun activeServer(): ActiveServer? = transport.activeServer()?.let { ActiveServer(it.id, it.origin) }
+
+    override fun retireServer(serverId: Int, nowMs: Long) {
+        transport.server(serverId)?.let {
+            transport.updateServer(
+                it.copy(
+                    activeKey = null, enrollmentState = ServerState.Retired, retiredAtMs = nowMs, updatedAtMs = nowMs,
+                ),
+            )
+        }
+        app.installation()?.let {
+            app.updateInstallation(
+                it.copy(activeServerId = null, enrollmentStatus = EnrollmentStatus.Unconfigured, updatedAtMs = nowMs),
+            )
+        }
+    }
+
+    override fun schedule(job: CleanupJob, nowMs: Long) {
+        val current = transport.cleanupTask(taskId(job))
+        if (current != null) {
+            transport.updateCleanupTask(
+                current.copy(
+                    state = CleanupState.Pending, nextAttemptAtMs = null, terminalReason = null, updatedAtMs = nowMs,
+                ),
+            )
+            return
+        }
+        transport.insertCleanupTask(
+            CleanupTaskEntity(
+                id = taskId(job), type = type(job.kind), targetKind = TARGET + job.kind.name, targetId = job.target,
+                state = CleanupState.Pending, attemptCount = 0, nextAttemptAtMs = null, lastError = null,
+                terminalReason = null, createdAtMs = nowMs, updatedAtMs = nowMs,
+            ),
+        )
+    }
+
+    override fun jobs(): List<CleanupJob> = transport.dueCleanup(Long.MAX_VALUE, Int.MAX_VALUE).mapNotNull {
+        if (!it.targetKind.startsWith(TARGET)) return@mapNotNull null
+        val kind = CleanupKind.valueOf(it.targetKind.removePrefix(TARGET))
+        val contactId = it.id.removePrefix("$TASK${kind.name}:").substringBefore(':')
+        CleanupJob(
+            kind, contactId, it.targetId, it.attemptCount, it.nextAttemptAtMs, it.lastError,
+            routesGivenUp = it.terminalReason == GIVEN_UP,
+        )
+    }
+
+    override fun updateJob(job: CleanupJob, nowMs: Long) {
+        val current = transport.cleanupTask(taskId(job)) ?: return
+        transport.updateCleanupTask(
+            current.copy(
+                state = if (job.error == null) CleanupState.Pending else CleanupState.Failed,
+                attemptCount = job.attempts, nextAttemptAtMs = job.nextAttemptAtMs, lastError = job.error,
+                terminalReason = GIVEN_UP.takeIf { job.routesGivenUp },
+                updatedAtMs = nowMs,
+            ),
+        )
+    }
+
+    override fun completeJob(job: CleanupJob, nowMs: Long) {
+        val current = transport.cleanupTask(taskId(job)) ?: return
+        transport.updateCleanupTask(
+            current.copy(state = CleanupState.Done, nextAttemptAtMs = null, lastError = null, updatedAtMs = nowMs),
+        )
+    }
+
+    private fun taskId(job: CleanupJob) = "$TASK${job.kind.name}:${job.contactId}:${job.target}"
+
+    private fun type(kind: CleanupKind) = when (kind) {
+        CleanupKind.Link -> CleanupType.RouteRetire
+        CleanupKind.ServerSessions -> CleanupType.ServerRetire
+        else -> CleanupType.ContactRemove
+    }
+
+    private fun setRoute(routeId: String, status: RouteState, nowMs: Long) {
+        val row = transport.route(routeId) ?: return
+        transport.updateRoute(
+            row.copy(status = status, activeKey = null, retiredAtMs = row.retiredAtMs ?: nowMs, updatedAtMs = nowMs),
+        )
+    }
+
+    private fun update(contactId: String, change: (ContactEntity) -> ContactEntity) {
+        app.contact(contactId)?.let { app.updateContact(change(it)) }
+    }
+
+    private fun ids(sql: String, vararg args: String): List<String> =
+        chat.supportDatabase().query(sql, arrayOf<Any>(*args)).use { cursor ->
+            generateSequence { if (cursor.moveToNext()) cursor.getString(0) else null }.toList()
+        }
+
+    private fun ContactEntity.toContact() = LifecycleContact(
+        id = id, identity = identityId, relationshipId = relationshipId, conversationId = conversationId,
+        peerName = peerName, nickname = nickname, blocked = blocked, retired = retiredAtMs != null,
+    )
+}

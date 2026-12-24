@@ -15,13 +15,13 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [NETQ](NETQ.md) | NET | Review · `task/NETQ` `161f2b5`; offline gate passed on the merge with `main`; size probes run and cleaned up | Harness change reviewed; remaining cases listed in `net-qualification.md` |
 | [PAIR](PAIR.md) | DB, NET | Accepted (development) · integrated revision `1d7fbd3574375613e43f222e63c3f8dd5f819cd6` | Owner-authorized development acceptance, R1/R2/I5 corrections, shared seams and offline gate are integrated; final security acceptance and R3-R5 remain release gates. See the [complete review](../PAIR_INDEPENDENT_REVIEW_865572.md) and [release blockers](../PAIR_RELEASE_BLOCKERS.md) |
 | [PAIR-R12](PAIR-R12.md) | PAIR development submission | Accepted · correction `ffe2a0b823350199be647cbbcc392bbf739445bd`, integrated at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6` | R1/R2 corrected with regressions; blocked-contact enforcement and targeted review completed |
-| [PAIR-R3](PAIR-R3.md) | PAIR-R12 | In progress · `task/PAIR-R3`, based on the commit recording this row | Claude worker; independent durability review |
+| [PAIR-R3](PAIR-R3.md) | PAIR-R12 | Review · `task/PAIR-R3` head `0116522dade767b097afd7794eb9056775f2487b`, base `9231544` | Independent review and coordinator gate on the merged tree running |
 | [PAIR-R4](PAIR-R4.md) | PAIR-R12, PAIR-R3 (ownership overlap only) | Planned · required before release; starts when R3 is accepted | Claude worker; independent durability review |
 | [PAIR-R5](PAIR-R5.md) | PAIR-R12, PAIR-R3 | Planned · mandatory V1 release gate; wire-shape design may start now | Claude worker; separate security review; keep route-only disabled until qualification |
-| [IN](IN.md) | WIRE, DB, NET, PAIR | Review · `task/IN` head `6808d0ac2572406db8518e36d94a861969fe52ee`, base `90401819fb211beb5632a482960c1dec2c7f376b` | Corrections submitted; re-review and coordinator offline validation running |
-| [OUT](OUT.md) | WIRE, DB, NET, PAIR | In progress · `task/OUT`, frozen assignment in `OUT.md` | Claude worker; independent durability review |
-| [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
-| [RT](RT.md) | LIFE | Blocked · prerequisites | Android worker; Android privacy review |
+| [IN](IN.md) | WIRE, DB, NET, PAIR | Accepted (development) · `432aa753b9d2a1cab0ab7a138adee8a1210cc586`, integrated at `012e6017e8a8f9f41572e7760f5033a77c4cc45f` | Independent review and coordinator gate passed (3 contract, 49 core, 229 runtime); release blockers IN-R1 and IN-R2 remain |
+| [OUT](OUT.md) | WIRE, DB, NET, PAIR | Accepted (development) · `a6c0da22e327971415c7a41edb6dd238e674b47f`, integrated at `fa79a12a59663e368a1ef88cb6693486f9510b51` | Independent review; coordinator gate on the merged tree (3 contract, 86 core, 238 runtime) |
+| [LIFE](LIFE.md) | PAIR, IN, OUT | Accepted (development) · `c008d2479b71679efde6f7003f383d167dcc6dd6`, integrated at `ad71b72b8177d56882be7d1f864bccd2d0be4eff` | Independent review; coordinator gate (3 contract, 92 core, 259 runtime); conditions LIFE-R1 to R3 open |
+| [RT](RT.md) | LIFE | In progress · `task/RT`, frozen assignment in `RT.md` | Claude worker; privacy and durability review |
 | [INT](INT.md) | RT, NETQ | Blocked · prerequisites plus device authorization | Coordinator; independent security and device review |
 | [UI](UI.md) | FND | Blocked · owner UI activation and Compose build pins | Claude; UI and accessibility review |
 | [WIREUP](WIREUP.md) | UI, INT | Blocked · prerequisites | Coordinator; independent app and security review |

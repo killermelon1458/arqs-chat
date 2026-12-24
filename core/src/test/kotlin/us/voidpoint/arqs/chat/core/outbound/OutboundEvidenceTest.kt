@@ -1,0 +1,259 @@
+package us.voidpoint.arqs.chat.core.outbound
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import us.voidpoint.arqs.chat.contract.Admission
+import us.voidpoint.arqs.chat.contract.Evidence
+import us.voidpoint.arqs.chat.contract.SendStatus
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.chat.core.wire.createChatCodec
+
+class OutboundEvidenceTest {
+    private val h = Harness()
+
+    private fun drain() = runBlocking { h.engine.drain() }
+
+    private fun sentAndExpired(): java.util.UUID {
+        val id = h.send()
+        drain()
+        h.now = h.packets(id).single().serverExpiresAtMs!! + 1
+        return id
+    }
+
+    @Test fun receiptEndsResubmissionAndNeverRegresses() {
+        val id = h.send()
+        drain()
+        assertTrue(h.engine.onDeliveryReceipt(PEER, id, read = true))
+        assertTrue(h.engine.onDeliveryReceipt(PEER, id, read = false))
+        assertEquals(Evidence.Read, h.message(id).evidence)
+        assertEquals(SendStatus.Settled, h.message(id).status)
+        assertEquals(OutboundState.Terminal, h.item(id).state)
+        assertNull(h.item(id).payload)
+        h.now += TTL + DAY
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        assertTrue(runBlocking { h.engine.retry(h.conversation, id) } is Admission.Rejected)
+        drain()
+        assertEquals(1, h.transport.submitted.size)
+    }
+
+    @Test fun receiptFromAnotherPeerOrForUnknownMessageHasNoEffect() {
+        val id = h.send()
+        assertFalse(h.engine.onDeliveryReceipt("someone-else", id, read = false))
+        assertFalse(h.engine.onDeliveryReceipt(PEER, java.util.UUID.randomUUID(), read = false))
+        assertEquals(Evidence.Queued, h.message(id).evidence)
+        assertEquals(OutboundState.Pending, h.item(id).state)
+    }
+
+    @Test fun lateTransportFailureCannotDowngradeAReceipt() {
+        val id = h.send()
+        h.transport.failure = TransportFailure.Unauthorized
+        h.transport.beforeReturn = { h.engine.onDeliveryReceipt(PEER, id, read = false) }
+        drain()
+        assertEquals(Evidence.PeerAccepted, h.message(id).evidence)
+        assertEquals(SendStatus.Settled, h.message(id).status)
+        assertNull(h.message(id).failure)
+        assertEquals(OutboundState.Terminal, h.item(id).state)
+    }
+
+    @Test fun postExpiryResubmissionNeedsExpiryEvidencePeerAndRelationship() {
+        val id = h.send()
+        drain()
+        assertEquals("not yet expired", 0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        h.now += TTL + 1
+        drain()
+        assertEquals("expiry alone does nothing", 1, h.transport.submitted.size)
+        assertEquals(0, h.engine.onPeerCommunication("someone-else", "rel-1"))
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-2"))
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
+        drain()
+        assertEquals(2, h.transport.submitted.size)
+        assertTrue(h.transport.submitted[0].id != h.transport.submitted[1].id)
+        assertEquals(h.transport.submitted[0].base64Body, h.transport.submitted[1].base64Body)
+        assertEquals(PacketOrigin.PostExpiry, h.packets(id).last().origin)
+        assertEquals(id.toString(), h.item(id).key)
+    }
+
+    @Test fun postExpiryIsLimitedToTwoAtLeastADayApartOverTheLifetime() {
+        h.policy = OutboundPolicy(ttlSeconds = 60)
+        h.restart()
+        val id = sentAndExpired()
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
+        drain()
+        h.now += DAY - 1
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        h.now += 1
+        h.restart()
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
+        drain()
+        h.now += 10 * DAY
+        h.restart()
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        assertEquals(2, h.item(id).postExpiryCount)
+        assertEquals(3, h.transport.submitted.size)
+    }
+
+    @Test fun postExpiryPacketHasItsOwnRetryBudgetWithOneId() {
+        val id = sentAndExpired()
+        h.transport.failure = TransportFailure.Uncertain
+        h.engine.onPeerCommunication(PEER, "rel-1")
+        drain()
+        h.now += 30 * SECOND
+        drain()
+        assertEquals(h.transport.submitted[1], h.transport.submitted[2])
+        assertEquals(1, h.packets(id).last().retryCount)
+        assertEquals("earlier server custody remains", Evidence.ServerAccepted, h.message(id).evidence)
+    }
+
+    @Test fun unknownExpiryIsNeverInferredFromTheClock() {
+        h.transport.reportExpiry = false
+        val id = h.send()
+        drain()
+        h.now += 30 * DAY
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        assertNull(h.packets(id).single().serverExpiresAtMs)
+    }
+
+    @Test fun deletedHistoryNeverReturns() {
+        val queued = h.send()
+        val sent = sentAndExpired()
+        h.store.messages = h.store.messages - (PEER to queued) - (PEER to sent)
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        assertFalse(h.engine.onDeliveryReceipt(PEER, sent, read = false))
+        assertTrue(runBlocking { h.engine.retry(h.conversation, sent) } is Admission.Rejected)
+        val before = h.transport.submitted.size
+        drain()
+        assertEquals(before, h.transport.submitted.size)
+        assertTrue(h.store.messages.isEmpty())
+        assertTrue(h.engine.abandon(PEER, sent))
+        assertNull(h.item(sent).payload)
+    }
+
+    @Test fun abandonmentIsExplicitFinalAndKeepsHistory() {
+        h.transport.failure = TransportFailure.Temporary
+        val id = h.send()
+        drain()
+        assertTrue(h.engine.abandon(PEER, id))
+        assertFalse(h.engine.abandon(PEER, id))
+        h.now += HOUR
+        drain()
+        assertEquals(1, h.transport.submitted.size)
+        assertEquals("abandoned", h.message(id).failure)
+        assertTrue(runBlocking { h.engine.retry(h.conversation, id) } is Admission.Rejected)
+    }
+
+    @Test fun deliveryReceiptIntentIsSentOnceWithAnImmutablePacket() {
+        val target = java.util.UUID.randomUUID()
+        val intent = h.receipt(target)
+        h.transport.failure = TransportFailure.Temporary
+        drain()
+        assertEquals(ReceiptProgress.Sending, h.store.receipts.getValue(intent).second)
+        h.transport.failure = null
+        h.now += 30 * SECOND
+        drain()
+        assertEquals(h.transport.submitted[0], h.transport.submitted[1])
+        assertEquals(604_800, h.transport.submitted[0].ttlSeconds)
+        assertEquals(ReceiptProgress.Sent, h.store.receipts.getValue(intent).second)
+        val payload = h.store.items.values.single().payload!!
+        val decoded = createChatCodec().decode(
+            payload, us.voidpoint.arqs.chat.core.ports.CodecLimits(4_096, 4),
+        ) as us.voidpoint.arqs.chat.core.ports.CodecResult.Value
+        assertEquals(
+            us.voidpoint.arqs.chat.core.ports.ChatContent.Receipt(
+                target, us.voidpoint.arqs.chat.core.ports.ChatContent.Receipt.Kind.Delivered,
+            ),
+            decoded.value.content,
+        )
+    }
+
+    @Test fun rearmedReceiptIsSuppressedThenResentUnderANewPacketId() {
+        val intent = h.receipt()
+        drain()
+        h.rearm(intent)
+        drain()
+        assertEquals(1, h.transport.submitted.size)
+        assertEquals(ReceiptProgress.Pending, h.store.receipts.getValue(intent).second)
+        h.now += HOUR
+        drain()
+        assertEquals(2, h.transport.submitted.size)
+        assertTrue(h.transport.submitted[0].id != h.transport.submitted[1].id)
+        assertEquals(1, h.store.items.size)
+    }
+
+    @Test fun interruptedOrFailedRearmLeavesTheIntentPending() {
+        val intent = h.receipt()
+        drain()
+        h.path = h.path.copy(relationshipId = "rel-2")
+        h.now += HOUR
+        h.rearm(intent)
+
+        h.beforeSeal = { throw kotlinx.coroutines.CancellationException("process stopped") }
+        org.junit.Assert.assertThrows(kotlinx.coroutines.CancellationException::class.java) { drain() }
+        assertEquals(ReceiptProgress.Pending, h.store.receipts.getValue(intent).second)
+
+        h.restart()
+        h.beforeSeal = { error("seal crashed") }
+        drain()
+        assertEquals(ReceiptProgress.Pending, h.store.receipts.getValue(intent).second)
+
+        h.beforeSeal = {}
+        h.sealResult = SealResult.Transient
+        h.now += 5 * MINUTE
+        drain()
+        assertEquals(ReceiptProgress.Pending, h.store.receipts.getValue(intent).second)
+        assertEquals(1, h.transport.submitted.size)
+
+        h.sealResult = null
+        h.now += 5 * MINUTE
+        drain()
+        assertEquals(2, h.transport.submitted.size)
+        assertEquals(ReceiptProgress.Sent, h.store.receipts.getValue(intent).second)
+    }
+
+    @Test fun recoveryFromAnAcceptedPacketSettlesTheIntent() {
+        val intent = h.receipt()
+        drain()
+        val item = h.store.items.values.single()
+        h.store.items = mapOf(item.id to item.copy(state = OutboundState.Sending, nextAttemptAtMs = h.now))
+        h.store.receipts = h.store.receipts.mapValues { it.value.copy(second = ReceiptProgress.Sending) }
+        drain()
+        assertEquals(1, h.transport.submitted.size)
+        assertEquals(ReceiptProgress.Sent, h.store.receipts.getValue(intent).second)
+    }
+
+    @Test fun receiptForTheWrongPeerOrBlockedContactIsNotSent() {
+        val wrong = h.receipt(recipient = "someone-else")
+        drain()
+        assertEquals(ReceiptProgress.Failed, h.store.receipts.getValue(wrong).second)
+        val blocked = h.receipt()
+        h.unavailable(us.voidpoint.arqs.chat.contract.ErrorCode.Blocked)
+        drain()
+        assertEquals(ReceiptProgress.Failed, h.store.receipts.getValue(blocked).second)
+        assertTrue(h.transport.submitted.isEmpty())
+    }
+
+    @Test fun newerProfileRevisionSupersedesAndOlderIsRejected() = runBlocking {
+        h.transport.failure = TransportFailure.Temporary
+        assertTrue(h.engine.queueProfile(h.conversation, 1, "A") is Admission.Accepted)
+        h.engine.drain()
+        assertTrue(h.engine.queueProfile(h.conversation, 2, "B") is Admission.Accepted)
+        assertTrue(h.engine.queueProfile(h.conversation, 1, "A") is Admission.Rejected)
+        h.transport.failure = null
+        h.now += HOUR
+        h.engine.drain()
+        assertEquals(2, h.transport.submitted.size)
+        val byKey = h.store.items.values.associateBy { it.key }
+        assertEquals(OutboundState.Terminal, byKey.getValue("1").state)
+        assertEquals(OutboundState.Sent, byKey.getValue("2").state)
+        assertTrue(h.engine.queueProfile(h.conversation, 2, "B") is Admission.Accepted)
+        h.path = h.path.copy(routeId = "route-2", generation = 2)
+        assertTrue(h.engine.queueProfile(h.conversation, 2, "B") is Admission.Accepted)
+        h.engine.drain()
+        assertEquals(3, h.transport.submitted.size)
+        assertNotNull(h.store.items.values.single { it.key == "2" }.payload)
+    }
+}

@@ -4,7 +4,7 @@ import us.voidpoint.arqs.chat.core.ports.CarrierPacket
 import us.voidpoint.arqs.chat.core.ports.Delivery
 import us.voidpoint.arqs.chat.core.ports.LinkOffer
 import us.voidpoint.arqs.chat.core.ports.RouteLink
-import us.voidpoint.arqs.chat.core.ports.Submission
+import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
@@ -66,7 +66,7 @@ internal class FakeRelay {
             else TransportResult.Failed(TransportFailure.NotFound)
         }
 
-        override suspend fun submit(packet: CarrierPacket): TransportResult<Submission> = error("pairing never submits")
+        override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> = error("pairing never submits")
         override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = error("unused")
         override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> = error("unused")
     }

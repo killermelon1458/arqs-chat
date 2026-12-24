@@ -12,3 +12,18 @@ Development acceptance and final security acceptance are separate gates. The own
 | SEC | Independent capable security/durability acceptance of the integrated candidate. | Outstanding; required before release regardless of test counts or development acceptance. |
 
 Keep this register current when corrections are assigned, validated, independently reviewed and integrated. No blocker may be marked resolved from a worker report alone; record the accepted commit and reproducible evidence. See the [complete independent review](PAIR_INDEPENDENT_REVIEW_865572.md) and [integration assignments](PAIR_INTEGRATION_ASSIGNMENTS.md).
+
+## Inbound delivery blockers (from IN review)
+
+| ID | Release blocker | Current disposition |
+| --- | --- | --- |
+| IN-R1 | Silent or unrecoverable loss after transport ACK: the 24-hour deferral window is shorter than the 7-day TTL, quota and clock refusals discard with only a count, no UI shows that count, and recovery relies on sender retry. The owner does not accept this as a delivery guarantee. | Open. Loss is recorded; needs the owner decisions in `tasks/IN.md`. |
+| IN-R2 | 200 or more retained packets can hide every newer packet, because the ARQS inbox has no cursor. | Open. Needs an ARQS cursor or defer operation, or an approved custody policy for unpublished peers. |
+
+## Lifecycle release blockers (from LIFE review)
+
+| ID | Release blocker | Current disposition |
+| --- | --- | --- |
+| LIFE-R1 | A block does not survive remove and re-pair: pairing checks only non-retired contacts. | Open. PAIR-R3 work in progress covers retired rows; needs a block, remove, re-pair test at integration. |
+| LIFE-R2 | After a crash, a disconnected or removed contact's pending route can be promoted unless `recover()` runs before any route retry. | Open. WIREUP ordering obligation; a durable check inside pairing is preferred. |
+| LIFE-R3 | A route verified without a route row is not revoked by LIFE, and R3 re-verification could publish it on a disconnected contact. | Open. Resolve at PAIR-R3 integration. |
