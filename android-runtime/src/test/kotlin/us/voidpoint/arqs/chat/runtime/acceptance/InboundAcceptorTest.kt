@@ -1,0 +1,456 @@
+package us.voidpoint.arqs.chat.runtime.acceptance
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import us.voidpoint.arqs.chat.contract.APPLICATION_CONTEXT
+import us.voidpoint.arqs.chat.core.inbound.AckReason
+import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
+import us.voidpoint.arqs.chat.core.inbound.RetainReason
+import us.voidpoint.arqs.chat.core.ports.ChatContent
+import us.voidpoint.arqs.chat.core.ports.ChatEvent
+import us.voidpoint.arqs.chat.core.ports.CodecLimits
+import us.voidpoint.arqs.chat.core.ports.CodecResult
+import us.voidpoint.arqs.chat.core.wire.createChatCodec
+import us.voidpoint.arqs.chat.runtime.pairing.GcmTestProtector
+import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
+import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
+import us.voidpoint.arqs.chat.runtime.storage.*
+import us.voidpoint.arqs.e2ee.ApplicationContext
+import us.voidpoint.arqs.e2ee.E2eeClock
+import us.voidpoint.arqs.e2ee.E2eeConfig
+import us.voidpoint.arqs.e2ee.InspectedInvitation
+import us.voidpoint.arqs.e2ee.InspectedResponse
+import us.voidpoint.arqs.e2ee.PairingApproval
+import us.voidpoint.arqs.e2ee.RelationshipId
+import java.time.Instant
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26])
+class InboundAcceptorTest {
+
+    private val codec = createChatCodec()
+    private val parties = mutableListOf<Party>()
+
+    private inner class Party(private val config: E2eeConfig = E2eeConfig.defaults()) {
+        val fixture = StorageTestFixture()
+        var store = fixture.open()
+        val protector = GcmTestProtector()
+        var now = 1_000_000L
+        var e2ee = newE2ee()
+        val identity = e2ee.initializeIdentity()
+        var acceptor = newAcceptor()
+
+        init { parties += this }
+
+        private fun newE2ee() = ChatE2ee(
+            ChatE2eeSecurityStore(store), protector, ApplicationContext.of(APPLICATION_CONTEXT),
+            config, E2eeClock.system(),
+        )
+
+        fun newAcceptor() = InboundAcceptor(store, e2ee, nowMs = { now })
+
+        /** Process death: reopened database and fresh engine over the same durable state. */
+        fun restart() {
+            store = fixture.reopen()
+            e2ee = newE2ee()
+            acceptor = newAcceptor()
+        }
+
+        fun publish(peer: Party, relationship: RelationshipId, blocked: Boolean = false) {
+            val dao = store.installationDao()
+            dao.insertContact(
+                ContactEntity(
+                    id = "contact-${peer.identity}", identityId = peer.identity, activeIdentityId = peer.identity,
+                    relationshipId = relationship.toHex(), conversationId = conversationId(peer), peerName = null,
+                    sharedNameRevision = 0, nickname = "local nickname", avatarRef = null, trust = Trust.Verified,
+                    blocked = blocked, muted = false, pairingState = PairingState.Paired, createdAtMs = 1,
+                    updatedAtMs = 1, retiredAtMs = null,
+                ),
+            )
+            dao.insertConversation(
+                ConversationEntity(
+                    id = conversationId(peer), contactId = "contact-${peer.identity}", draft = "draft",
+                    draftReplyToId = null, unreadCount = 0, muted = false, lastMessageAtMs = null, updatedAtMs = 1,
+                ),
+            )
+        }
+
+        fun setBlocked(peer: Party, blocked: Boolean) {
+            val contact = contactOf(peer)!!
+            store.installationDao().updateContact(contact.copy(blocked = blocked))
+        }
+
+        fun contactOf(peer: Party) = store.installationDao().contact("contact-${peer.identity}")
+        fun conversationId(peer: Party) = "conversation-${peer.identity}"
+        fun history(peer: Party) = store.messageDao().history(conversationId(peer))
+        fun receiptIntent(peer: Party, messageId: UUID) =
+            store.outboxDao().receiptIntentFor(peer.identity, ReceiptKind.Delivered.name, messageId.toString())
+
+        fun accept(envelope: ByteArray) = acceptor.accept(envelope)
+    }
+
+    @After fun tearDown() = parties.forEach { it.fixture.close() }
+
+    /** [responder] accepts an invitation of [initiator]; both relationships are ACTIVE afterwards. */
+    private fun pair(initiator: Party, responder: Party): RelationshipId {
+        val accepted = respond(initiator, responder)
+        val response = initiator.e2ee.inspectArtifact(accepted.second) as InspectedResponse
+        initiator.e2ee.completePairing(response, PairingApproval.of(response.peerIdentityId))
+        return accepted.first
+    }
+
+    private fun respond(initiator: Party, responder: Party): Pair<RelationshipId, String> {
+        val created = initiator.e2ee.createInvitation()
+        val invitation = responder.e2ee.inspectArtifact(created.text()) as InspectedInvitation
+        val accepted = responder.e2ee.acceptInvitation(invitation, PairingApproval.of(invitation.peerIdentityId))
+        return accepted.relationshipId to accepted.responseText()
+    }
+
+    private fun connected(): Triple<Party, Party, RelationshipId> {
+        val alice = Party()
+        val bob = Party()
+        val relationship = pair(alice, bob)
+        alice.publish(bob, relationship)
+        return Triple(alice, bob, relationship)
+    }
+
+    private fun encode(content: ChatContent, id: UUID = UUID.randomUUID()): ByteArray =
+        (codec.encode(ChatEvent(id, Instant.ofEpochMilli(5_000), content), CodecLimits(65_536, 8))
+            as CodecResult.Value).value
+
+    private fun Party.seal(relationship: RelationshipId, payload: ByteArray): ByteArray =
+        e2ee.seal(relationship, payload).envelopeBytes()
+
+    private fun text(id: UUID, body: String = "hello") = encode(ChatContent.Text(body, null), id)
+
+    private val committed = InboundDisposition.Release(AckReason.Committed)
+    private val duplicate = InboundDisposition.Release(AckReason.Duplicate)
+    private val unauthorized = InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
+
+    @Test
+    fun textCommitsMessageDedupReceiptIntentAndConversationTogether() {
+        val (alice, bob, rel) = connected()
+        val id = UUID.randomUUID()
+
+        assertEquals(committed, alice.accept(bob.seal(rel, text(id))))
+
+        val message = alice.history(bob).single()
+        assertEquals("hello", message.content)
+        assertEquals(Direction.Incoming, message.direction)
+        assertEquals(bob.identity, message.senderIdentityId)
+        assertNotNull(alice.store.messageDao().dedup(alice.identity, bob.identity, id.toString()))
+        assertEquals(ReceiptState.Pending, alice.receiptIntent(bob, id)!!.state)
+        val conversation = alice.store.installationDao().conversation(alice.conversationId(bob))!!
+        assertEquals(1, conversation.unreadCount)
+        assertEquals("draft", conversation.draft)
+    }
+
+    @Test
+    fun appFailureRollsBackReplayAndEveryAppWrite() {
+        val (alice, bob, rel) = connected()
+        val id = UUID.randomUUID()
+        val envelope = bob.seal(rel, text(id))
+        val db = alice.store.supportDatabase()
+        db.execSQL("CREATE TRIGGER fail_intent BEFORE INSERT ON receipt_intent BEGIN SELECT RAISE(ABORT, 'injected'); END")
+
+        assertEquals(InboundDisposition.Retain(RetainReason.Transient), alice.accept(envelope))
+
+        assertTrue(alice.history(bob).isEmpty())
+        assertNull(alice.store.messageDao().dedup(alice.identity, bob.identity, id.toString()))
+        assertEquals(0, alice.store.installationDao().conversation(alice.conversationId(bob))!!.unreadCount)
+        db.execSQL("DROP TRIGGER fail_intent")
+        // Committed, not Duplicate: the replay marker was rolled back with the app rows.
+        assertEquals(committed, alice.accept(envelope))
+        assertEquals(1, alice.history(bob).size)
+    }
+
+    @Test
+    fun crashAfterCommitBeforeAckRecoversAsDuplicateWithoutSecondEffect() {
+        val (alice, bob, rel) = connected()
+        val id = UUID.randomUUID()
+        val envelope = bob.seal(rel, text(id))
+        assertEquals(committed, alice.accept(envelope))
+
+        alice.restart()
+
+        assertEquals(duplicate, alice.accept(envelope))
+        assertEquals(1, alice.history(bob).size)
+        assertEquals(1, alice.store.installationDao().conversation(alice.conversationId(bob))!!.unreadCount)
+    }
+
+    @Test
+    fun authenticatedDuplicateRearmsSentReceiptOnlyAfterSuppressionWindow() {
+        val (alice, bob, rel) = connected()
+        val id = UUID.randomUUID()
+        val envelope = bob.seal(rel, text(id))
+        alice.accept(envelope)
+        val sent = alice.receiptIntent(bob, id)!!.copy(state = ReceiptState.Sent, attemptCount = 3, updatedAtMs = alice.now)
+        alice.store.outboxDao().updateReceiptIntent(sent)
+
+        alice.now += 1_000
+        assertEquals(duplicate, alice.accept(envelope))
+        assertEquals(ReceiptState.Sent, alice.receiptIntent(bob, id)!!.state)
+
+        alice.now += InboundAcceptor.RECEIPT_REARM_SUPPRESSION_MS
+        assertEquals(duplicate, alice.accept(envelope))
+        val rearmed = alice.receiptIntent(bob, id)!!
+        assertEquals(ReceiptState.Pending, rearmed.state)
+        assertEquals(0, rearmed.attemptCount)
+        assertEquals(sent.id, rearmed.id)
+    }
+
+    @Test
+    fun resealedSameLogicalMessageIsNotDuplicatedAndConflictingContentNeverOverwrites() {
+        val (alice, bob, rel) = connected()
+        val id = UUID.randomUUID()
+        alice.accept(bob.seal(rel, text(id)))
+
+        assertEquals(committed, alice.accept(bob.seal(rel, text(id))))
+        assertEquals(committed, alice.accept(bob.seal(rel, text(id, "changed"))))
+
+        assertEquals("hello", alice.history(bob).single().content)
+        assertEquals(1, alice.store.installationDao().conversation(alice.conversationId(bob))!!.unreadCount)
+    }
+
+    @Test
+    fun twoContactsStayInTheirOwnConversationsEvenWithTheSameLogicalId() {
+        val alice = Party()
+        val bob = Party()
+        val carol = Party()
+        val withBob = pair(alice, bob)
+        val withCarol = pair(alice, carol)
+        alice.publish(bob, withBob)
+        alice.publish(carol, withCarol)
+        val id = UUID.randomUUID()
+
+        assertEquals(committed, alice.accept(bob.seal(withBob, text(id, "from bob"))))
+        assertEquals(committed, alice.accept(carol.seal(withCarol, text(id, "from carol"))))
+
+        assertEquals("from bob", alice.history(bob).single().content)
+        assertEquals("from carol", alice.history(carol).single().content)
+        assertNotNull(alice.receiptIntent(bob, id))
+        assertNotNull(alice.receiptIntent(carol, id))
+    }
+
+    @Test
+    fun activeRelationshipWithoutPublishedContactIsNeverAcceptedUntilPublished() {
+        val alice = Party()
+        val bob = Party()
+        val rel = pair(alice, bob)
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+
+        assertEquals(unauthorized, alice.accept(envelope))
+        alice.restart()
+        assertEquals(unauthorized, alice.accept(envelope))
+
+        alice.publish(bob, rel)
+        assertEquals(committed, alice.accept(envelope))
+        assertEquals(1, alice.history(bob).size)
+    }
+
+    @Test
+    fun blockedContactIsNeitherAcceptedNorReAcknowledged() {
+        val (alice, bob, rel) = connected()
+        val first = bob.seal(rel, text(UUID.randomUUID()))
+        assertEquals(committed, alice.accept(first))
+        alice.setBlocked(bob, true)
+        val second = bob.seal(rel, text(UUID.randomUUID()))
+
+        assertEquals(unauthorized, alice.accept(second))
+        assertEquals(unauthorized, alice.accept(first))
+        alice.restart()
+        assertEquals(unauthorized, alice.accept(second))
+        assertEquals(1, alice.history(bob).size)
+
+        alice.setBlocked(bob, false)
+        assertEquals(committed, alice.accept(second))
+        assertEquals(duplicate, alice.accept(first))
+    }
+
+    @Test
+    fun contactMustBeVerifiedAndBoundToTheSameRelationship() {
+        val (alice, bob, rel) = connected()
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        val good = alice.contactOf(bob)!!
+        for (bad in listOf(
+            good.copy(trust = Trust.ReplacementRequired),
+            good.copy(relationshipId = "00".repeat(32)),
+            good.copy(activeIdentityId = null, retiredAtMs = 2),
+        )) {
+            alice.store.installationDao().updateContact(bad)
+            assertEquals(unauthorized, alice.accept(envelope))
+        }
+        alice.store.installationDao().updateContact(good)
+        assertEquals(committed, alice.accept(envelope))
+    }
+
+    @Test
+    fun receiptsAdvanceOnlyTheIntendedPeersOutgoingMessageMonotonically() {
+        val (alice, bob, rel) = connected()
+        val carol = Party()
+        val withCarol = pair(alice, carol)
+        alice.publish(carol, withCarol)
+        val id = UUID.randomUUID()
+        alice.store.messageDao().insertMessage(
+            MessageEntity(
+                messageId = id.toString(), conversationId = alice.conversationId(bob),
+                recipientIdentityId = bob.identity, senderIdentityId = alice.identity, direction = Direction.Outgoing,
+                contentType = "text.v1", content = "out", contentDigest = "d", replyToId = null,
+                senderTimestampMs = 1, evidence = Evidence.ServerAccepted, sendStatus = SendStatus.ConfirmationUnknown,
+                retryable = true, failureReason = "uncertain", acceptedAtMs = 1, updatedAtMs = 1,
+            ),
+        )
+        fun sent() = alice.history(bob).single()
+        fun receipt(kind: ChatContent.Receipt.Kind) = encode(ChatContent.Receipt(id, kind))
+
+        assertEquals(committed, alice.accept(carol.seal(withCarol, receipt(ChatContent.Receipt.Kind.Read))))
+        assertEquals(Evidence.ServerAccepted, sent().evidence)
+
+        alice.accept(bob.seal(rel, receipt(ChatContent.Receipt.Kind.Read)))
+        alice.accept(bob.seal(rel, receipt(ChatContent.Receipt.Kind.Delivered)))
+
+        assertEquals(Evidence.Read, sent().evidence)
+        assertEquals(SendStatus.Settled, sent().sendStatus)
+        assertFalse(sent().retryable)
+        assertNull(sent().failureReason)
+        assertNull("no receipt of a receipt", alice.receiptIntent(bob, id))
+    }
+
+    @Test
+    fun profileUpdatesSharedNameOnlyAndNeverRegresses() {
+        val (alice, bob, rel) = connected()
+        fun profile(revision: Long, name: String) =
+            alice.accept(bob.seal(rel, encode(ChatContent.Profile(revision, name))))
+
+        assertEquals(committed, profile(2, "Bob"))
+        assertEquals(committed, profile(1, "Old"))
+        assertEquals(committed, profile(2, "Conflicting"))
+
+        val contact = alice.contactOf(bob)!!
+        assertEquals("Bob", contact.peerName)
+        assertEquals(2L, contact.sharedNameRevision)
+        assertEquals("local nickname", contact.nickname)
+    }
+
+    @Test
+    fun unsupportedAndInvalidContentIsConsumedOnceWithoutAppEffects() {
+        val (alice, bob, rel) = connected()
+        val unsupported = bob.seal(
+            rel,
+            """{"v":1,"type":"file.v9","id":"${UUID.randomUUID()}","created_at":"2026-01-01T00:00:00Z","content":{}}"""
+                .toByteArray(),
+        )
+        val invalid = bob.seal(rel, "plain words".toByteArray())
+
+        assertEquals(committed, alice.accept(unsupported))
+        assertEquals(committed, alice.accept(invalid))
+        assertEquals(duplicate, alice.accept(unsupported))
+
+        assertTrue(alice.history(bob).isEmpty())
+        assertTrue(alice.store.outboxDao().dueReceipts(Long.MAX_VALUE, 10).isEmpty())
+    }
+
+    @Test
+    fun unauthenticatedBytesAreRejectedWithoutEffects() {
+        val (alice, bob, rel) = connected()
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        envelope[envelope.size - 1] = (envelope.last().toInt() xor 1).toByte()
+
+        assertEquals(InboundDisposition.Release(AckReason.Rejected), alice.accept(envelope))
+        assertTrue(alice.history(bob).isEmpty())
+    }
+
+    @Test
+    fun deferredCiphertextSurvivesRestartAndIsAcceptedOnlyAfterPublication() {
+        val alice = Party()
+        val bob = Party()
+        val (rel, response) = respond(alice, bob)
+        val id = UUID.randomUUID()
+        val envelope = bob.seal(rel, text(id))
+        val held = InboundDisposition.Release(AckReason.DeferredCustody)
+
+        assertEquals(held, alice.accept(envelope))
+        assertEquals(held, alice.accept(envelope))
+        assertEquals(1, alice.e2ee.deferredEnvelopes().quotaUsage())
+        alice.restart()
+
+        val inspected = alice.e2ee.inspectArtifact(response) as InspectedResponse
+        alice.e2ee.completePairing(inspected, PairingApproval.of(inspected.peerIdentityId))
+        assertEquals(DeferredReport(retained = 1), alice.acceptor.reprocessDeferred())
+        assertTrue(alice.history(bob).isEmpty())
+
+        alice.restart()
+        alice.publish(bob, rel)
+        assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+        assertEquals(1, alice.history(bob).size)
+        assertNotNull(alice.receiptIntent(bob, id))
+        assertEquals(0, alice.e2ee.deferredEnvelopes().quotaUsage())
+    }
+
+    @Test
+    fun deferredCustodyIsBoundedAndNeverEvictsExistingEntries() {
+        val alice = Party(E2eeConfig.builder().maxDeferredEntries(1).build())
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        val first = bob.seal(rel, text(UUID.randomUUID()))
+        assertEquals(InboundDisposition.Release(AckReason.DeferredCustody), alice.accept(first))
+
+        assertEquals(
+            InboundDisposition.Release(AckReason.Rejected),
+            alice.accept(bob.seal(rel, text(UUID.randomUUID()))),
+        )
+
+        val entry = alice.e2ee.deferredEnvelopes().entries().single()
+        assertTrue(entry.envelopeBytes().contentEquals(first))
+    }
+
+    @Test
+    fun temporaryKeyUnavailabilityRetainsAndRecovers() {
+        val (alice, bob, rel) = connected()
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        alice.restart()
+        alice.protector.unwrapFailure = false
+
+        assertEquals(InboundDisposition.Retain(RetainReason.Transient), alice.accept(envelope))
+
+        alice.protector.unwrapFailure = null
+        assertEquals(committed, alice.accept(envelope))
+    }
+
+    @Test
+    fun permanentKeyLossIsTerminalDurableAndAcknowledgesNothing() {
+        val (alice, bob, rel) = connected()
+        alice.store.installationDao().insertInstallation(
+            InstallationEntity(
+                identityStatus = IdentityStatus.Available, enrollmentStatus = EnrollmentStatus.Active,
+                displayName = null, avatarRef = null, displayNameRevision = 0, appearance = Appearance.System,
+                accent = null, sendReadReceipts = false, notificationPreviews = false, activeServerId = null,
+                updatedAtMs = 1,
+            ),
+        )
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        alice.restart()
+        alice.protector.unwrapFailure = true
+
+        assertEquals(InboundDisposition.IdentityLost, alice.accept(envelope))
+        assertEquals(IdentityStatus.Lost, alice.store.installation()!!.identityStatus)
+        assertTrue(alice.newAcceptor().identityLost())
+
+        // Recovery is explicit: a working protector alone does not resume acceptance.
+        alice.restart()
+        alice.protector.unwrapFailure = null
+        assertEquals(InboundDisposition.IdentityLost, alice.accept(envelope))
+        assertEquals(InboundDisposition.IdentityLost, alice.accept(byteArrayOf(1)))
+        assertEquals(DeferredReport(identityLost = true), alice.acceptor.reprocessDeferred())
+        assertTrue(alice.history(bob).isEmpty())
+    }
+}
