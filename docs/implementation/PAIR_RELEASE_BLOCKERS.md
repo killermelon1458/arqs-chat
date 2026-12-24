@@ -17,8 +17,8 @@ Keep this register current when corrections are assigned, validated, independent
 
 | ID | Release blocker | Current disposition |
 | --- | --- | --- |
-| IN-R1 | Silent or unrecoverable loss after transport ACK: the deferral window is shorter than the TTL, quota and clock refusals discard with only a count, and no UI shows it. | Open. Owner decisions recorded 2026-12-24; correction is task IN-FIX; showing losses needs UI and WIREUP. |
-| IN-R2 | 200 or more retained packets can hide every newer packet, because the ARQS inbox has no cursor. | Open. Needs an ARQS cursor or defer operation, or an approved custody policy for unpublished peers. Server switch and peer-revoked links now retain rather than reject, adding to this. Owner approved bounded unpublished-peer custody (IN-FIX) and a cursor/defer proposal. |
+| IN-R1 | Silent or unrecoverable loss after transport ACK. | Narrowed at `944f15c`: seven-day deferral, custody for unpublished peers, durable loss records, one early resend. Still open: losses are not shown to the user (UI, WIREUP); deferred messages of a pairing that never completes are dropped when its invitation ends (E2EE library limit, so seven days does not apply there). |
+| IN-R2 | 200 or more retained packets can hide every newer packet, because the ARQS inbox has no cursor. | Open. Needs an ARQS cursor or defer operation, or an approved custody policy for unpublished peers. Server switch and peer-revoked links now retain rather than reject, adding to this. Owner approved bounded unpublished-peer custody (IN-FIX) and a cursor/defer proposal. Narrowed at `944f15c`; route-pending, unverified-contact and storage-failure packets can still fill the inbox. Proposal: `ARQS_INBOX_PROPOSAL.md`. |
 
 ## Lifecycle release blockers (from LIFE review)
 

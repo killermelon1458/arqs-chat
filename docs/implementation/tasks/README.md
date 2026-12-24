@@ -23,7 +23,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Accepted (development) · `c008d2479b71679efde6f7003f383d167dcc6dd6`, integrated at `ad71b72b8177d56882be7d1f864bccd2d0be4eff` | Independent review; coordinator gate (3 contract, 92 core, 259 runtime); conditions LIFE-R1 to R3 open |
 | [RT](RT.md) | LIFE | Accepted (development) · `0745271f02c05301a342911e5c9caf27a71d4541`, integrated at `cd237c048987cef4ba56fd00953eb7af5ea35fdd` | Independent review; coordinator gate on the merged tree (3 contract, 94 core, 323 runtime); no device case run |
 | [INT](INT.md) | RT, NETQ | In progress · smoke test integrated at `69ba14d08aaa97e6f99ee5fd7e41dd818bd9722e` and passing on both phones; full cases pending | Coordinator; independent security and device review |
-| [IN-FIX](IN-FIX.md) | IN, OUT | In progress · owner decisions on loss and early resend | Claude worker; independent durability review |
+| [IN-FIX](IN-FIX.md) | IN, OUT | Accepted (development) · `d74b48f1fd26fb43cf2ba72a4eb74bce7bc7758f`, integrated at `944f15cc25e62bde6483a652b14feceea5ce1e15` | Independent review; coordinator gate on merged tree |
 | [UI](UI.md) | FND (fake), PAIR (view contract) | In progress · `task/UI` | Claude UI and accessibility reviewer |
 | [WIREUP](WIREUP.md) | UI, INT | Blocked · prerequisites | Coordinator; independent app and security review |
 
