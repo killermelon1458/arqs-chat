@@ -50,7 +50,7 @@ class InboundDispatcher(
         val envelope = CarrierEnvelope.envelopeOf(delivery.packet, limits)
             ?: return InboundDisposition.Release(AckReason.Rejected)
         return try {
-            acceptance.accept(envelope)
+            acceptance.accept(envelope, PacketRoute(delivery.packet.from, delivery.packet.to))
         } catch (_: Exception) {
             InboundDisposition.Retain(RetainReason.Transient)
         }

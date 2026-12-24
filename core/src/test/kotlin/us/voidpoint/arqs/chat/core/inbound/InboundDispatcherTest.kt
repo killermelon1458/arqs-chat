@@ -34,9 +34,11 @@ class InboundDispatcherTest {
         var pollFailure: TransportFailure? = null
         var ackFailure: TransportFailure? = null
         var polls = 0
+        var lastLimit = 0
 
         override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> {
             polls++
+            lastLimit = limit
             return pollFailure?.let { TransportResult.Failed(it) } ?: TransportResult.Ok(deliveries)
         }
 
@@ -69,7 +71,7 @@ class InboundDispatcherTest {
         val retains = RetainReason.values().map { InboundDisposition.Retain(it) }
         val all = releases + retains
         val transport = FakeTransport(all.indices.map { delivery(byteArrayOf(it.toByte())) })
-        val dispatcher = InboundDispatcher(transport, { all[it[0].toInt()] })
+        val dispatcher = InboundDispatcher(transport, { bytes, _ -> all[bytes[0].toInt()] })
 
         val report = await { dispatcher.pollOnce(0) } as PollReport.Processed
 
@@ -82,23 +84,27 @@ class InboundDispatcherTest {
         val bytes = ByteArray(257) { it.toByte() }
         val transport = FakeTransport(listOf(delivery(bytes)))
         var seen: ByteArray? = null
-        val dispatcher = InboundDispatcher(transport, {
+        var route: PacketRoute? = null
+        val dispatcher = InboundDispatcher(transport, { envelope, endpoints ->
             assertTrue("ACK must follow acceptance", transport.acked.isEmpty())
-            seen = it
+            seen = envelope
+            route = endpoints
             InboundDisposition.Release(AckReason.Committed)
         })
 
         await { dispatcher.pollOnce(0) }
 
         assertArrayEquals(bytes, seen)
+        val packet = transport.deliveries.single().packet
+        assertEquals(PacketRoute(packet.from, packet.to), route)
         assertEquals(1, transport.acked.size)
     }
 
     @Test
     fun thrownAcceptanceRetainsAndDoesNotBlockLaterDeliveries() {
         val transport = FakeTransport(listOf(delivery(byteArrayOf(0)), delivery(byteArrayOf(1))))
-        val dispatcher = InboundDispatcher(transport, {
-            if (it[0].toInt() == 0) throw IllegalStateException("disk")
+        val dispatcher = InboundDispatcher(transport, { bytes, _ ->
+            if (bytes[0].toInt() == 0) throw IllegalStateException("disk")
             InboundDisposition.Release(AckReason.Committed)
         })
 
@@ -112,7 +118,7 @@ class InboundDispatcherTest {
     fun identityLossStopsTheBatchAndAllLaterPolls() {
         val transport = FakeTransport(listOf(delivery(), delivery()))
         var calls = 0
-        val dispatcher = InboundDispatcher(transport, { calls++; InboundDisposition.IdentityLost })
+        val dispatcher = InboundDispatcher(transport, { _, _ -> calls++; InboundDisposition.IdentityLost })
 
         assertEquals(PollReport.IdentityLost, await { dispatcher.pollOnce(0) })
         assertEquals(PollReport.IdentityLost, await { dispatcher.pollOnce(0) })
@@ -126,7 +132,7 @@ class InboundDispatcherTest {
     fun recordedIdentityLossPreventsPollingEvenForInvalidCarriers() {
         val transport = FakeTransport(listOf(delivery(version = 2)))
         val lost = object : InboundAcceptance {
-            override fun accept(envelope: ByteArray): InboundDisposition = error("must not run")
+            override fun accept(envelope: ByteArray, route: PacketRoute): InboundDisposition = error("must not run")
             override fun identityLost() = true
         }
 
@@ -139,7 +145,7 @@ class InboundDispatcherTest {
     fun failedAckIsReportedAndRedeliveryIsAcknowledgedLater() {
         val transport = FakeTransport(listOf(delivery()))
         transport.ackFailure = TransportFailure.Uncertain
-        val dispatcher = InboundDispatcher(transport, { InboundDisposition.Release(AckReason.Duplicate) })
+        val dispatcher = InboundDispatcher(transport, { _, _ -> InboundDisposition.Release(AckReason.Duplicate) })
 
         assertFalse((await { dispatcher.pollOnce(0) } as PollReport.Processed).deliveries.single().acknowledged)
         transport.ackFailure = null
@@ -150,7 +156,7 @@ class InboundDispatcherTest {
     fun pollFailureProcessesNothing() {
         val transport = FakeTransport(listOf(delivery()))
         transport.pollFailure = TransportFailure.Temporary
-        val dispatcher = InboundDispatcher(transport, { error("must not run") })
+        val dispatcher = InboundDispatcher(transport, { _, _ -> error("must not run") })
 
         assertEquals(PollReport.PollFailed(TransportFailure.Temporary, null), await { dispatcher.pollOnce(0) })
         assertTrue(transport.acked.isEmpty())
@@ -172,7 +178,7 @@ class InboundDispatcherTest {
             }
         }
         val transport = FakeTransport(invalid)
-        val dispatcher = InboundDispatcher(transport, { error("must not run") }, InboundLimits(maxBatch = 100))
+        val dispatcher = InboundDispatcher(transport, { _, _ -> error("must not run") }, InboundLimits(maxBatch = 100))
 
         val report = await { dispatcher.pollOnce(0) } as PollReport.Processed
 
@@ -193,12 +199,23 @@ class InboundDispatcherTest {
     fun batchIsCapped() {
         val transport = FakeTransport(List(5) { delivery() })
         val dispatcher = InboundDispatcher(
-            transport, { InboundDisposition.Release(AckReason.Committed) }, InboundLimits(maxBatch = 2),
+            transport, { _, _ -> InboundDisposition.Release(AckReason.Committed) }, InboundLimits(maxBatch = 2),
         )
 
         await { dispatcher.pollOnce(0) }
 
         assertEquals(2, transport.acked.size)
+    }
+
+    @Test
+    fun defaultBatchIsTheServerMaximum() {
+        val transport = FakeTransport(List(201) { delivery() })
+        val dispatcher = InboundDispatcher(transport, { _, _ -> InboundDisposition.Release(AckReason.Committed) })
+
+        await { dispatcher.pollOnce(0) }
+
+        assertEquals(200, transport.lastLimit)
+        assertEquals(200, transport.acked.size)
     }
 
     @Test

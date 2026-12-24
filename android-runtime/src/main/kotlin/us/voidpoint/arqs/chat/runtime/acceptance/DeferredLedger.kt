@@ -1,0 +1,158 @@
+package us.voidpoint.arqs.chat.runtime.acceptance
+
+import us.voidpoint.arqs.chat.core.inbound.PacketRoute
+import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.QuarantineEntity
+import us.voidpoint.arqs.chat.runtime.storage.QuarantineState
+import us.voidpoint.arqs.chat.runtime.storage.StorageLimits
+import java.nio.ByteBuffer
+import java.util.UUID
+
+/**
+ * Deferred custody still held, and messages lost from it that were not acknowledged by the user.
+ * Counts include unauthenticated input and say nothing about who sent it.
+ */
+data class DeferredStatus(val pending: Int = 0, val expired: Int = 0, val refused: Int = 0)
+
+/**
+ * Metadata for the engine's deferred custody, kept in the app's quarantine table. A row holds no
+ * ciphertext: its ID is the envelope digest and its blob the packet endpoints, which the engine does
+ * not keep. Rows are bounded by the table quota; the oldest settled rows fold into one counter row.
+ */
+internal class DeferredLedger(private val store: ChatStore, private val nowMs: () -> Long) {
+
+    fun held(digest: String, route: PacketRoute) = store.inTransaction {
+        val row = find(digest)
+        if (row == null) {
+            insert(digest, endpoints(route), QuarantineState.Pending)
+        } else {
+            // First endpoints win: a later copy from elsewhere must not rebind custody.
+            val blob = if (decode(row.envelope) == null) endpoints(route) else row.envelope
+            update(row.copy(envelope = blob, sizeBytes = blob.size), QuarantineState.Pending)
+        }
+    }
+
+    fun refused(digest: String) = store.inTransaction {
+        val row = find(digest)
+        if (row == null) insert(digest, UNKNOWN, QuarantineState.Rejected) else update(row, QuarantineState.Rejected)
+    }
+
+    fun refusedIfHeld(digest: String) = store.inTransaction {
+        find(digest)?.let { update(it, QuarantineState.Rejected) }
+    }
+
+    /** Accepted; the row is dropped once the engine has released the entry. */
+    fun consumed(digest: String) = store.inTransaction {
+        find(digest)?.let { update(it, QuarantineState.Consumed) }
+    }
+
+    fun route(digest: String): PacketRoute? = find(digest)?.let { decode(it.envelope) }
+
+    /** [live] are the digests the engine still holds. A pending row that left custody was lost. */
+    fun reconcile(live: List<String>) = store.inTransaction {
+        val held = live.mapTo(HashSet()) { PREFIX + it }
+        for (row in rows()) {
+            if (row.id in held) continue
+            when (row.state) {
+                QuarantineState.Pending -> update(row, QuarantineState.Expired)
+                QuarantineState.Consumed -> store.removeReleasedQuarantine(listOf(row.id))
+                else -> Unit
+            }
+        }
+        // Custody taken without a row (interrupted before recording): endpoints stay unknown.
+        for (digest in live) if (find(digest) == null) insert(digest, UNKNOWN, QuarantineState.Pending)
+    }
+
+    fun status(): DeferredStatus = store.inTransaction {
+        val rows = rows()
+        val (expired, refused) = folded()
+        DeferredStatus(
+            pending = rows.count { it.state == QuarantineState.Pending },
+            expired = expired + rows.count { it.state == QuarantineState.Expired },
+            refused = refused + rows.count { it.state == QuarantineState.Rejected },
+        )
+    }
+
+    fun acknowledgeLosses() = store.inTransaction {
+        val ids = rows().filter { it.state in LOSSES }.map { it.id }
+        store.removeReleasedQuarantine(ids + listOfNotNull(store.transportDao().quarantine(OVERFLOW)?.id))
+        Unit
+    }
+
+    private fun rows(): List<QuarantineEntity> = store.transportDao()
+        .expiredQuarantine(Long.MAX_VALUE, StorageLimits.MAX_QUARANTINE_ENTRIES)
+        .filter { it.id.startsWith(PREFIX) && it.id != OVERFLOW }
+
+    private fun find(digest: String): QuarantineEntity? = store.transportDao().quarantine(PREFIX + digest)
+
+    private fun insert(digest: String, blob: ByteArray, state: QuarantineState) {
+        makeRoom()
+        add(PREFIX + digest, blob, state, null)
+    }
+
+    private fun add(id: String, blob: ByteArray, state: QuarantineState, note: String?) {
+        val now = nowMs()
+        store.addQuarantine(
+            QuarantineEntity(
+                id = id, envelope = blob, sizeBytes = blob.size, contactId = null, relationshipId = null,
+                receivedAtMs = now, deadlineMs = now + RETENTION_MS, state = state,
+                terminal = state != QuarantineState.Pending, processedAtMs = null, lastError = note,
+            ),
+            now,
+        )
+    }
+
+    private fun update(row: QuarantineEntity, state: QuarantineState) {
+        store.transportDao().updateQuarantine(
+            row.copy(state = state, terminal = state != QuarantineState.Pending, processedAtMs = nowMs()),
+        )
+    }
+
+    /** Keeps one table slot free for the counter row. */
+    private fun makeRoom() {
+        if (rows().size < StorageLimits.MAX_QUARANTINE_ENTRIES - 1) return
+        val victim = checkNotNull(rows().firstOrNull { it.state != QuarantineState.Pending }) {
+            "deferred ledger is full of pending custody"
+        }
+        store.removeReleasedQuarantine(listOf(victim.id))
+        if (victim.state !in LOSSES) return
+        var (expired, refused) = folded()
+        if (victim.state == QuarantineState.Expired) expired++ else refused++
+        val note = "$expired,$refused"
+        val counter = store.transportDao().quarantine(OVERFLOW)
+        if (counter == null) {
+            add(OVERFLOW, UNKNOWN, QuarantineState.Expired, note)
+        } else {
+            store.transportDao().updateQuarantine(counter.copy(lastError = note))
+        }
+    }
+
+    private fun folded(): Pair<Int, Int> {
+        val note = store.transportDao().quarantine(OVERFLOW)?.lastError ?: return 0 to 0
+        return note.substringBefore(',').toInt() to note.substringAfter(',').toInt()
+    }
+
+    private fun endpoints(route: PacketRoute): ByteArray = ByteBuffer.allocate(ENDPOINT_BYTES)
+        .putLong(route.from.mostSignificantBits).putLong(route.from.leastSignificantBits)
+        .putLong(route.to.mostSignificantBits).putLong(route.to.leastSignificantBits)
+        .array()
+
+    private fun decode(blob: ByteArray): PacketRoute? {
+        if (blob.size != ENDPOINT_BYTES) return null
+        val buffer = ByteBuffer.wrap(blob)
+        return PacketRoute(UUID(buffer.long, buffer.long), UUID(buffer.long, buffer.long))
+    }
+
+    private companion object {
+        const val PREFIX = "deferred:"
+        const val OVERFLOW = "deferred:overflow"
+        const val ENDPOINT_BYTES = 32
+
+        /** Row ordering only; expiry is the engine's decision. */
+        const val RETENTION_MS = 24L * 3600 * 1000
+
+        /** The blob column may not be empty. */
+        val UNKNOWN = byteArrayOf(0)
+        val LOSSES = setOf(QuarantineState.Expired, QuarantineState.Rejected)
+    }
+}

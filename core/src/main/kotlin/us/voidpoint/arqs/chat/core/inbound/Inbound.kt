@@ -2,6 +2,7 @@ package us.voidpoint.arqs.chat.core.inbound
 
 import us.voidpoint.arqs.chat.core.ports.CarrierPacket
 import java.util.Base64
+import java.util.UUID
 
 /** Why carrier custody may be released. Every reason is ACKed with the same uniform "received". */
 enum class AckReason {
@@ -14,7 +15,7 @@ enum class AckReason {
     /** Unverified ciphertext held in bounded durable custody. */
     DeferredCustody,
 
-    /** Final permanent rejection. */
+    /** Final permanent rejection: no receipt and nothing stored for the app. */
     Rejected,
 }
 
@@ -22,8 +23,11 @@ enum class AckReason {
 enum class RetainReason {
     Transient,
 
-    /** Authenticated, but the sender is not a published, unblocked contact. */
+    /** Authenticated, but the sender is not yet a published, verified contact. */
     ContactNotAuthorized,
+
+    /** Authenticated contact whose route is missing or pending, so the packet cannot be bound yet. */
+    RouteUnavailable,
 
     /** Storing deferral custody failed; a refused admission is rejected instead. */
     CustodyUnavailable,
@@ -37,19 +41,28 @@ sealed interface InboundDisposition {
     data object IdentityLost : InboundDisposition
 }
 
+/** Carrier endpoints of one packet, bound to the contact's route after authentication. */
+data class PacketRoute(val from: UUID, val to: UUID) {
+    override fun toString(): String = "PacketRoute"
+}
+
 /**
  * Durable acceptance of one sealed envelope. Blocking; call off UI threads. A [InboundDisposition.Release]
  * may only be returned after everything it depends on has committed.
  */
 fun interface InboundAcceptance {
-    fun accept(envelope: ByteArray): InboundDisposition
+    fun accept(envelope: ByteArray, route: PacketRoute): InboundDisposition
 
     /** True once identity loss is recorded; nothing may then be polled or acknowledged. */
     fun identityLost(): Boolean = false
 }
 
-/** Local receive bounds, applied before decoding or allocation. */
-data class InboundLimits(val maxEnvelopeBytes: Int = 262_144, val maxBatch: Int = 16) {
+/**
+ * Local receive bounds, applied before decoding or allocation. [maxBatch] defaults to the pinned
+ * ARQS server's default `max_inbox_batch`: the inbox has no cursor, so retained deliveries at the
+ * head of the queue hide everything behind a batch they fill.
+ */
+data class InboundLimits(val maxEnvelopeBytes: Int = 262_144, val maxBatch: Int = 200) {
     init { require(maxEnvelopeBytes in 1..MAX_ENVELOPE_CEILING && maxBatch > 0) }
 
     private companion object {
