@@ -32,3 +32,14 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 **Out of scope** · Scheduling and process lifecycle (RT), inbound handling, live-server tests, dependency changes. Deferred-custody recovery is under IN review and may add a follow-up requirement.
 
 **Delivery** · Report base and head, exact commands, XML counts, seam changes and unresolved decisions.
+
+## Independent review of `b181a1a` (2026-12-24): changes required
+
+No Gradle run by the reviewer. Queued for correction when an implementation slot frees.
+
+- **Blocking 1** · Outgoing `message.content` holds encoded event JSON; IN and the contract expect text. Store text, keep the payload digest, compare text and reply ID for idempotency.
+- **Blocking 2** · Re-arming sets the receipt intent to `Sending` before the requeue; a crash or failed requeue strands it, and an accepted packet never settles it. Make the hand-off atomic and add a crash test.
+- **Blocking 3** · `Trust.Unverified` contacts can be sent to. Require `Verified`.
+- **Also** · One throwing item must not abort `drain()`; test an exhausted uncertain packet followed by peer communication.
+
+**Integration** · Two IN test fakes must adopt `SubmissionReceipt`. No caller yet for `onDeliveryReceipt`, `onPeerCommunication` or `abandon` (assign to RT/WIREUP with IN). Post-expiry resubmission is inert until then. The pinned client exposes no `Retry-After` header; resolve before release.
