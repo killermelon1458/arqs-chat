@@ -8,11 +8,12 @@ import us.voidpoint.arqs.ARQSInsecureTransportError
 import us.voidpoint.arqs.ARQSProtocolError
 import us.voidpoint.arqs.ARQSResponseTooLargeError
 import us.voidpoint.arqs.AckStatus
+import us.voidpoint.arqs.Delivery
 import us.voidpoint.arqs.LinkMode
 import us.voidpoint.arqs.NodeIdentity
+import us.voidpoint.arqs.PacketSendResult
 import us.voidpoint.arqs.TransportPolicy
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -39,13 +40,6 @@ private const val NETQ_ORIGIN = "https://arqs.voidpoint.us"
 private const val NETQ_LABEL_PREFIX = "arqs-chat-netq-"
 private const val MAX_TTL_WAIT_MILLIS = 120_000L
 private const val TTL_EXPIRY_GRACE_MILLIS = 1_000L
-
-// The pinned server rejects oversize packets with 400 and this detail, not only 413.
-private fun isSizeRejection(error: ARQSHTTPError): Boolean =
-    error.statusCode == 413 ||
-        (error.statusCode == 400 && error.detail.toString().contains("exceeds max packet bytes"))
-
-private fun packetBodyForBytes(size: Int): String = "x".repeat(size)
 
 private fun packetRequestJson(
     packetId: UUID,
@@ -86,6 +80,18 @@ private data class NetQRecordedDelivery(
     val recipientNodeId: UUID,
 )
 
+private enum class NetQSendKind { NEW_ID, REOPENED_ID, TRACKED_ID }
+
+private sealed interface NetQSendOutcome {
+    data class Answered(
+        val result: PacketSendResult,
+        val requestStartedAt: Instant,
+        val responseReceivedAt: Instant,
+    ) : NetQSendOutcome
+
+    data class Rejected(val category: String) : NetQSendOutcome
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
 class NetQServerQualificationTest {
@@ -100,16 +106,9 @@ class NetQServerQualificationTest {
             packetRequestJson(packetId, fromEndpointId, toEndpointId, "x"),
         )
 
-        val bodies = listOf(262_144, 262_145).map(::packetBodyForBytes)
-        assertEquals(listOf(262_144, 262_145), bodies.map { it.toByteArray(StandardCharsets.UTF_8).size })
-        val jsonBytes = bodies.map { body ->
-            packetRequestJsonUtf8Bytes(packetId, fromEndpointId, toEndpointId, body)
-        }
-        assertTrue(jsonBytes.zip(bodies).all { (requestBytes, body) ->
-            requestBytes > body.toByteArray(StandardCharsets.UTF_8).size
-        })
-        assertEquals(1, jsonBytes.last() - jsonBytes.first())
-        assertEquals(listOf(262_365, 262_366), jsonBytes)
+        val boundaryBytes = listOf(NETQ_REFERENCE_PACKET_LIMIT_BYTES, NETQ_REFERENCE_PACKET_LIMIT_BYTES + 1)
+            .map { packetRequestJsonUtf8Bytes(packetId, fromEndpointId, toEndpointId, netQBodyForPayloadBytes(it)) }
+        assertEquals(listOf(262_321, 262_322), boundaryBytes)
     }
 
     @Test
@@ -162,6 +161,10 @@ class NetQServerQualificationTest {
         val recordedPackets = mutableSetOf<UUID>()
         val linkCodesByOwner = mutableMapOf<UUID, Int>()
         val findings = mutableListOf<String>()
+        // Outcomes that fail the test after all cases and cleanup have run.
+        val unexpected = mutableListOf<String>()
+        // Only server-reported expiry; estimates must never release a packet from cleanup.
+        val reportedExpiry = mutableMapOf<UUID, Instant>()
         val deletionTotals = mutableMapOf<String, Long>()
         var caseFailure: Throwable? = null
         var cancellation: CancellationException? = null
@@ -225,6 +228,137 @@ class NetQServerQualificationTest {
                 recipientNodeId = recipientNodeId.toString(),
                 packetId = packetId.toString(),
             )
+        }
+
+        fun flag(finding: String) {
+            findings += "UNEXPECTED $finding"
+            unexpected += finding
+        }
+
+        fun expireTrackedPacket(packetId: UUID) {
+            recordedDeliveries.values
+                .filter { it.packetId == packetId && isOutstanding("delivery", it.deliveryId) }
+                .forEach { inventory.markDeliveryExpired(runId, it.deliveryId.toString(), Instant.now()) }
+            if (isOutstanding("packet", packetId)) {
+                inventory.markPacketExpired(runId, packetId.toString(), Instant.now())
+            }
+        }
+
+        // Inventory is written before the request. Anything but an answer or a 4xx is uncertain.
+        suspend fun submit(
+            kind: NetQSendKind,
+            packetId: UUID,
+            body: String,
+            ttlSeconds: Long? = null,
+        ): NetQSendOutcome {
+            val from = qualified.first()
+            val to = qualified.last()
+            val startedAt = Instant.now()
+            val estimatedExpiry = ttlSeconds?.let { startedAt.plusSeconds(it).toString() }
+            when (kind) {
+                NetQSendKind.NEW_ID -> {
+                    recordedPackets += packetId
+                    inventory.addPacket(
+                        runId = runId,
+                        packetId = packetId.toString(),
+                        fromNodeId = from.nodeId.toString(),
+                        toNodeId = to.nodeId.toString(),
+                        expiresAt = estimatedExpiry,
+                    )
+                }
+                NetQSendKind.REOPENED_ID -> {
+                    reportedExpiry.remove(packetId)
+                    inventory.reopenExpiredPacket(runId, packetId.toString(), requireNotNull(estimatedExpiry))
+                }
+                NetQSendKind.TRACKED_ID -> Unit
+            }
+            sendAttempts += 1
+            val result = try {
+                from.client.sendPacket(
+                    fromEndpointId = from.defaultEndpointId,
+                    toEndpointId = to.defaultEndpointId,
+                    body = body,
+                    ttlSeconds = ttlSeconds,
+                    packetId = packetId,
+                )
+            } catch (e: ARQSHTTPError) {
+                if (!netQIsDefinitiveRejection(e.statusCode)) {
+                    mayDeleteIdentities = false
+                    throw e
+                }
+                if (kind != NetQSendKind.TRACKED_ID) {
+                    inventory.markPacketRejected(runId, packetId.toString())
+                    if (kind == NetQSendKind.NEW_ID) recordedPackets.remove(packetId)
+                }
+                return NetQSendOutcome.Rejected(netQRejectionCategory(e.statusCode, e.detail.toString()))
+            } catch (e: Exception) {
+                mayDeleteIdentities = false
+                throw e
+            }
+            val receivedAt = Instant.now()
+            if (result.packetId != packetId) {
+                mayDeleteIdentities = false
+                fail("send response ID did not match the test packet")
+            }
+            result.deliveryId?.let { recordDelivery(it, packetId, to.nodeId) }
+            result.expiresAt?.let {
+                reportedExpiry[packetId] = it
+                if (isOutstanding("packet", packetId)) {
+                    inventory.updatePacketExpiry(runId, packetId.toString(), it.toString())
+                }
+            }
+            return NetQSendOutcome.Answered(result, startedAt, receivedAt)
+        }
+
+        suspend fun poll(wait: Int): List<Delivery> {
+            val recipient = qualified.last()
+            val deliveries = try {
+                recipient.client.pollInbox(wait = wait, limit = 10)
+            } catch (e: Exception) {
+                mayDeleteIdentities = false
+                throw e
+            }
+            if (deliveries.any { it.packet.packetId !in recordedPackets }) {
+                mayDeleteIdentities = false
+                fail("unexpected delivery observed on a dedicated test identity")
+            }
+            deliveries.forEach { recordDelivery(it.deliveryId, it.packet.packetId, recipient.nodeId) }
+            return deliveries
+        }
+
+        // Polls, ACKs every tracked delivery of this packet and records it as acknowledged.
+        suspend fun acknowledge(packetId: UUID): List<Delivery> {
+            val matching = poll(wait = 5).filter { it.packet.packetId == packetId }
+            val related = recordedDeliveries.values.filter { it.packetId == packetId }
+            related.filter { isOutstanding("delivery", it.deliveryId) }.forEach {
+                qualified.last().client.ackDelivery(it.deliveryId, AckStatus.RECEIVED)
+                inventory.markDeliveryAcknowledged(runId, it.deliveryId.toString())
+            }
+            if (related.isEmpty()) {
+                flag("accepted test packet produced no recorded delivery")
+            } else if (isOutstanding("packet", packetId)) {
+                inventory.markPacketAcknowledged(runId, packetId.toString())
+            }
+            return matching
+        }
+
+        // Waits out a short server-reported expiry; falls back to ACK when that is not possible.
+        suspend fun awaitExpiry(packetId: UUID): Boolean {
+            val expiry = reportedExpiry[packetId]
+            val waitMillis = expiry?.let { Duration.between(Instant.now(), it).toMillis().coerceAtLeast(0) }
+            if (waitMillis == null || waitMillis > MAX_TTL_WAIT_MILLIS) {
+                flag("short-TTL expiry: incomplete - no expiry within the bounded wait")
+                acknowledge(packetId)
+                return false
+            }
+            delay(waitMillis + TTL_EXPIRY_GRACE_MILLIS)
+            if (poll(wait = 0).any { it.packet.packetId == packetId }) {
+                flag("test packet remained deliverable after its advertised expiry")
+                acknowledge(packetId)
+                return false
+            }
+            expireTrackedPacket(packetId)
+            return true
         }
 
         try {
@@ -319,215 +453,120 @@ class NetQServerQualificationTest {
             inventory.markLinkCodeUsed(runId, linkCode.linkCodeId.toString())
             findings += "link mode and expiry: measured"
 
+            // Duplicate and conflicting content, both while the packet is still retained.
             val duplicatePacketId = UUID.randomUUID()
             val duplicateBody = "netq duplicate retry"
-            recordedPackets += duplicatePacketId
-            inventory.addPacket(
-                runId = runId,
-                packetId = duplicatePacketId.toString(),
-                fromNodeId = first.nodeId.toString(),
-                toNodeId = second.nodeId.toString(),
-            )
-            sendAttempts += 1
-            // Deliberately ignore the first response, then retry with the same packet ID and body.
-            try {
-                first.client.sendPacket(
-                    fromEndpointId = first.defaultEndpointId,
-                    toEndpointId = second.defaultEndpointId,
-                    body = duplicateBody,
-                    packetId = duplicatePacketId,
-                )
-            } catch (e: Exception) {
-                mayDeleteIdentities = false
-                throw e
-            }
-            sendAttempts += 1
-            val duplicateSend = try {
-                first.client.sendPacket(
-                    fromEndpointId = first.defaultEndpointId,
-                    toEndpointId = second.defaultEndpointId,
-                    body = duplicateBody,
-                    packetId = duplicatePacketId,
-                )
-            } catch (e: Exception) {
-                mayDeleteIdentities = false
-                throw e
-            }
-            duplicateSend.deliveryId?.let { recordDelivery(it, duplicatePacketId, second.nodeId) }
-            assertEquals(duplicatePacketId, duplicateSend.packetId)
-            assertEquals("duplicate", duplicateSend.result)
-
-            val duplicateDeliveries = second.client.pollInbox(wait = 5, limit = 10)
-            for (delivery in duplicateDeliveries) {
-                if (delivery.packet.packetId != duplicatePacketId) {
-                    mayDeleteIdentities = false
-                    fail("unexpected delivery observed on a dedicated test identity")
-                }
-                recordDelivery(delivery.deliveryId, duplicatePacketId, second.nodeId)
-                second.client.ackDelivery(delivery.deliveryId, AckStatus.RECEIVED)
-                inventory.markDeliveryAcknowledged(runId, delivery.deliveryId.toString())
-            }
-            if (recordedDeliveries.values.none { it.packetId == duplicatePacketId }) {
-                mayDeleteIdentities = false
-                fail("accepted test packet produced no recorded delivery")
-            }
-            inventory.markPacketAcknowledged(runId, duplicatePacketId.toString())
-            findings += "duplicate after simulated lost response: measured"
-
-            val ttlPacketId = UUID.randomUUID()
-            val ttlRequestStartedAt = Instant.now()
-            val expectedTtlExpiry = ttlRequestStartedAt.plusSeconds(1)
-            recordedPackets += ttlPacketId
-            inventory.addPacket(
-                runId = runId,
-                packetId = ttlPacketId.toString(),
-                fromNodeId = first.nodeId.toString(),
-                toNodeId = second.nodeId.toString(),
-                expiresAt = expectedTtlExpiry.toString(),
-            )
-            sendAttempts += 1
-            val ttlSend = try {
-                first.client.sendPacket(
-                    fromEndpointId = first.defaultEndpointId,
-                    toEndpointId = second.defaultEndpointId,
-                    body = "netq short ttl",
-                    ttlSeconds = 1,
-                    packetId = ttlPacketId,
-                )
-            } catch (e: Exception) {
-                mayDeleteIdentities = false
-                throw e
-            }
-            val ttlResponseReceivedAt = Instant.now()
-            ttlSend.deliveryId?.let { recordDelivery(it, ttlPacketId, second.nodeId) }
-            val ttlExpiryResult = ttlSend.expiresAt
-            if (ttlExpiryResult == null) mayDeleteIdentities = false
-            assertNotNull(ttlExpiryResult)
-            val ttlExpiry = requireNotNull(ttlExpiryResult)
-            inventory.updatePacketExpiry(runId, ttlPacketId.toString(), ttlExpiry.toString())
-
-            val ttlFromRequestStartMillis = Duration.between(ttlRequestStartedAt, ttlExpiry).toMillis()
-            val ttlRequestDurationMillis = Duration.between(ttlRequestStartedAt, ttlResponseReceivedAt).toMillis()
-            val maxExpectedTtlMillis = ttlRequestDurationMillis + 1_000L
-            findings += "short-TTL advertised expiry: ${ttlFromRequestStartMillis}ms from request start"
-            val ttlWaitMillis = Duration.between(Instant.now(), ttlExpiry).toMillis().coerceAtLeast(0)
-            val ttlWindowMatchesRequest =
-                ttlFromRequestStartMillis in 0..maxExpectedTtlMillis
-            if (!ttlWindowMatchesRequest) {
-                findings += "short-TTL expiry: incomplete - reported expiry is outside the requested TTL window"
-                cleanupFailures += "reported TTL is inconsistent with the one-second request"
-                mayDeleteIdentities = false
-            }
-            if (ttlWaitMillis > MAX_TTL_WAIT_MILLIS) {
-                findings += "short-TTL expiry: incomplete - reported expiry exceeds bounded wait"
-                cleanupFailures += "TTL expiry exceeds the bounded live-test wait"
-                mayDeleteIdentities = false
-            }
-            if (!ttlWindowMatchesRequest || ttlWaitMillis > MAX_TTL_WAIT_MILLIS) {
-                mayDeleteIdentities = false
+            // Deliberately ignore the first answer, then retry with the same packet ID and body.
+            val original = submit(NetQSendKind.NEW_ID, duplicatePacketId, duplicateBody)
+            if (original is NetQSendOutcome.Rejected) {
+                flag("duplicate case: new packet rejected ${original.category}")
             } else {
-                delay(ttlWaitMillis + TTL_EXPIRY_GRACE_MILLIS)
-                val afterExpiry = second.client.pollInbox(wait = 0, limit = 10)
-                if (afterExpiry.any { it.packet.packetId !in recordedPackets }) {
-                    mayDeleteIdentities = false
-                    fail("unexpected delivery observed on a dedicated test identity")
+                when (val retry = submit(NetQSendKind.TRACKED_ID, duplicatePacketId, duplicateBody)) {
+                    is NetQSendOutcome.Rejected -> flag("identical resend: ${retry.category}")
+                    is NetQSendOutcome.Answered ->
+                        if (retry.result.result == "duplicate") {
+                            findings += "duplicate after simulated lost response: duplicate"
+                        } else {
+                            flag("identical resend: result=${retry.result.result}")
+                        }
                 }
-                val lateDelivery = afterExpiry.firstOrNull { it.packet.packetId == ttlPacketId }
-                if (lateDelivery != null) {
-                    recordDelivery(lateDelivery.deliveryId, ttlPacketId, second.nodeId)
-                    second.client.ackDelivery(lateDelivery.deliveryId, AckStatus.RECEIVED)
-                    inventory.markDeliveryAcknowledged(runId, lateDelivery.deliveryId.toString())
-                    inventory.markPacketAcknowledged(runId, ttlPacketId.toString())
-                    fail("test packet remained deliverable after its advertised expiry")
+                when (val conflict = submit(NetQSendKind.TRACKED_ID, duplicatePacketId, "netq conflicting content")) {
+                    is NetQSendOutcome.Rejected -> {
+                        findings += "same packet ID, different content: ${conflict.category}"
+                        if (!conflict.category.startsWith("http-409")) flag("conflict category ${conflict.category}")
+                    }
+                    is NetQSendOutcome.Answered ->
+                        flag("same packet ID, different content: result=${conflict.result.result}")
                 }
-                recordedDeliveries.values
-                    .filter { it.packetId == ttlPacketId && isOutstanding("delivery", it.deliveryId) }
-                    .forEach { inventory.markDeliveryExpired(runId, it.deliveryId.toString(), Instant.now()) }
-                inventory.markPacketExpired(runId, ttlPacketId.toString(), Instant.now())
-                findings += "short-TTL expiry: no delivery observed after advertised expiry"
+                val echoed = acknowledge(duplicatePacketId)
+                if (echoed.any { it.packet.body != duplicateBody }) {
+                    flag("retained packet content changed after conflicting resend")
+                }
             }
 
-            for (bodySizeBytes in listOf(262_144, 262_145)) {
-                val body = packetBodyForBytes(bodySizeBytes)
-                val bodyUtf8Bytes = body.toByteArray(StandardCharsets.UTF_8).size
-                assertEquals(bodySizeBytes, bodyUtf8Bytes)
-                val packetId = UUID.randomUUID()
-                val requestJsonUtf8Bytes = packetRequestJsonUtf8Bytes(
-                    packetId = packetId,
-                    fromEndpointId = first.defaultEndpointId,
-                    toEndpointId = second.defaultEndpointId,
-                    body = body,
-                )
-                recordedPackets += packetId
-                inventory.addPacket(
-                    runId = runId,
-                    packetId = packetId.toString(),
-                    fromNodeId = first.nodeId.toString(),
-                    toNodeId = second.nodeId.toString(),
-                )
-                sendAttempts += 1
-                val boundarySend = try {
-                    first.client.sendPacket(
-                        fromEndpointId = first.defaultEndpointId,
-                        toEndpointId = second.defaultEndpointId,
-                        body = body,
-                        packetId = packetId,
+            // Short TTL, identical resend after expiry, then the same body under a new ID.
+            val ttlPacketId = UUID.randomUUID()
+            val ttlBody = "netq short ttl"
+            when (val ttlSend = submit(NetQSendKind.NEW_ID, ttlPacketId, ttlBody, ttlSeconds = 1)) {
+                is NetQSendOutcome.Rejected -> flag("short-TTL send: ${ttlSend.category}")
+                is NetQSendOutcome.Answered -> {
+                    findings += "short TTL: " + netQTtlFinding(
+                        1, ttlSend.requestStartedAt, ttlSend.responseReceivedAt, ttlSend.result.expiresAt,
                     )
-                } catch (e: ARQSHTTPError) {
-                    if (!isSizeRejection(e)) {
-                        mayDeleteIdentities = false
-                        throw e
+                    val window = netQTtlWindow(
+                        1, ttlSend.requestStartedAt, ttlSend.responseReceivedAt, ttlSend.result.expiresAt,
+                    )
+                    if (window != NetQTtlWindow.AS_REQUESTED) flag("short-TTL expiry window ${window.name.lowercase()}")
+                    if (awaitExpiry(ttlPacketId)) {
+                        findings += "short-TTL expiry: no delivery observed after advertised expiry"
+                        val resend = submit(NetQSendKind.REOPENED_ID, ttlPacketId, ttlBody, ttlSeconds = 1)
+                        when (resend) {
+                            is NetQSendOutcome.Rejected -> flag("resend after expiry: ${resend.category}")
+                            is NetQSendOutcome.Answered -> {
+                                val deliveryId = resend.result.deliveryId
+                                findings += "resend after expiry: result=${resend.result.result} " +
+                                    "new_delivery_id=${deliveryId != null && deliveryId != ttlSend.result.deliveryId} " +
+                                    "expiry_changed=${resend.result.expiresAt != ttlSend.result.expiresAt}"
+                                // A retained (duplicate) record reports its already-passed expiry.
+                                awaitExpiry(ttlPacketId)
+                            }
+                        }
+                        val freshId = UUID.randomUUID()
+                        when (val fresh = submit(NetQSendKind.NEW_ID, freshId, ttlBody, ttlSeconds = 60)) {
+                            is NetQSendOutcome.Rejected -> flag("new ID after expiry: ${fresh.category}")
+                            is NetQSendOutcome.Answered -> {
+                                findings += "new ID after expiry: result=${fresh.result.result}"
+                                if (fresh.result.result != "accepted") flag("new ID after expiry was not accepted")
+                                acknowledge(freshId)
+                            }
+                        }
                     }
-                    inventory.markPacketRejected(runId, packetId.toString())
-                    recordedPackets.remove(packetId)
-                    findings +=
-                        "packet-size probe body_utf8_bytes=$bodyUtf8Bytes " +
-                            "request_json_utf8_bytes=$requestJsonUtf8Bytes outcome=http-${e.statusCode}-size"
-                    continue
-                } catch (e: Exception) {
-                    mayDeleteIdentities = false
-                    throw e
                 }
-                if (boundarySend.packetId != packetId) {
-                    mayDeleteIdentities = false
-                    fail("packet-size response ID did not match the test packet")
-                }
-                boundarySend.deliveryId?.let { recordDelivery(it, packetId, second.nodeId) }
+            }
 
-                val deliveries = try {
-                    second.client.pollInbox(wait = 5, limit = 10)
-                } catch (e: Exception) {
-                    mayDeleteIdentities = false
-                    throw e
-                }
-                val matchingDeliveries = deliveries.filter { it.packet.packetId == packetId }
-                if (deliveries.any { it.packet.packetId != packetId }) {
-                    mayDeleteIdentities = false
-                    fail("unexpected delivery observed on a dedicated test identity")
-                }
-                matchingDeliveries.forEach { delivery ->
-                    recordDelivery(delivery.deliveryId, packetId, second.nodeId)
-                    second.client.ackDelivery(delivery.deliveryId, AckStatus.RECEIVED)
-                    inventory.markDeliveryAcknowledged(runId, delivery.deliveryId.toString())
-                }
-                recordedDeliveries.values
-                    .filter { it.packetId == packetId && isOutstanding("delivery", it.deliveryId) }
-                    .forEach { delivery ->
-                        second.client.ackDelivery(delivery.deliveryId, AckStatus.RECEIVED)
-                        inventory.markDeliveryAcknowledged(runId, delivery.deliveryId.toString())
+            // Server-side accounting boundary of the reference limit: exact, then one byte over.
+            for (payloadBytes in listOf(NETQ_REFERENCE_PACKET_LIMIT_BYTES, NETQ_REFERENCE_PACKET_LIMIT_BYTES + 1)) {
+                val body = netQBodyForPayloadBytes(payloadBytes)
+                val packetId = UUID.randomUUID()
+                val probe = "packet-size probe payload_bytes=$payloadBytes " +
+                    "body_utf8_bytes=${body.toByteArray(StandardCharsets.UTF_8).size} " +
+                    "request_json_utf8_bytes=" + packetRequestJsonUtf8Bytes(
+                        packetId,
+                        first.defaultEndpointId,
+                        second.defaultEndpointId,
+                        body,
+                    )
+                when (val sent = submit(NetQSendKind.NEW_ID, packetId, body)) {
+                    is NetQSendOutcome.Rejected -> {
+                        findings += "$probe outcome=${sent.category}"
+                        if (!netQIsSizeCategory(sent.category)) flag("$probe non-size rejection ${sent.category}")
                     }
-                assertEquals("accepted boundary packet must have one matching delivery", 1, matchingDeliveries.size)
-                assertEquals(body, matchingDeliveries.single().packet.body)
-                assertEquals(
-                    bodyUtf8Bytes,
-                    requireNotNull(matchingDeliveries.single().packet.body)
-                        .toByteArray(StandardCharsets.UTF_8)
-                        .size,
-                )
-                inventory.markPacketAcknowledged(runId, packetId.toString())
-                findings +=
-                    "packet-size probe body_utf8_bytes=$bodyUtf8Bytes " +
-                        "request_json_utf8_bytes=$requestJsonUtf8Bytes outcome=accepted_echo_verified"
+                    is NetQSendOutcome.Answered -> {
+                        val echoed = acknowledge(packetId)
+                        if (echoed.size == 1 && echoed.single().packet.body == body) {
+                            findings += "$probe outcome=accepted_echo_verified"
+                        } else {
+                            flag("$probe outcome=accepted_echo_not_verified")
+                        }
+                    }
+                }
+            }
+
+            // Requested TTL bounds: the approved seven days, then one very large value.
+            for (ttlSeconds in listOf(NETQ_SEVEN_DAY_TTL_SECONDS, NETQ_LARGE_TTL_SECONDS)) {
+                val packetId = UUID.randomUUID()
+                when (val sent = submit(NetQSendKind.NEW_ID, packetId, "netq ttl bound", ttlSeconds)) {
+                    is NetQSendOutcome.Rejected -> {
+                        findings += "ttl_seconds=$ttlSeconds rejected ${sent.category}"
+                        if (ttlSeconds == NETQ_SEVEN_DAY_TTL_SECONDS) flag("seven-day TTL rejected ${sent.category}")
+                    }
+                    is NetQSendOutcome.Answered -> {
+                        findings += netQTtlFinding(
+                            ttlSeconds, sent.requestStartedAt, sent.responseReceivedAt, sent.result.expiresAt,
+                        )
+                        acknowledge(packetId)
+                    }
+                }
             }
 
             findings +=
@@ -546,11 +585,8 @@ class NetQServerQualificationTest {
             } finally {
                 unauthenticatedClient.close()
             }
-            categories.forEach { category ->
-                assertTrue(
-                    "unexpected sanitized authorization category: $category",
-                    category in setOf("http-401", "http-403"),
-                )
+            categories.filterNot { it in setOf("http-401", "http-403") }.forEach { category ->
+                flag("authorization category: $category")
             }
             findings += "sanitized authorization error category: ${categories.single()}"
         } catch (e: CancellationException) {
@@ -563,6 +599,12 @@ class NetQServerQualificationTest {
             caseFailure = AssertionError("qualification failed (${e.javaClass.simpleName})")
         } finally {
             withContext(NonCancellable) {
+                // Packets past their server-reported expiry can no longer be ACKed.
+                for ((packetId, expiry) in reportedExpiry) {
+                    if (expiry.plusMillis(TTL_EXPIRY_GRACE_MILLIS).isBefore(Instant.now())) {
+                        cleanupAttempt("record-expiry-$packetId") { expireTrackedPacket(packetId) }
+                    }
+                }
                 for (delivery in recordedDeliveries.values) {
                     if (!isOutstanding("delivery", delivery.deliveryId)) continue
                     cleanupAttempt("ack-delivery-${delivery.deliveryId}") {
@@ -732,31 +774,51 @@ class NetQServerQualificationTest {
                         identity.client.close()
                     }
                 }
+                cleanupAttempt("record-run-state") {
+                    val outstanding = inventory.outstandingResources(runId).size
+                    if (
+                        cleanupFailures.isEmpty() &&
+                        qualified.size == 2 &&
+                        inventory.plannedIdentityLabels(runId).isEmpty() &&
+                        outstanding == 0
+                    ) {
+                        inventory.updateRunState(runId, "complete")
+                    } else {
+                        inventory.updateRunState(runId, "cleanup_required")
+                        findings += "cleanup required: outstanding=$outstanding " +
+                            "identity_deletion_skipped=${!mayDeleteIdentities}"
+                    }
+                }
                 if (findings.isNotEmpty()) {
                     System.out.println(findings.joinToString("\n"))
-                }
-                if (
-                    cleanupFailures.isEmpty() &&
-                    qualified.size == 2 &&
-                    inventory.plannedIdentityLabels(runId).isEmpty() &&
-                    inventory.outstandingResources(runId).isEmpty()
-                ) {
-                    inventory.updateRunState(runId, "complete")
                 }
             }
         }
 
         if (cleanupFailures.isNotEmpty()) {
-            val cleanupError = AssertionError(cleanupFailures.joinToString("; "))
+            val cleanupError = AssertionError(
+                cleanupFailures.joinToString("; ") +
+                    "; outstanding cleanup: ${inventory.outstandingResources(runId).size}" +
+                    (caseFailure?.let { "; case failure: ${it.message}" } ?: "") +
+                    unexpected.joinToString("") { "; unexpected: $it" },
+            )
             val interrupted = cancellation
             if (interrupted == null) throw cleanupError
             interrupted.addSuppressed(cleanupError)
         }
         cancellation?.let { throw it }
-        caseFailure?.let { throw it }
+        caseFailure?.let { failure ->
+            throw AssertionError(
+                "${failure.message}; outstanding cleanup: ${inventory.outstandingResources(runId).size}",
+                failure,
+            )
+        }
         val remaining = inventory.outstandingResources(runId)
         if (remaining.isNotEmpty()) {
             fail("outstanding cleanup remains: ${remaining.size}")
+        }
+        if (unexpected.isNotEmpty()) {
+            fail("unexpected outcomes: ${unexpected.joinToString("; ")}")
         }
     }
 }

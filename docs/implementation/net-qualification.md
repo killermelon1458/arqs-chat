@@ -36,4 +36,17 @@ The pinned server limits headers, body, data and meta together, so a body of 262
 
 ## Not yet measured
 
-Requested TTL of 604,800 s and its `expires_at`; TTL bounds; the largest accepted size; conflicting content under a reused packet ID; resubmission after expiry. Independent review of the harness size-rejection change found no blocking defect. Follow-up: when the harness skips identity deletion it should mark the run `cleanup_required` and report the outstanding count; it could also clean up after a definitive rejection of a new packet ID.
+Requested TTL of 604,800 s and its `expires_at`; TTL bounds; the largest accepted size; conflicting content under a reused packet ID; resubmission after expiry. Independent review of the harness size-rejection change found no blocking defect.
+
+## Prepared cases (offline, not yet run live)
+
+The harness now covers these; none is a measured result.
+
+| Case | What is recorded |
+| --- | --- |
+| Packet accounting of 262,144 and 262,145 bytes, computed as the pinned `payload_size_bytes` does (262,100 and 262,101 body bytes) | Accepted or size rejection for each. Neither is assumed; a rejection of the exact case is a finding |
+| Same packet ID, different content, while retained | Server category (reference: 409) |
+| Identical request after a one-second TTL expires, then the same body under a new ID | Result, whether the delivery ID and expiry changed, and acceptance of the new ID |
+| `ttl_seconds` of 604,800 and 315,360,000 | `expires_at` relative to request start, or the rejection category |
+
+One run sends at most 7 packet IDs in 10 requests (two identities, two extra endpoints, one link) and removes them. A 4xx answer (other than 408, 425 and 499) to a new ID releases that packet from the inventory; other failures keep the identities. A run that cannot finish cleanup is marked `cleanup_required` with its outstanding count. The body-size probes in the results above (262,144 and 262,145 body bytes) are replaced by the accounting boundary.

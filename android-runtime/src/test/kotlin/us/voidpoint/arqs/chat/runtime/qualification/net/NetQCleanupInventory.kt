@@ -199,6 +199,18 @@ class NetQCleanupInventory(file: Path) {
             packet.put("expires_at", expiresAt)
         }
 
+    /** Re-tracks an expired packet ID before it is deliberately submitted again. */
+    fun reopenExpiredPacket(runId: String, packetId: String, expiresAt: String) =
+        mutateRoot(runId) { root, run ->
+            validateUuid(packetId, "packet")
+            validateInstant(expiresAt)
+            val packet = findRecord(run, "packets", packetId)
+            require(packet.optString("state") == "expired") { "packet has not expired" }
+            packet.put("state", "queued")
+            packet.put("expires_at", expiresAt)
+            addOutstanding(root, run, runId, "packet", packetId)
+        }
+
     fun addDelivery(runId: String, deliveryId: String, recipientNodeId: String, packetId: String? = null) =
         mutateRoot(runId) { root, run ->
             validateUuid(deliveryId, "delivery")
@@ -376,7 +388,7 @@ class NetQCleanupInventory(file: Path) {
             if (collection == "packets") {
                 val deliveries = records(run.optJSONArray("deliveries") ?: JSONArray())
                     .filter { it.optString("packet_id") == id }
-                require(deliveries.all { it.optString("state") == "acknowledged" }) {
+                require(deliveries.all { it.optString("state") in setOf("acknowledged", "expired") }) {
                     "packet has unacknowledged deliveries"
                 }
             }

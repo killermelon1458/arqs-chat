@@ -189,6 +189,40 @@ class NetQCleanupInventoryTest {
     }
 
     @Test
+    fun expiredPacketCanBeReopenedAndRejectedOrAcknowledgedAgain() {
+        val (inventory, _, runId) = newInventory()
+        val firstNode = "11111111-1111-4111-8111-111111111111"
+        val secondNode = "22222222-2222-4222-8222-222222222222"
+        val packetId = "44444444-4444-4444-8444-444444444444"
+        val oldDeliveryId = "55555555-5555-4555-8555-555555555555"
+        val newDeliveryId = "66666666-6666-4666-8666-666666666666"
+        inventory.recordIdentity(
+            runId, firstIdentityLabel, firstNode, "key-one", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        )
+        inventory.recordIdentity(
+            runId, secondIdentityLabel, secondNode, "key-two", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        )
+        inventory.addPacket(runId, packetId, firstNode, secondNode, "2026-12-22T00:01:00Z")
+        assertThrows(IllegalArgumentException::class.java) {
+            inventory.reopenExpiredPacket(runId, packetId, "2026-12-22T00:03:00Z")
+        }
+        inventory.addDelivery(runId, oldDeliveryId, secondNode, packetId)
+        val observed = Instant.parse("2026-12-22T00:02:00Z")
+        inventory.markDeliveryExpired(runId, oldDeliveryId, observed)
+        inventory.markPacketExpired(runId, packetId, observed)
+
+        inventory.reopenExpiredPacket(runId, packetId, "2026-12-22T00:03:00Z")
+        assertTrue(inventory.outstandingResources(runId).any { it.type == "packet" && it.id == packetId })
+        inventory.addDelivery(runId, newDeliveryId, secondNode, packetId)
+        assertThrows(IllegalArgumentException::class.java) {
+            inventory.markPacketAcknowledged(runId, packetId)
+        }
+        inventory.markDeliveryAcknowledged(runId, newDeliveryId)
+        inventory.markPacketAcknowledged(runId, packetId)
+        assertFalse(inventory.outstandingResources(runId).any { it.type in setOf("packet", "delivery") })
+    }
+
+    @Test
     fun identityStringRedactsApiKey() {
         val (inventory, _, runId) = newInventory()
         val nodeId = "11111111-1111-4111-8111-111111111111"
