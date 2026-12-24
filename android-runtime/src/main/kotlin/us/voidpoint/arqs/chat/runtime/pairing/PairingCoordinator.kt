@@ -318,6 +318,9 @@ class PairingCoordinator(
             if (routeOf(artifact)?.fingerprint?.let { it != peerIdentityId } == true) {
                 return PairingResult.Rejected(mismatch())
             }
+            if (isBlockedPeer(peerIdentityId)) {
+                return PairingResult.Rejected(wrong(ErrorCode.Blocked, "peer is blocked"))
+            }
 
             // Self-pairing is rejected.
             if (peerIdentityId == localIdentityId) {
@@ -475,6 +478,9 @@ class PairingCoordinator(
             if (peerIdentityId != session.expectedPeerIdentityId) {
                 return PairingResult.Rejected(mismatch())
             }
+            if (isBlockedPeer(peerIdentityId)) {
+                return PairingResult.Rejected(wrong(ErrorCode.Blocked, "peer is blocked"))
+            }
             if (session.origin != null && session.origin != this.origin) {
                 return PairingResult.Rejected(wrong(ErrorCode.WrongOrigin, "origin binding changed"))
             }
@@ -522,6 +528,9 @@ class PairingCoordinator(
             store.save(recording)
 
             // Exact retries return the engine's existing result, so this is safe to repeat.
+            if (isBlockedPeer(peerIdentityId)) {
+                return PairingResult.Rejected(wrong(ErrorCode.Blocked, "peer is blocked"))
+            }
             val relationshipId: RelationshipId
             var responseText = session.responseText
             var remoteCompletionKnown = false
@@ -635,13 +644,27 @@ class PairingCoordinator(
         val scan = store.scan()
         // A responder cannot tell which of several unfinished approvals produced a relationship.
         val contested = session.role == PairingRole.Responder && scan.sessions.any {
-            it.id != session.id && it.role == PairingRole.Responder && it.stage != PairingStage.Cancelled &&
+            it.id != session.id && it.role == PairingRole.Responder &&
                 it.relationshipId == null && it.approval != null &&
                 it.expectedPeerIdentityId == session.expectedPeerIdentityId
         }
         val shared = contested || scan.unreadable.isNotEmpty() ||
             scan.sessions.any { it.id != session.id && it.relationshipId == relationshipId }
         return if (existed || shared) RelationshipOwnership.Unknown else RelationshipOwnership.Owned
+    }
+
+    private fun isBlockedPeer(peerIdentityId: String): Boolean =
+        chatStore.installationDao().activeContacts().any {
+            it.blocked && (it.identityId == peerIdentityId || it.activeIdentityId == peerIdentityId)
+        }
+
+    private fun relationshipIsPublished(session: PairingSession, relationshipId: RelationshipId): Boolean {
+        val peerIdentityId = session.expectedPeerIdentityId ?: return false
+        val contact = chatStore.installationDao().activeContacts().firstOrNull {
+            it.identityId == peerIdentityId || it.activeIdentityId == peerIdentityId
+        } ?: return false
+        return contact.relationshipId == relationshipId.toHex() ||
+            chatStore.transportDao().activeRoute(contact.id) != null
     }
 
     /**
@@ -698,7 +721,7 @@ class PairingCoordinator(
     /**
      * Discard an incomplete pairing, including a paired identity whose route never completed.
      * Only a relationship this session created is revoked; borrowed and ambiguous trust stays.
-     * A pairing with an active route is an established contact and is not discarded here.
+     * A relationship referenced by a published contact or active route cannot be discarded.
      */
     fun discardPending(sessionId: SessionId): PairingResult = withdraw(sessionId, completedAllowed = true)
 
@@ -716,13 +739,20 @@ class PairingCoordinator(
             }
             val committed = if (session.relationshipId == null) committedRelationship(session) else null
             val relationshipId = session.relationshipId ?: committed
+            if (session.mode != PairingMode.RouteOnly && relationshipId != null &&
+                relationshipIsPublished(session, relationshipId)
+            ) {
+                return PairingResult.Rejected(
+                    wrong(ErrorCode.Invalid, "published relationship cannot be discarded"),
+                )
+            }
             val ownership = committed?.let { ownershipOf(session, it) } ?: session.relationshipOwnership
             val revoke = session.mode != PairingMode.RouteOnly && ownership == RelationshipOwnership.Owned &&
                 relationshipId != null
             val links = mayHaveLink(session)
             val withdrawn = session.copy(
                 stage = PairingStage.Cancelled, error = declined(), createdAtMs = clock.nowMillis(),
-                relationshipId = relationshipId.takeIf { revoke },
+                relationshipId = relationshipId,
                 relationshipOwnership = if (revoke) ownership else RelationshipOwnership.Unknown,
                 trustCleanupPending = revoke || session.invitationId != null,
                 linkCleanupPending = links,
@@ -749,7 +779,7 @@ class PairingCoordinator(
         session.linkOwned || session.redeemAttempted || session.linkCleanupPending ||
             (session.role == PairingRole.Initiator && session.linkOfferCode != null && session.offeredEndpoint != null)
 
-    /** Idempotent release of the invitation and owned relationship. Called with [lock] held. */
+    /** Idempotently cancels the invitation and revokes only unreferenced, session-owned trust. */
     private fun finishTrustCleanup(session: PairingSession): PairingResult {
         if (!session.trustCleanupPending) return PairingResult.Ok(session)
         return try {
@@ -765,10 +795,20 @@ class PairingCoordinator(
                     ) throw e
                 }
             }
-            session.relationshipId?.let { e2ee.revokeRelationship(it) }
+            val published = session.mode != PairingMode.RouteOnly && session.relationshipId?.let {
+                relationshipIsPublished(session, it)
+            } == true
+            val revokeRelationship = !published && session.mode != PairingMode.RouteOnly &&
+                session.relationshipOwnership == RelationshipOwnership.Owned
+            if (revokeRelationship) session.relationshipId?.let { e2ee.revokeRelationship(it) }
             val released = session.copy(
-                trustCleanupPending = false, relationshipId = null,
-                relationshipOwnership = RelationshipOwnership.Unknown,
+                trustCleanupPending = false,
+                relationshipId = session.relationshipId.takeUnless { revokeRelationship },
+                relationshipOwnership = if (revokeRelationship || published) {
+                    RelationshipOwnership.Unknown
+                } else {
+                    session.relationshipOwnership
+                },
             )
             store.save(released)
             PairingResult.Ok(released)

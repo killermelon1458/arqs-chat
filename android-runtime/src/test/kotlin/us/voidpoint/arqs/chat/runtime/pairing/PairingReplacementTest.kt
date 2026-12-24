@@ -149,7 +149,7 @@ class PairingReplacementTest {
     }
 
     @Test
-    fun contestedResponderOwnershipNeverRevokes() {
+    fun contestedResponderOwnershipSurvivesBothDiscardsAndRestart() {
         val first = offer(newAlice)
         val second = offer(newAlice)
         // Both approvals are recorded; the engine commits the second but neither record completes.
@@ -159,8 +159,17 @@ class PairingReplacementTest {
         bob.approveResult(second, newAlice)
         bob.protector.wrapFailure = null
 
+        val relationship = bob.e2ee.relationships().single { it.state == RelationshipState.ACTIVE }.relationshipId
+        val secondDiscarded = bob.coordinator.discardPending(second.id).ok()
+        assertEquals(PairingStage.Cancelled, secondDiscarded.stage)
+        assertEquals(relationship, secondDiscarded.relationshipId)
+        assertEquals(RelationshipOwnership.Unknown, secondDiscarded.relationshipOwnership)
+
+        bob.restart()
+        assertEquals(relationship, bob.coordinator.session(second.id)!!.relationshipId)
         bob.coordinator.discardPending(first.id).ok()
         assertEquals(1, activeCount(bob))
+        assertEquals(RelationshipState.ACTIVE, state(bob, relationship))
     }
 
     @Test

@@ -505,6 +505,61 @@ class PairingCoordinatorTest {
         }
     }
 
+    @Test
+    fun discardPendingCannotRevokePublishedRoutePendingRelationship() {
+        val alice = newParty()
+        val bob = newParty()
+        try {
+            val start = (alice.coordinator.startPairing(PairingMode.Combined, null) as PairingResult.Ok).session
+            val wrapper = (alice.coordinator.exportPairing(start.id) as Admission.Accepted<*>).value as PairingBytes
+            val review = (bob.coordinator.importPairing(wrapper, PairingSource.Camera) as PairingResult.Ok).session
+            val paired = (bob.coordinator.approvePairing(
+                review.id, review.review!!, Verification.InPerson, alice.localIdentityId, null,
+            ) as PairingResult.Ok).session
+            val relationshipId = paired.relationshipId!!
+            assertEquals(Route.Pending, paired.route)
+            verifiedContact(bob.chatStore, "published-contact", alice.localIdentityId, relationshipId.toHex())
+
+            val discarded = bob.coordinator.discardPending(paired.id) as PairingResult.Rejected
+
+            assertEquals(ErrorCode.Invalid, discarded.error.code)
+            assertEquals(PairingStage.Paired, bob.coordinator.session(paired.id)!!.stage)
+            assertTrue(bob.e2ee.relationships().any {
+                it.relationshipId == relationshipId && it.state == RelationshipState.ACTIVE
+            })
+        } finally {
+            alice.close(); bob.close()
+        }
+    }
+
+    @Test
+    fun blockedContactPreventsImportAndApproval() {
+        val alice = newParty()
+        val bob = newParty()
+        try {
+            val start = (alice.coordinator.startPairing(PairingMode.IdentityOnly, null) as PairingResult.Ok).session
+            val wrapper = (alice.coordinator.exportPairing(start.id) as Admission.Accepted<*>).value as PairingBytes
+            verifiedContact(bob.chatStore, "blocked-contact", alice.localIdentityId, blocked = true)
+
+            val blockedImport = bob.coordinator.importPairing(wrapper, PairingSource.Camera) as PairingResult.Rejected
+            assertEquals(ErrorCode.Blocked, blockedImport.error.code)
+
+            val contact = bob.chatStore.installationDao().contact("blocked-contact")!!
+            bob.chatStore.installationDao().updateContact(contact.copy(blocked = false))
+            val review = (bob.coordinator.importPairing(wrapper, PairingSource.Camera) as PairingResult.Ok).session
+            bob.chatStore.installationDao().updateContact(contact.copy(blocked = true))
+
+            val blockedApproval = bob.coordinator.approvePairing(
+                review.id, review.review!!, Verification.InPerson, alice.localIdentityId, null,
+            ) as PairingResult.Rejected
+
+            assertEquals(ErrorCode.Blocked, blockedApproval.error.code)
+            assertTrue(bob.e2ee.relationships().none { it.state == RelationshipState.ACTIVE })
+        } finally {
+            alice.close(); bob.close()
+        }
+    }
+
     // ========================================================================
     // Route operations and stale-generation rejection
     // ========================================================================
@@ -527,7 +582,14 @@ class PairingCoordinatorTest {
         }
     }
 
-    private fun verifiedContact(chatStore: ChatStore, id: String, fingerprint: String, relationshipId: String? = null, trust: StorageTrust = StorageTrust.Verified) {
+    private fun verifiedContact(
+        chatStore: ChatStore,
+        id: String,
+        fingerprint: String,
+        relationshipId: String? = null,
+        trust: StorageTrust = StorageTrust.Verified,
+        blocked: Boolean = false,
+    ) {
         chatStore.installationDao().insertContact(
             ContactEntity(
                 id = id,
@@ -540,7 +602,7 @@ class PairingCoordinatorTest {
                 nickname = null,
                 avatarRef = null,
                 trust = trust,
-                blocked = false,
+                blocked = blocked,
                 muted = false,
                 pairingState = PairingState.None,
                 createdAtMs = 1_000_000_000_000L,
