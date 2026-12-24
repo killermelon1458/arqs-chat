@@ -1,0 +1,499 @@
+package us.voidpoint.arqs.chat.runtime.platform
+
+import java.io.File
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import us.voidpoint.arqs.chat.contract.PairingMode
+import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
+import us.voidpoint.arqs.chat.core.inbound.PollReport
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
+import us.voidpoint.arqs.chat.core.lifecycle.LifecycleEngine
+import us.voidpoint.arqs.chat.core.outbound.OutboundEngine
+import us.voidpoint.arqs.chat.core.ports.TransportResult
+import us.voidpoint.arqs.chat.core.wire.createChatCodec
+import us.voidpoint.arqs.chat.runtime.acceptance.DeferredStatus
+import us.voidpoint.arqs.chat.runtime.acceptance.InboundAcceptor
+import us.voidpoint.arqs.chat.runtime.lifecycle.E2eeTrustRevoker
+import us.voidpoint.arqs.chat.runtime.lifecycle.LocalPictures
+import us.voidpoint.arqs.chat.runtime.lifecycle.PairingRouteSessions
+import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
+import us.voidpoint.arqs.chat.runtime.outbound.E2eeOutboundSealer
+import us.voidpoint.arqs.chat.runtime.outbound.RoomOutboundStore
+import us.voidpoint.arqs.chat.runtime.pairing.PairingClock
+import us.voidpoint.arqs.chat.runtime.pairing.PairingCoordinator
+import us.voidpoint.arqs.chat.runtime.pairing.PairingResult
+import us.voidpoint.arqs.chat.runtime.pairing.PairingRouteCoordinator
+import us.voidpoint.arqs.chat.runtime.pairing.SystemPairingClock
+import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
+import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.IdentityStatus
+import us.voidpoint.arqs.chat.runtime.storage.OutboxState
+import us.voidpoint.arqs.chat.runtime.storage.RouteState
+import us.voidpoint.arqs.chat.runtime.storage.ServerState
+import us.voidpoint.arqs.e2ee.store.KeyProtector
+
+/** Delays and bounds of the runtime. Retry timing of messages belongs to the outbound policy. */
+data class RuntimeTiming(
+    /** Long-poll wait while in the foreground. */
+    val pollWaitSeconds: Int = 25,
+    /** Least pause after a poll that acknowledged nothing. */
+    val pollFloorMs: Long = 1_000,
+    val pollBackoffMaxMs: Long = 60_000,
+    /** How often a foreground runtime runs cleanup, route checks and publication follow-ups. */
+    val maintenanceIntervalMs: Long = 60_000,
+    val drainFloorMs: Long = 1_000,
+    /** Least delay of a background job for due work. */
+    val jobFloorMs: Long = 30_000,
+    val backgroundPollRounds: Int = 16,
+)
+
+class RuntimeDependencies(
+    val chat: ChatStore,
+    val e2ee: ChatE2ee,
+    val keyProtector: KeyProtector,
+    val credentials: CredentialSource,
+    val notifications: NotificationSink,
+    val notificationMarks: NotificationMarks,
+    val scheduler: WorkScheduler,
+    /** Must be excluded from backup and device transfer; use `Context.noBackupFilesDir`. */
+    val picturesDirectory: File,
+    val transports: TransportFactory = TransportFactory.Arqs,
+    val clock: () -> Long = System::currentTimeMillis,
+    val pairingClock: PairingClock = SystemPairingClock(),
+    val io: CoroutineDispatcher = Dispatchers.IO,
+    val timing: RuntimeTiming = RuntimeTiming(),
+)
+
+/** What one maintenance pass did. It holds no identifiers or content. */
+data class MaintenanceReport(
+    /** False while committed disables still have pending routes to give up. */
+    val routeRetriesAllowed: Boolean,
+    val routesEstablished: Int,
+    val linksRevoked: Int,
+    val deferredAccepted: Int,
+    /** Steps that threw and will be repeated by a later pass. */
+    val failedSteps: Int,
+)
+
+/**
+ * The headless composition of the accepted engines. Construct exactly one per process and database.
+ *
+ * It owns the single poll consumer, the outbound drain, lifecycle recovery and cleanup, deferred
+ * reprocessing and notifications. Foreground use is [start]/[stop]; background use is [sync]. All
+ * state that must survive process death is in the database, so a new instance resumes from it
+ * without resetting retry budgets. Call [onLocalChange] after a user action and [onPublished] after
+ * publishing a contact or route. Nothing here logs.
+ */
+class ChatRuntime(private val deps: RuntimeDependencies) {
+    private val chat = deps.chat
+    private val timing = deps.timing
+    private val transports = TransportCache(deps.credentials, deps.transports)
+    @Volatile private var cachedIdentity: String? = null
+    private val lifecycleStore = RoomLifecycleStore(chat)
+    private var cached: Binding? = null
+
+    private val polling = Mutex()
+    private val maintaining = Mutex()
+    private val controlling = Mutex()
+    private var foreground: Job? = null
+    private val workWake = Channel<Unit>(Channel.CONFLATED)
+    private val pollWake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var maintenanceRequested = true
+    private var picturesSwept = false
+
+    private val engine = OutboundEngine(
+        RoomOutboundStore(chat, ::localIdentity),
+        ActiveTransport(::binding),
+        E2eeOutboundSealer(deps.e2ee),
+        createChatCodec(),
+        deps.clock,
+    )
+
+    private val lifecycleEngine = LifecycleEngine(
+        lifecycleStore,
+        E2eeTrustRevoker(deps.e2ee),
+        PairingRouteSessions(::coordinatorFor),
+        { serverId -> chat.transportDao().server(serverId)?.let(transports::transport) },
+        engine::abandon,
+        engine::queueProfile,
+        deps.clock,
+    )
+
+    /** The one outbound engine of this database. */
+    val outbound: OutboundEngine
+        get() = engine.also { ready() }
+
+    val lifecycle: LifecycleEngine
+        get() = lifecycleEngine.also { ready() }
+
+    val pictures = LocalPictures(chat, deps.picturesDirectory)
+
+    val notifications = MessageNotifications(chat, deps.notifications, deps.notificationMarks)
+
+    /** The one pairing coordinator of the current enrollment; do not keep it across enrollment. */
+    fun pairing(): PairingCoordinator = binding().coordinator
+
+    /** Deferred custody held and losses the user has not acknowledged, or null without enrollment. */
+    fun deferredStatus(): DeferredStatus? = binding().acceptor?.deferredStatus()
+
+    fun identityLost(): Boolean = chat.installation()?.identityStatus == IdentityStatus.Lost
+
+    /** A null result of [binding] parts means that enrollment or its credential is unavailable. */
+    @Synchronized
+    private fun binding(): Binding {
+        val server = chat.transportDao().activeServer()
+        val origin = server?.origin.orEmpty()
+        val usable = server?.takeIf { it.enrollmentState == ServerState.Active }
+        val transport = usable?.let(transports::transport)
+        val endpoint = transport?.let { uuid(usable.defaultEndpoint) }
+        cached?.let {
+            if (it.serverId == server?.id && it.origin == origin && it.endpoint == endpoint &&
+                it.transport === transport
+            ) return it
+        }
+        val routes = if (transport != null && endpoint != null) {
+            PairingRouteCoordinator(transport, endpoint, origin)
+        } else {
+            null
+        }
+        val acceptor = endpoint?.let { InboundAcceptor(chat, deps.e2ee, it, nowMs = deps.clock) }
+        val dispatcher = if (acceptor != null) {
+            InboundDispatcher(transport, PeerEvents(acceptor, deps.e2ee, engine))
+        } else {
+            null
+        }
+        val coordinator = PairingCoordinator(chat, deps.e2ee, deps.keyProtector, deps.pairingClock, origin, routes)
+        return Binding(server?.id, origin, endpoint, transport, acceptor, dispatcher, coordinator)
+            .also { cached = it }
+    }
+
+    /**
+     * A retired origin gets no coordinator: a second one over the same sessions would race the
+     * first. Its session cleanup stays outstanding and visible.
+     */
+    private fun coordinatorFor(origin: String?): PairingCoordinator? {
+        val current = binding()
+        return current.coordinator.takeIf { origin == null || origin == current.origin }
+    }
+
+    /**
+     * True while the identity is usable. Also loads its ID here, outside any app transaction: the
+     * engines ask for it inside theirs, where the E2EE engine cannot be loaded.
+     */
+    private fun ready(): Boolean {
+        if (chat.installation()?.identityStatus != IdentityStatus.Available) return false
+        try {
+            localIdentity()
+        } catch (_: Exception) {
+            return false // temporarily unavailable; repeated by the next pass
+        }
+        return true
+    }
+
+    private fun localIdentity(): String =
+        cachedIdentity ?: deps.e2ee.fingerprintHex().also { cachedIdentity = it }
+
+    // Work
+
+    /** Recovery, cleanup, route checks, deferred reprocessing and notifications. */
+    suspend fun maintain(): MaintenanceReport? = withContext(deps.io) {
+        maintaining.withLock {
+            maintenanceRequested = false
+            if (!ready()) return@withLock null
+            val current = binding()
+            var failed = 0
+            suspend fun <T> step(fallback: T, block: suspend () -> T): T = try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed++
+                fallback
+            }
+            // Order matters: routes are given up and revoked before any route is retried.
+            step(Unit) { lifecycleEngine.recover() }
+            step(0) { lifecycleEngine.runCleanup() }
+            val allowed = step(false) { pendingRoutesGivenUp() }
+            val revoked = step(0) { detectRevokedLinks(current) }
+            step(Unit) { retryPairingCleanup(current) }
+            val established = if (allowed) step(0) { retryRoutes(current) } else 0
+            val deferred = step(0) { current.acceptor?.reprocessDeferred()?.accepted ?: 0 }
+            step(0) { lifecycleEngine.publishOwnName() }
+            step(Unit) { mergeDelivered() }
+            step(Unit) { notifications.publish() }
+            if (!picturesSwept) step(Unit) { pictures.sweep().also { picturesSwept = true } }
+            MaintenanceReport(allowed, established, revoked, deferred, failed)
+        }
+    }
+
+    /** Call after a contact or route was published: releases deferred input and queues follow-ups. */
+    suspend fun onPublished() {
+        maintain()
+        onLocalChange()
+    }
+
+    /** Call after a send, retry, lifecycle action or setting change. Does not block on work. */
+    fun onLocalChange() {
+        maintenanceRequested = true
+        workWake.trySend(Unit)
+        pollWake.trySend(Unit)
+        if (foreground?.isActive != true) deps.scheduler.scheduleIn(0)
+    }
+
+    /** Submits what is due. Without a usable enrollment nothing is attempted or counted. */
+    suspend fun drain() = withContext(deps.io) {
+        if (ready() && binding().transport != null) engine.drain()
+    }
+
+    /**
+     * One poll by the single poll owner. Null when nothing can be polled, or when another poll is
+     * already running.
+     */
+    suspend fun receive(waitSeconds: Int): PollReport? = withContext(deps.io) {
+        if (!polling.tryLock()) return@withContext null
+        val report = try {
+            if (!ready()) null else binding().dispatcher?.pollOnce(waitSeconds)
+        } finally {
+            polling.unlock()
+        }
+        when {
+            report == PollReport.IdentityLost -> deps.scheduler.cancel()
+            report is PollReport.Processed && report.deliveries.any { it.acknowledged } -> {
+                mergeDelivered()
+                notifications.publish()
+                workWake.trySend(Unit)
+            }
+        }
+        report
+    }
+
+    /** One bounded background pass, then the next one is scheduled. */
+    suspend fun sync() = withContext(deps.io) {
+        maintain()
+        var seen = 0
+        for (round in 0 until timing.backgroundPollRounds) {
+            val report = receive(0) as? PollReport.Processed ?: break
+            val more = report.deliveries.any { it.acknowledged } || report.deliveries.size > seen
+            seen = report.deliveries.size
+            if (!more) break
+        }
+        drain()
+        schedule()
+    }
+
+    /** Registers the periodic job and a job for the earliest persisted deadline. */
+    suspend fun schedule() = withContext(deps.io) {
+        if (identityLost() || chat.transportDao().activeServer() == null &&
+            lifecycleStore.transaction { lifecycleStore.jobs() }.isEmpty()
+        ) {
+            deps.scheduler.cancel()
+            return@withContext
+        }
+        deps.scheduler.ensurePeriodic()
+        val due = nextDueMs() ?: return@withContext
+        deps.scheduler.scheduleIn(maxOf(timing.jobFloorMs, due - deps.clock()))
+    }
+
+    /** The earliest persisted deadline of outbound or cleanup work, or null. Past means now. */
+    private fun nextDueMs(): Long? {
+        val now = deps.clock()
+        val outbox = chat.outboxDao()
+        val due = mutableListOf<Long>()
+        // Without a client nothing can be submitted, so it must not keep waking the process.
+        if (binding().transport != null) {
+            outbox.runnable(Long.MAX_VALUE, 1).firstOrNull()?.let { due += it.nextAttemptAtMs ?: now }
+            outbox.pendingReceipts(Long.MAX_VALUE, 1).firstOrNull()?.let { due += it.nextAttemptAtMs ?: now }
+        }
+        lifecycleStore.transaction { lifecycleStore.jobs() }
+            .filter { it.nextAttemptAtMs != CleanupJob.PARKED }
+            .forEach { due += it.nextAttemptAtMs ?: now }
+        return due.minOrNull()
+    }
+
+    // Foreground
+
+    /** Starts foreground long polling, draining and maintenance. Repeated calls are ignored. */
+    suspend fun start() = controlling.withLock {
+        if (foreground?.isActive == true) return@withLock
+        maintenanceRequested = true
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + deps.io)
+        scope.launch { workLoop() }
+        scope.launch { pollLoop() }
+        foreground = job
+    }
+
+    /** Cancels foreground work and waits for it. Persisted work is handed to the scheduler. */
+    suspend fun stop() = controlling.withLock {
+        val job = foreground ?: return@withLock
+        job.cancelAndJoin()
+        foreground = null
+        isolated { schedule() }
+    }
+
+    /** [stop], then closes every relay client. The instance can still be started again. */
+    suspend fun shutdown() {
+        stop()
+        synchronized(this) {
+            cached = null
+            transports.close()
+        }
+    }
+
+    private suspend fun CoroutineScope.workLoop() {
+        var maintainedAt: Long? = null
+        while (isActive) {
+            var wait = timing.maintenanceIntervalMs
+            isolated {
+                val last = maintainedAt
+                // A clock set backwards must not stall maintenance.
+                if (maintenanceRequested || last == null ||
+                    deps.clock() - last !in 0 until timing.maintenanceIntervalMs
+                ) {
+                    maintain()
+                    maintainedAt = deps.clock()
+                }
+                if (!identityLost()) {
+                    drain()
+                    nextDueMs()?.let { wait = (it - deps.clock()).coerceIn(timing.drainFloorMs, wait) }
+                }
+            }
+            withTimeoutOrNull(wait) { workWake.receive() }
+        }
+    }
+
+    private suspend fun CoroutineScope.pollLoop() {
+        var backoff = 0L
+        while (isActive) {
+            var pause: Long
+            var report: PollReport? = null
+            var failed = false
+            try {
+                report = receive(timing.pollWaitSeconds)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed = true
+            }
+            ensureActive()
+            when {
+                report == PollReport.IdentityLost -> return
+                report is PollReport.Processed && report.deliveries.any { it.acknowledged } -> {
+                    backoff = 0
+                    continue
+                }
+                report is PollReport.Processed && report.deliveries.isEmpty() -> {
+                    backoff = 0
+                    pause = timing.pollFloorMs
+                }
+                else -> {
+                    // Retained packets come back at once, so they are polled ever more slowly.
+                    backoff = (backoff * 2).coerceIn(timing.pollFloorMs, timing.pollBackoffMaxMs)
+                    pause = backoff
+                }
+            }
+            val hinted = (report as? PollReport.PollFailed)?.retryAfterSeconds?.coerceIn(0, 31_536_000)
+            if (hinted != null) pause = maxOf(pause, hinted * 1_000)
+            // A server's hint is not cut short by local changes.
+            if (hinted != null && !failed) delay(pause) else withTimeoutOrNull(pause) { pollWake.receive() }
+        }
+    }
+
+    private suspend fun isolated(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Durable state is unchanged or partly advanced; the next pass repeats the work.
+        }
+    }
+
+    // Wiring
+
+    /** True once no committed disable still has pending routes to give up. */
+    private fun pendingRoutesGivenUp(): Boolean = lifecycleStore.transaction { lifecycleStore.jobs() }.none {
+        !it.routesGivenUp && (
+            it.kind == CleanupKind.RouteSessions || it.kind == CleanupKind.PeerSessions ||
+                it.kind == CleanupKind.ServerSessions
+            )
+    }
+
+    /** Reports active routes of this server whose link the relay no longer lists. */
+    private suspend fun detectRevokedLinks(current: Binding): Int {
+        val transport = current.transport ?: return 0
+        // Read before listing, so a route published meanwhile is not judged by an older list.
+        val routes = chat.installationDao().activeContacts()
+            .mapNotNull { chat.transportDao().activeRoute(it.id) }
+            .filter {
+                it.status == RouteState.Active && it.serverId == current.serverId &&
+                    it.localEndpoint == current.endpoint.toString()
+            }
+        if (routes.isEmpty()) return 0
+        val listed = (transport.listLinks() as? TransportResult.Ok)?.value ?: return 0
+        val live = listed.mapTo(HashSet()) { it.id.toString() }
+        return routes.count { it.linkId !in live && lifecycleEngine.linkRevoked(it.linkId) }
+    }
+
+    /** Finishes what cancelled or abandoned pairing sessions of this origin still own. */
+    private suspend fun retryPairingCleanup(current: Binding) {
+        if (current.transport == null) return
+        for (session in current.coordinator.recoverPending().cleanupPending) {
+            if (session.origin == current.origin) current.coordinator.retryCleanup(session.id)
+        }
+    }
+
+    /** Retries routes only for published, unblocked contacts, so a verified route can be recorded. */
+    private suspend fun retryRoutes(current: Binding): Int {
+        if (current.transport == null) return 0
+        val coordinator = current.coordinator
+        var established = 0
+        for (session in coordinator.recoverPending().routePending) {
+            if (session.mode == PairingMode.RouteOnly || session.origin != current.origin) continue
+            val peer = session.expectedPeerIdentityId ?: continue
+            val contact = chat.installationDao().contactByActiveIdentity(peer)
+            if (contact == null || contact.blocked) continue
+            val result = coordinator.retryPairingRoute(session.id)
+            if (result is PairingResult.Ok && !result.session.needsRoute()) established++
+        }
+        return established
+    }
+
+    /**
+     * Finishes outbox items whose delivery the inbound side has recorded. Derived from stored
+     * evidence, so it also covers receipts accepted from deferred custody or before a crash.
+     */
+    private fun mergeDelivered() {
+        for (contact in chat.installationDao().activeContacts()) {
+            val peer = contact.activeIdentityId ?: continue
+            for (item in chat.outboxDao().outboxFor(peer, "Message")) {
+                if (item.state == OutboxState.Terminal) continue
+                val id = uuid(item.dedupeKey) ?: continue
+                val evidence = chat.messageDao().message(peer, localIdentity(), item.dedupeKey)?.evidence ?: continue
+                if (evidence == Evidence.PeerAccepted || evidence == Evidence.Read) {
+                    engine.onDeliveryReceipt(peer, id, evidence == Evidence.Read)
+                }
+            }
+        }
+    }
+
+    private fun uuid(value: String?): UUID? =
+        try { value?.let(UUID::fromString) } catch (_: IllegalArgumentException) { null }
+}
