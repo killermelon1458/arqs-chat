@@ -223,4 +223,21 @@ class PairingRouteFlowTest {
             }
         }
     }
+
+    @Test
+    fun aLinkAlreadyRecordedForAnotherContactIsNotRecordedAgain() {
+        val (bobPaired, _) = approveBoth()
+        publishContact(bob, alice, bobPaired)
+        val link = RouteLink(UUID.randomUUID(), alice.transport!!.endpoint, bob.transport!!.endpoint, true)
+        relay.links += link
+        bob.chatStore.transportDao().insertRoute(us.voidpoint.arqs.chat.runtime.storage.RouteEntity(
+            id = "other-row", linkId = link.id.toString(), contactId = "someone-else",
+            serverId = bob.chatStore.transportDao().activeServer()!!.id, localEndpoint = "a", remoteEndpoint = "b",
+            status = us.voidpoint.arqs.chat.runtime.storage.RouteState.Active, generation = 0,
+            activeKey = "someone-else", createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
+        ))
+        assertEquals(ErrorCode.PairingMismatch, bob.routeResult(bobPaired).rejected().code)
+        assertNull(activeRoute(bob))
+        assertEquals(Route.Pending, bob.session(bobPaired).route)
+    }
 }

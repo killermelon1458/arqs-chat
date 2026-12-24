@@ -24,6 +24,11 @@ import us.voidpoint.arqs.chat.runtime.storage.PairingState
 import us.voidpoint.arqs.chat.runtime.storage.Trust
 import us.voidpoint.arqs.e2ee.RelationshipId
 import us.voidpoint.arqs.e2ee.store.RelationshipState
+import us.voidpoint.arqs.chat.runtime.storage.RouteEntity
+import us.voidpoint.arqs.chat.runtime.storage.RouteState
+import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
+import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
+import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import java.util.UUID
 
 /** Authenticated route-only repair (plan step 10), with the review gate enabled for tests only. */
@@ -233,6 +238,25 @@ class PairingRouteOnlyTest {
         assertFalse(relay.links.isNotEmpty())
     }
 
+    private fun publishServer(party: TestParty) = party.chatStore.transportDao().insertServer(ServerEntity(
+        origin = TEST_ORIGIN, enrollmentMode = ServerEnrollmentMode.Public, enrollmentState = ServerState.Active,
+        credentialRef = "ref", nodeEndpoint = null, defaultEndpoint = null, activeKey = TEST_ORIGIN,
+        createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
+    ))
+
+    /** One complete repair; returns bob's and alice's active route rows. */
+    private fun repair(): Pair<RouteEntity, RouteEntity> {
+        val bobApproved = approve(bob, bob.import(alice.export(offer())), alice).ok()
+        bob.routeResult(bobApproved).ok()
+        val aliceApproved = approve(alice, alice.import(bob.export(bobApproved)), bob).ok()
+        assertEquals(Route.Active, alice.routeResult(aliceApproved).ok().route)
+        return bob.chatStore.transportDao().activeRoute(bobContact)!! to
+            alice.chatStore.transportDao().activeRoute(aliceContact)!!
+    }
+
+    private fun retire(party: TestParty, row: RouteEntity) =
+        party.chatStore.transportDao().retireRoute(row.id, 2, 2)
+
     @Test
     fun trustedChannelApprovesAPastedOfferWithoutComparison() {
         val pasted = bob.import(alice.export(offer()), PairingSource.Paste)
@@ -253,5 +277,38 @@ class PairingRouteOnlyTest {
             assertEquals(method.name, ErrorCode.PairingMismatch, result.rejected().code)
         }
         assertEquals(0, bob.transport!!.redeemCalls)
+    }
+
+    @Test
+    fun generationContinuesAfterARetiredRouteAndTheOldLinkIsNotAdopted() {
+        publishServer(alice)
+        publishServer(bob)
+        val (bobFirst, aliceFirst) = repair()
+        assertEquals(0L, bobFirst.generation)
+        retire(bob, bobFirst)
+        retire(alice, aliceFirst)
+        assertEquals("revocation is still outstanding", 1, relay.links.size)
+
+        val (bobSecond, aliceSecond) = repair()
+        assertEquals(1L, bobSecond.generation)
+        assertEquals(1L, aliceSecond.generation)
+        assertTrue(bobSecond.linkId != bobFirst.linkId)
+        assertEquals(bobSecond.linkId, aliceSecond.linkId)
+        assertTrustUntouched()
+    }
+
+    @Test
+    fun aRouteThatCameAndWentMakesAnEarlierRepairStale() {
+        val review = bob.import(alice.export(offer()), PairingSource.Camera)
+        publishServer(bob)
+        val row = RouteEntity(
+            id = "row", linkId = UUID.randomUUID().toString(), contactId = bobContact,
+            serverId = bob.chatStore.transportDao().activeServer()!!.id, localEndpoint = "a", remoteEndpoint = "b",
+            status = RouteState.Active, generation = 0, activeKey = bobContact, createdAtMs = 1, updatedAtMs = 1,
+            retiredAtMs = null,
+        )
+        bob.chatStore.transportDao().insertRoute(row)
+        retire(bob, row)
+        assertEquals(ErrorCode.RouteUnavailable, approve(bob, review, alice).rejected().code)
     }
 }

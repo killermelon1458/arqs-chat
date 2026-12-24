@@ -147,4 +147,21 @@ class PairingTrustTest {
             ) is PairingResult.Rejected,
         )
     }
+
+    @Test
+    fun anUnfinishedApprovalDoesNotAdoptAnotherSessionsRelationship() {
+        val stalled = bob.import(invitation())
+        val other = bob.import(invitation())
+        // The durable state left by a crash after recording intent and before the engine call.
+        bob.coordinator.store.save(stalled.copy(approval = ApprovalIntent(null, null, emptySet())))
+        val paired = approve(bob, other, TrustMethod.TrustedChannel).ok()
+        assertEquals(
+            ErrorCode.ReplacementRequired, approve(bob, stalled, TrustMethod.TrustedChannel).rejected().code,
+        )
+        bob.coordinator.discardPending(stalled.id).ok()
+        assertEquals(
+            listOf(paired.relationshipId),
+            bob.e2ee.relationships().filter { it.state == RelationshipState.ACTIVE }.map { it.relationshipId },
+        )
+    }
 }

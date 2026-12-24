@@ -48,7 +48,7 @@ class PairingCleanupTest {
         alice.coordinator.cancelPairing(start.id).ok()
         assertEquals(InvitationState.CANCELLED, alice.e2ee.listInvitations().single().state)
         assertEquals(
-            ErrorCode.PairingMismatch,
+            ErrorCode.Cancelled,
             alice.coordinator.importPairing(response, us.voidpoint.arqs.chat.contract.PairingSource.Paste)
                 .rejected().code,
         )

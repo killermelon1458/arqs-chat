@@ -115,6 +115,8 @@ data class PairingSession(
     val strayLinkIds: Set<String> = emptySet(),
     /** Route-only: the existing contact whose route is being repaired. */
     val contactId: String? = null,
+    /** Route-only: the contact's active route row when the session began, if any. */
+    val contactRouteId: String? = null,
     /** How the user chose to trust the peer. Set only by an explicit approval. */
     val trustMethod: TrustMethod? = null,
     /** Withdrawn, but the local invitation or owned relationship still has to be released. */

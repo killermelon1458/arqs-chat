@@ -28,7 +28,8 @@ sealed interface RouteCheck {
  * Exact ARQS link issuance, redemption and verification over [TransportPort]. Stateless: callers
  * persist what they need. [origin] is the origin the transport's client is bound to and
  * [localEndpoint] the enrolled endpoint it acts for. The link-binding and re-listing sequence
- * follows Pumping Tracker's `PreviewRelayFactory` at 0b679ab, without its runtime.
+ * follows Pumping Tracker's `PreviewRelayFactory` at 0b679ab, without its runtime, including its
+ * refusal to adopt a link that is waiting to be revoked.
  */
 class PairingRouteCoordinator(
     private val transport: TransportPort,
@@ -44,14 +45,19 @@ class PairingRouteCoordinator(
     /** Active links as the relay reports them. */
     suspend fun links(): TransportResult<List<RouteLink>> = transport.listLinks()
 
-    /** Confirms the exact link; [expectedLinkId] pins a previously verified link. */
-    suspend fun verify(remote: UUID, expectedLinkId: UUID? = null): RouteCheck {
+    /**
+     * Confirms the exact link; [expectedLinkId] pins a previously verified link and [excluded]
+     * links are never accepted.
+     */
+    suspend fun verify(remote: UUID, expectedLinkId: UUID? = null, excluded: Set<UUID> = emptySet()): RouteCheck {
         if (remote == localEndpoint) return RouteCheck.Failed(TransportFailure.Invalid)
         val links = when (val listed = transport.listLinks()) {
             is TransportResult.Ok -> listed.value
             is TransportResult.Failed -> return RouteCheck.Failed(listed.kind)
         }
-        val matches = links.filter { binds(it, remote) && (expectedLinkId == null || it.id == expectedLinkId) }
+        val matches = links.filter {
+            binds(it, remote) && it.id !in excluded && (expectedLinkId == null || it.id == expectedLinkId)
+        }
         return when (matches.size) {
             0 -> RouteCheck.NotLinked
             1 -> RouteCheck.Verified(matches.single(), redeemed = false)
@@ -64,19 +70,24 @@ class PairingRouteCoordinator(
      * resolved by listing again, never by redeeming again within the same call.
      * [beforeRedeem] runs immediately before the one mutating call and may veto it.
      */
-    suspend fun redeem(code: String, remote: UUID, beforeRedeem: () -> Boolean = { true }): RouteCheck {
-        val existing = verify(remote)
+    suspend fun redeem(
+        code: String,
+        remote: UUID,
+        excluded: Set<UUID> = emptySet(),
+        beforeRedeem: () -> Boolean = { true },
+    ): RouteCheck {
+        val existing = verify(remote, excluded = excluded)
         if (existing != RouteCheck.NotLinked) return existing
         if (!beforeRedeem()) return RouteCheck.NotLinked
         return when (val result = transport.redeemLink(code, localEndpoint)) {
             is TransportResult.Ok -> {
                 if (!binds(result.value, remote)) return RouteCheck.Mismatched(result.value.id)
-                when (val confirmed = verify(remote, result.value.id)) {
+                when (val confirmed = verify(remote, result.value.id, excluded)) {
                     is RouteCheck.Verified -> confirmed.copy(redeemed = true)
                     else -> confirmed
                 }
             }
-            is TransportResult.Failed -> when (val after = verify(remote)) {
+            is TransportResult.Failed -> when (val after = verify(remote, excluded = excluded)) {
                 RouteCheck.NotLinked -> RouteCheck.Failed(result.kind)
                 else -> after
             }
