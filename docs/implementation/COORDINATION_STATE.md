@@ -16,20 +16,13 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the G
 
 One worker per task in its own worktree, separate read-only reviewer, coordinator reruns the full gate on the merged tree, then integrates and pushes. At most two implementation workers. Serialize Gradle: `flock $HOME/.gradle/arqs-chat.lock ./gradlew --offline --no-daemon --max-workers=1 -ParqsMaven="$CHAT_MAVEN" ...` with JDK `~/.local/share/arqs-chat/jdk-21`, SDK `~/Android/Sdk`, Maven `.arqs-maven` in the main checkout. Logs: `$HOME/logs/arqs-chat/`. Task and `coordinator/*` worktrees under `$HOME/git-worktrees/` are preserved.
 
-## Waiting on the owner
+## Current assignment
 
-| Topic | Question | Recommendation | Where |
-| --- | --- | --- | --- |
-| Inbound loss | Extend 24 h deferral to at least the 7-day TTL? | Yes | `tasks/IN.md` |
-| Inbound loss | One resend before expiry after hearing from the recipient? | Yes | `tasks/IN.md` |
-| Inbound loss | Quota or clock refusal: drop but show it? | Yes for V1 | `tasks/IN.md` |
-| Inbound loss | App custody for unpublished peers? | Yes, per-contact cap, 7 days | `tasks/IN.md` |
-| Inbound | Pending route: keep holding unacknowledged? | Yes | `tasks/IN.md` |
-| ARQS | Request an inbox cursor or defer operation? | Yes, follow-up | IN-R2 |
-| Route repair | Seven design decisions | See table | `PAIR_R5_DESIGN.md` |
-| Pairing spec | Discard after a route attempt is now refused | Amend spec | `tasks/PAIR-R3.md` |
-| Lost key | Allow explicit quarantine after repeated confirmed failures? | Yes | `tasks/PAIR-R4.md` |
-| Activation | UI work and Compose pins; devices for INT | Owner's call | registry |
+Agent Exchange `projects/arqs-chat/implementation-orchestration/followups/2026-12-24-owner-decisions-and-next-work.md` at `dd49b5c` (owner-triggered). It records the owner's answers to all open decisions; they are now in the canonical documents. Publish reports under that job's `responses/`.
+
+Order: record decisions; signed test build and smoke test on both phones; UI; IN-FIX; PAIR-R4 lost-key quarantine; PAIR-R5 design, review, implementation; INT cases that are not blocked.
+
+Devices (only these): `8e760c22` Galaxy S7, Android 8.0 (API 26); `R5CR3050Z7T` Galaxy S21, Android 14 (API 34). Allowed actions and prohibitions are in the assignment. Emulators are allowed; none is installed.
 
 ## WIREUP and integration obligations
 

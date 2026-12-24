@@ -1,6 +1,6 @@
 # PAIR-R5 route repair design (proposal)
 
-**Status:** Proposed 2026-12-24 by a read-only design agent. Not approved, not reviewed, not implemented. Route-only stays disabled. Requirements remain in [PAIR-R5](tasks/PAIR-R5.md).
+**Status:** Proposed 2026-12-24 by a read-only design agent. Owner decisions recorded 2026-12-24 (see the last section). Design revision and independent review pending; not implemented. Route-only stays disabled. Requirements remain in [PAIR-R5](tasks/PAIR-R5.md).
 
 ## Basis in pinned E2EE `8c83d1a`
 
@@ -41,7 +41,7 @@ Expired: terminal, new offer. Lost redemption reply: list first, otherwise stay 
 
 Published contact and server row on both sides, unpublished-session recovery, ownerless-trust resolution, stable route generations. `contact.updatedAtMs` is part of the stale check, so agree what bumps it. R4 is not a prerequisite.
 
-## Open owner decisions
+## Owner decisions
 
 | # | Decision | Recommendation |
 | --- | --- | --- |
@@ -49,6 +49,8 @@ Published contact and server row on both sides, unpublished-session recovery, ow
 | 2 | Keep trust-method selection for repair | Keep (specification requires it) |
 | 3 | Responder approves the offer before the link ID exists; offerer approves it in the response | Accept |
 | 4 | Repair response is shown only after networking (differs from I3) | Accept |
-| 5 | Revoke the replaced link after promotion | Yes, only that contact's previous link |
+| 5 | Revoke the replaced link | **Amended:** not on promotion. Keep it until authenticated traffic from that contact arrives over the new link, then revoke only that contact's previous link. Block, disconnect and remove still revoke all the contact's links at once |
 | 6 | Possible orphan link if the response is never imported | Accept; next repair adopts it |
 | 7 | Lifetime and clock skew | 10 minutes and 2 minutes |
+
+Decisions 1, 2, 3, 4, 6 and 7 are approved as recommended (2026-12-24). For decision 5 the design must define what happens when the confirming traffic never arrives, including restart, repeated repair and bounded cleanup. If it conflicts with the one-active-route rule or another invariant, stop that item and report options. `routeOnlyEnabled` stays false until the release gate passes.

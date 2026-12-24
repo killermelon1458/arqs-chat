@@ -22,8 +22,9 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Accepted (development) · `a6c0da22e327971415c7a41edb6dd238e674b47f`, integrated at `fa79a12a59663e368a1ef88cb6693486f9510b51` | Independent review; coordinator gate on the merged tree (3 contract, 86 core, 238 runtime) |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Accepted (development) · `c008d2479b71679efde6f7003f383d167dcc6dd6`, integrated at `ad71b72b8177d56882be7d1f864bccd2d0be4eff` | Independent review; coordinator gate (3 contract, 92 core, 259 runtime); conditions LIFE-R1 to R3 open |
 | [RT](RT.md) | LIFE | Accepted (development) · `0745271f02c05301a342911e5c9caf27a71d4541`, integrated at `cd237c048987cef4ba56fd00953eb7af5ea35fdd` | Independent review; coordinator gate on the merged tree (3 contract, 94 core, 323 runtime); no device case run |
-| [INT](INT.md) | RT, NETQ | Blocked · device authorization | Coordinator; independent security and device review |
-| [UI](UI.md) | FND | Blocked · owner UI activation and Compose build pins | Claude; UI and accessibility review |
+| [INT](INT.md) | RT, NETQ | In progress · emulator and two-phone testing authorized 2026-12-24; smoke test first | Coordinator; independent security and device review |
+| [IN-FIX](IN-FIX.md) | IN, OUT | In progress · owner decisions on loss and early resend | Claude worker; independent durability review |
+| [UI](UI.md) | FND (fake), PAIR (view contract) | Ready · activated 2026-12-24; starts after the device test build lands | Claude UI and accessibility reviewer |
 | [WIREUP](WIREUP.md) | UI, INT | Blocked · prerequisites | Coordinator; independent app and security review |
 
 ## Coordinator worktree workflow

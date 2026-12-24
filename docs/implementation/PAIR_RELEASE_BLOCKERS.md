@@ -17,8 +17,8 @@ Keep this register current when corrections are assigned, validated, independent
 
 | ID | Release blocker | Current disposition |
 | --- | --- | --- |
-| IN-R1 | Silent or unrecoverable loss after transport ACK: the 24-hour deferral window is shorter than the 7-day TTL, quota and clock refusals discard with only a count, no UI shows that count, and recovery relies on sender retry. The owner does not accept this as a delivery guarantee. | Open. Loss is recorded; needs the owner decisions in `tasks/IN.md`. |
-| IN-R2 | 200 or more retained packets can hide every newer packet, because the ARQS inbox has no cursor. | Open. Needs an ARQS cursor or defer operation, or an approved custody policy for unpublished peers. Server switch and peer-revoked links now retain rather than reject, adding to this. |
+| IN-R1 | Silent or unrecoverable loss after transport ACK: the deferral window is shorter than the TTL, quota and clock refusals discard with only a count, and no UI shows it. | Open. Owner decisions recorded 2026-12-24; correction is task IN-FIX; showing losses needs UI and WIREUP. |
+| IN-R2 | 200 or more retained packets can hide every newer packet, because the ARQS inbox has no cursor. | Open. Needs an ARQS cursor or defer operation, or an approved custody policy for unpublished peers. Server switch and peer-revoked links now retain rather than reject, adding to this. Owner approved bounded unpublished-peer custody (IN-FIX) and a cursor/defer proposal. |
 
 ## Lifecycle release blockers (from LIFE review)
 
