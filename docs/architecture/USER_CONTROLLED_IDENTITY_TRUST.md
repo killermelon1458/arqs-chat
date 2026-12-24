@@ -34,6 +34,8 @@ When a user confirms that they directly scanned another person's device, the app
 
 When a user receives an artifact through an external communication channel, the user may choose to trust that channel and approve the associated identity.
 
+Independent comparison of the full cryptographic fingerprint remains an available trust-establishment method, but it is not mandatory solely because an artifact arrived remotely. Regardless of the selected method, the user must receive clear information and explicitly approve; receiving or importing an artifact never establishes trust.
+
 The application should clearly communicate what the user is approving without unnecessarily restricting legitimate trust-establishment methods.
 
 The inability to independently authenticate a person's real-world identity is not, by itself, a defect in this architecture.
