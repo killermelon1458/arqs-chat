@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.core.ports
 
+import java.time.Instant
 import java.util.UUID
 
 data class RouteLink(val id: UUID, val from: UUID, val to: UUID, val bidirectional: Boolean)
@@ -21,6 +22,9 @@ data class CarrierPacket(
 
 data class Delivery(val id: UUID, val packet: CarrierPacket)
 enum class Submission { Accepted, Duplicate }
+
+/** [expiresAt] is the server-reported packet expiry, when the server supplied one. */
+data class SubmissionReceipt(val result: Submission, val expiresAt: Instant?)
 enum class TransportFailure { Invalid, Oversize, Unauthorized, NotFound, Conflict, RateLimited, Temporary, Uncertain }
 
 sealed interface TransportResult<out T> {
@@ -30,7 +34,7 @@ sealed interface TransportResult<out T> {
 
 /** One client for an enrolled node, with authenticated origin bound at construction. */
 interface TransportPort {
-    suspend fun submit(packet: CarrierPacket): TransportResult<Submission>
+    suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt>
     suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>>
     suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit>
     suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer>

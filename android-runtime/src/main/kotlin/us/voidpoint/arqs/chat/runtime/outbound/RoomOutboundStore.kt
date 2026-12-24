@@ -1,0 +1,299 @@
+package us.voidpoint.arqs.chat.runtime.outbound
+
+import java.util.UUID
+import us.voidpoint.arqs.chat.contract.ErrorCode
+import us.voidpoint.arqs.chat.contract.Evidence
+import us.voidpoint.arqs.chat.contract.SendStatus
+import us.voidpoint.arqs.chat.core.outbound.OutboundItem
+import us.voidpoint.arqs.chat.core.outbound.OutboundKind
+import us.voidpoint.arqs.chat.core.outbound.OutboundMessage
+import us.voidpoint.arqs.chat.core.outbound.OutboundPacket
+import us.voidpoint.arqs.chat.core.outbound.OutboundPath
+import us.voidpoint.arqs.chat.core.outbound.OutboundState
+import us.voidpoint.arqs.chat.core.outbound.OutboundStore
+import us.voidpoint.arqs.chat.core.outbound.PacketOrigin
+import us.voidpoint.arqs.chat.core.outbound.PathResult
+import us.voidpoint.arqs.chat.core.outbound.ReceiptProgress
+import us.voidpoint.arqs.chat.core.outbound.ReceiptRequest
+import us.voidpoint.arqs.chat.core.ports.ChatContent
+import us.voidpoint.arqs.chat.core.ports.CodecLimits
+import us.voidpoint.arqs.chat.core.ports.CodecResult
+import us.voidpoint.arqs.chat.core.wire.createChatCodec
+import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.Direction
+import us.voidpoint.arqs.chat.runtime.storage.Evidence as StoredEvidence
+import us.voidpoint.arqs.chat.runtime.storage.IncomingMessage
+import us.voidpoint.arqs.chat.runtime.storage.MessageEntity
+import us.voidpoint.arqs.chat.runtime.storage.MessageInsertion
+import us.voidpoint.arqs.chat.runtime.storage.OutboxAttemptEntity
+import us.voidpoint.arqs.chat.runtime.storage.OutboxItemEntity
+import us.voidpoint.arqs.chat.runtime.storage.OutboxKind
+import us.voidpoint.arqs.chat.runtime.storage.OutboxState
+import us.voidpoint.arqs.chat.runtime.storage.ReceiptKind
+import us.voidpoint.arqs.chat.runtime.storage.ReceiptState
+import us.voidpoint.arqs.chat.runtime.storage.RouteState
+import us.voidpoint.arqs.chat.runtime.storage.SendStatus as StoredStatus
+import us.voidpoint.arqs.chat.runtime.storage.ServerState
+import us.voidpoint.arqs.chat.runtime.storage.StorageIds
+import us.voidpoint.arqs.chat.runtime.storage.Trust
+
+private const val TEXT_TYPE = "text.v1"
+
+/**
+ * [OutboundStore] over the shared Room database. [localIdentity] is the local full identity in
+ * hex, the sender scope of every outgoing message. Calls block; keep them off the main thread.
+ */
+class RoomOutboundStore(
+    private val chat: ChatStore,
+    private val localIdentity: () -> String,
+) : OutboundStore {
+    private val app get() = chat.installationDao()
+    private val messages get() = chat.messageDao()
+    private val outbox get() = chat.outboxDao()
+    private val transport get() = chat.transportDao()
+
+    override fun <T> transaction(block: () -> T): T = chat.inTransaction(block)
+
+    override fun path(conversationId: UUID): PathResult {
+        val contact = app.conversation(conversationId.toString())?.let { app.contact(it.contactId) }
+            ?: return permanent(ErrorCode.Invalid)
+        val identity = contact.activeIdentityId
+        if (identity == null || contact.retiredAtMs != null) return permanent(ErrorCode.RouteUnavailable)
+        if (contact.blocked) return permanent(ErrorCode.Blocked)
+        if (contact.trust == Trust.ReplacementRequired) return permanent(ErrorCode.ReplacementRequired)
+        if (contact.trust == Trust.Revoked) return permanent(ErrorCode.VerificationRequired)
+        val relationship = contact.relationshipId ?: return permanent(ErrorCode.VerificationRequired)
+        val route = transport.activeRoute(contact.id) ?: return permanent(ErrorCode.RouteUnavailable)
+        if (route.status == RouteState.Pending) return PathResult.Unavailable(ErrorCode.RouteUnavailable, false)
+        if (route.status != RouteState.Active) return permanent(ErrorCode.RouteUnavailable)
+        val server = transport.server(route.serverId)
+        if (server?.activeKey == null) return permanent(ErrorCode.RouteUnavailable)
+        if (server.enrollmentState != ServerState.Active) {
+            return PathResult.Unavailable(ErrorCode.Temporary, false)
+        }
+        val from = uuid(route.localEndpoint) ?: return permanent(ErrorCode.RouteUnavailable)
+        val to = uuid(route.remoteEndpoint) ?: return permanent(ErrorCode.RouteUnavailable)
+        return PathResult.Ready(OutboundPath(identity, relationship, route.id, route.generation, from, to))
+    }
+
+    override fun message(recipient: String, id: UUID): OutboundMessage? =
+        entity(recipient, id)?.takeIf { it.direction == Direction.Outgoing }?.let {
+            OutboundMessage(
+                id = id,
+                conversationId = UUID.fromString(it.conversationId),
+                recipient = recipient,
+                content = it.content,
+                evidence = Evidence.valueOf(it.evidence.name),
+                status = it.sendStatus?.let { status -> SendStatus.valueOf(status.name) },
+                retryable = it.retryable,
+                failure = it.failureReason,
+                createdAtMs = it.acceptedAtMs,
+                updatedAtMs = it.updatedAtMs,
+            )
+        }
+
+    override fun isDeleted(recipient: String, id: UUID): Boolean =
+        messages.tombstone(recipient, localIdentity(), id.toString()) != null
+
+    override fun insertMessage(message: OutboundMessage) {
+        val inserted = chat.insertMessageIfAbsent(
+            message.recipient,
+            IncomingMessage(
+                messageId = message.id.toString(),
+                conversationId = message.conversationId.toString(),
+                senderIdentityId = localIdentity(),
+                direction = Direction.Outgoing,
+                contentType = TEXT_TYPE,
+                content = message.content,
+                contentDigest = StorageIds.sha256Hex(message.content),
+                replyToId = replyTo(message.content),
+                senderTimestampMs = message.createdAtMs,
+                evidence = StoredEvidence.valueOf(message.evidence.name),
+                sendStatus = message.status?.let { StoredStatus.valueOf(it.name) },
+                retryable = message.retryable,
+                failureReason = message.failure,
+                acceptedAtMs = message.createdAtMs,
+                updatedAtMs = message.updatedAtMs,
+            ),
+        )
+        check(inserted is MessageInsertion.Inserted) { "Outgoing message was not admitted" }
+        app.conversation(message.conversationId.toString())?.let {
+            app.updateConversation(it.copy(lastMessageAtMs = message.createdAtMs, updatedAtMs = message.createdAtMs))
+        }
+    }
+
+    /** Writes attempt state only; identity, content and ordering are immutable. */
+    override fun updateMessage(message: OutboundMessage) {
+        val current = entity(message.recipient, message.id) ?: return
+        messages.updateMessage(
+            current.copy(
+                evidence = StoredEvidence.valueOf(message.evidence.name),
+                sendStatus = message.status?.let { StoredStatus.valueOf(it.name) },
+                retryable = message.retryable,
+                failureReason = message.failure,
+                updatedAtMs = message.updatedAtMs,
+            ),
+        )
+    }
+
+    override fun item(id: String): OutboundItem? = outbox.outbox(id)?.toItem()
+
+    override fun itemByKey(recipient: String, kind: OutboundKind, key: String): OutboundItem? =
+        outbox.outboxDedupe(recipient, kind.name, key)?.toItem()
+
+    override fun items(recipient: String, kind: OutboundKind): List<OutboundItem> =
+        outbox.outboxFor(recipient, kind.name).map { it.toItem() }
+
+    override fun insertItem(item: OutboundItem) = outbox.insertOutbox(item.toEntity())
+
+    override fun updateItem(item: OutboundItem) {
+        check(outbox.updateOutbox(item.toEntity()) == 1)
+    }
+
+    override fun runnable(nowMs: Long, limit: Int): List<OutboundItem> =
+        outbox.runnable(nowMs, limit).map { it.toItem() }
+
+    override fun packets(itemId: String): List<OutboundPacket> = outbox.attempts(itemId).map {
+        OutboundPacket(
+            itemId = it.outboxId,
+            number = it.attemptNumber,
+            packetId = UUID.fromString(it.packetId),
+            envelope = it.envelope,
+            request = it.serializedSubmission,
+            origin = PacketOrigin.valueOf(it.origin),
+            requestedTtlSeconds = it.requestedTtlSeconds,
+            createdAtMs = it.submittedAtMs,
+            lastSubmittedAtMs = it.lastSubmittedAtMs,
+            retryCount = it.retryCount,
+            retryDeadlineMs = it.retryDeadlineMs,
+            nextRetryAtMs = it.nextRetryAtMs,
+            accepted = it.acceptanceEvidence != null,
+            serverExpiresAtMs = it.serverExpiresAtMs,
+            errorCode = it.errorCode,
+            terminal = it.terminal,
+            rateTimesMs = times(it.rateTimesMs),
+        )
+    }
+
+    override fun insertPacket(packet: OutboundPacket) = outbox.insertAttempt(packet.toEntity())
+
+    override fun updatePacket(packet: OutboundPacket) {
+        check(outbox.updateAttempt(packet.toEntity()) == 1)
+    }
+
+    override fun rateTimesSince(sinceMs: Long): List<Long> =
+        outbox.rateTimes(sinceMs).flatMap { times(it) }.filter { it > sinceMs }
+
+    override fun pendingReceipts(nowMs: Long, limit: Int): List<ReceiptRequest> =
+        outbox.pendingReceipts(nowMs, limit).map {
+            ReceiptRequest(
+                id = it.id,
+                recipient = it.recipientIdentityId,
+                conversationId = UUID.fromString(it.conversationId),
+                targetMessageId = UUID.fromString(it.targetMessageId),
+                read = it.kind == ReceiptKind.Read,
+                createdAtMs = it.createdAtMs,
+            )
+        }
+
+    override fun setReceipt(id: String, progress: ReceiptProgress, nextAttemptAtMs: Long?, reason: String?) {
+        val intent = outbox.receiptIntent(id) ?: return
+        outbox.updateReceiptIntent(
+            intent.copy(
+                state = ReceiptState.valueOf(progress.name),
+                nextAttemptAtMs = nextAttemptAtMs,
+                lastError = reason,
+            ),
+        )
+    }
+
+    override fun settleReceipt(recipient: String, read: Boolean, targetMessageId: UUID, progress: ReceiptProgress) {
+        val kind = if (read) ReceiptKind.Read else ReceiptKind.Delivered
+        val intent = outbox.receiptIntentFor(recipient, kind.name, targetMessageId.toString()) ?: return
+        if (intent.state == ReceiptState.Sending) setReceipt(intent.id, progress, null, null)
+    }
+
+    private fun entity(recipient: String, id: UUID): MessageEntity? =
+        messages.message(recipient, localIdentity(), id.toString())
+
+    private fun replyTo(content: String): String? {
+        val decoded = createChatCodec().decode(
+            content.toByteArray(Charsets.UTF_8),
+            CodecLimits(Int.MAX_VALUE, 4),
+        )
+        val event = (decoded as? CodecResult.Value)?.value
+        return (event?.content as? ChatContent.Text)?.replyTo?.toString()
+    }
+
+    private fun permanent(code: ErrorCode) = PathResult.Unavailable(code, true)
+
+    private fun uuid(value: String): UUID? =
+        try { UUID.fromString(value) } catch (_: IllegalArgumentException) { null }
+
+    private fun times(value: String): List<Long> =
+        if (value.isEmpty()) emptyList() else value.split(',').map { it.toLong() }
+
+    private fun OutboxItemEntity.toItem() = OutboundItem(
+        id = id,
+        kind = OutboundKind.valueOf(kind.name),
+        conversationId = UUID.fromString(checkNotNull(conversationId)),
+        recipient = checkNotNull(recipientIdentityId),
+        routeId = checkNotNull(routeId),
+        relationshipId = checkNotNull(relationshipId),
+        generation = generation,
+        key = dedupeKey,
+        payload = payload,
+        state = OutboundState.valueOf(state.name),
+        submissions = attemptCount,
+        nextAttemptAtMs = nextAttemptAtMs,
+        lastError = lastError,
+        terminalReason = terminalReason,
+        createdAtMs = createdAtMs,
+        updatedAtMs = updatedAtMs,
+        postExpiryCount = postExpiryCount,
+        lastPostExpiryAtMs = lastPostExpiryAtMs,
+    )
+
+    private fun OutboundItem.toEntity() = OutboxItemEntity(
+        id = id,
+        kind = OutboxKind.valueOf(kind.name),
+        conversationId = conversationId.toString(),
+        recipientIdentityId = recipient,
+        routeId = routeId,
+        relationshipId = relationshipId,
+        generation = generation,
+        dedupeKey = key,
+        payload = payload,
+        contentDigest = null,
+        state = OutboxState.valueOf(state.name),
+        attemptCount = submissions,
+        nextAttemptAtMs = nextAttemptAtMs,
+        lastError = lastError,
+        terminalReason = terminalReason,
+        createdAtMs = createdAtMs,
+        updatedAtMs = updatedAtMs,
+        postExpiryCount = postExpiryCount,
+        lastPostExpiryAtMs = lastPostExpiryAtMs,
+    )
+
+    private fun OutboundPacket.toEntity() = OutboxAttemptEntity(
+        outboxId = itemId,
+        attemptNumber = number,
+        packetId = packetId.toString(),
+        envelope = envelope,
+        serializedSubmission = request,
+        submittedAtMs = createdAtMs,
+        acceptanceEvidence = if (accepted) StoredEvidence.ServerAccepted else null,
+        errorCode = errorCode,
+        errorMessage = null,
+        terminal = terminal,
+        origin = origin.name,
+        requestedTtlSeconds = requestedTtlSeconds,
+        serverExpiresAtMs = serverExpiresAtMs,
+        retryCount = retryCount,
+        retryDeadlineMs = retryDeadlineMs,
+        nextRetryAtMs = nextRetryAtMs,
+        lastSubmittedAtMs = lastSubmittedAtMs,
+        rateTimesMs = rateTimesMs.joinToString(","),
+    )
+}
