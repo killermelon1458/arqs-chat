@@ -917,47 +917,6 @@ class PairingCoordinatorTest {
         }
     }
 
-    @Test
-    fun approvePairingSaveFailureRollsBackNewlyCreatedTrust() {
-        val alice = newParty()
-        val bobStorage = StorageTestFixture()
-        val bobChatStore = bobStorage.open()
-        try {
-            val store = ChatE2eeSecurityStore(bobChatStore)
-            val protector = FailingKeyProtector()
-            val bobE2ee = ChatE2ee(
-                store = store, protector = protector, context = ApplicationContext.of(APPLICATION_CONTEXT),
-                config = E2eeConfig.defaults(), clock = E2eeClock.system(),
-            )
-            bobE2ee.initializeIdentity()
-            val clock = FakePairingClock(System.currentTimeMillis())
-            val bobCoordinator = PairingCoordinator(bobChatStore, bobE2ee, protector, clock, "https://chat.example")
-
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
-            val aliceSession = (aliceStart as PairingResult.Ok).session
-            val aliceExport = alice.coordinator.exportPairing(aliceSession.id)
-            assertTrue(aliceExport is Admission.Accepted)
-            val aliceResponseText = String(((aliceExport as Admission.Accepted<*>).value as PairingBytes).copyBytes(), Charsets.UTF_8)
-            val bobImport = bobCoordinator.importPairing(
-                PairingBytes(aliceResponseText.toByteArray(Charsets.UTF_8)), PairingSource.Camera,
-            )
-            val bobSession = (bobImport as PairingResult.Ok).session
-
-            // Session persistence fails after identity setup: newly created trust must be rolled back.
-            protector.failWrap = true
-            val approve = bobCoordinator.approvePairing(
-                bobSession.id, bobSession.review!!, Verification.InPerson, bobSession.fingerprint, null,
-            )
-            assertTrue(approve is PairingResult.Rejected)
-            assertEquals(ErrorCode.KeyUnavailable, (approve as PairingResult.Rejected).error.code)
-            // No ACTIVE relationship survives a failed session save.
-            assertFalse(bobE2ee.relationships().any { it.state == RelationshipState.ACTIVE })
-        } finally {
-            alice.close()
-            bobStorage.close()
-        }
-    }
-
     // ========================================================================
     // Recovery: transient failures are not expiry
     // ========================================================================
@@ -1032,17 +991,6 @@ class PairingCoordinatorTest {
         } finally {
             alice.close()
         }
-    }
-
-    private class FailingKeyProtector : KeyProtector {
-        private val delegate = TestKeyProtector()
-        var failWrap = false
-        override fun wrap(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
-            if (failWrap) throw KeyUnavailableException(false, "wrap failed")
-            return delegate.wrap(plaintext, associatedData)
-        }
-        override fun unwrap(wrapped: ByteArray, associatedData: ByteArray): ByteArray =
-            delegate.unwrap(wrapped, associatedData)
     }
 
     private class ThrowingSecurityStore(private val delegate: SecurityStore) : SecurityStore {

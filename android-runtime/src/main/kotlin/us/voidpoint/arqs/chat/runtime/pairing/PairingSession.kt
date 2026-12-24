@@ -19,6 +19,19 @@ import java.time.Instant
 enum class RelationshipOwnership { Unknown, Owned, Borrowed }
 
 /**
+ * An explicit approval recorded before the E2EE engine is asked to act on it, so a commit that
+ * the app failed to record can be recognised later.
+ */
+data class ApprovalIntent(
+    /** Contact the user chose to replace, if any. */
+    val replaceContactId: String?,
+    /** Exact relationship the approval replaces, if any. */
+    val replaceRelationshipId: String?,
+    /** Relationship IDs that existed before this approval; none of them can be its result. */
+    val priorRelationshipIds: Set<String>,
+)
+
+/**
  * Durable pairing session. Holds both the contract-facing [PairingView] fields and the internal
  * binding state needed to validate, approve and complete a pairing. Trust (E2EE relationship) and
  * route (ARQS link) state are tracked separately.
@@ -88,6 +101,8 @@ data class PairingSession(
     val relationshipOwnership: RelationshipOwnership = RelationshipOwnership.Unknown,
     /** The user kept the identity and gave up on a route for this session. */
     val routeAbandoned: Boolean = false,
+    /** Set once an approval has been recorded; retained after completion. */
+    val approval: ApprovalIntent? = null,
 ) {
 
     /** Contract-facing view of this session. */

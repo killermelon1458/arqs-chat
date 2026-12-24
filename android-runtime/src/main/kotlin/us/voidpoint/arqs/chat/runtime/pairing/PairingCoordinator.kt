@@ -30,6 +30,9 @@ import us.voidpoint.arqs.e2ee.RelationshipId
 import us.voidpoint.arqs.e2ee.ErrorCategory
 import us.voidpoint.arqs.e2ee.store.KeyProtector
 import us.voidpoint.arqs.e2ee.store.KeyUnavailableException
+import us.voidpoint.arqs.e2ee.store.InvitationState
+import us.voidpoint.arqs.e2ee.store.RelationshipState
+import us.voidpoint.arqs.e2ee.store.Role
 import us.voidpoint.arqs.e2ee.store.StoreException
 import java.time.Instant
 import java.util.UUID
@@ -67,6 +70,8 @@ class PairingCoordinator(
     private val clock: PairingClock,
     private val origin: String,
 ) {
+    /** Serialises local read-modify-write operations on sessions. Never held across network calls. */
+    private val lock = Any()
     internal val store: PairingSessionStore = ChatStorePairingSessionStore(chatStore, keyProtector)
     /** Default invitation lifetime: ten minutes per the pairing specification. */
     private val invitationLifetimeMillis: Long = 10L * 60 * 1000
@@ -167,8 +172,8 @@ class PairingCoordinator(
      * Import an inbound pairing artifact (camera/paste/file). Parses and re-inspects the artifact,
      * binds origin/identity/exchange/mode, and creates a review session. Does not establish trust.
      */
-    fun importPairing(input: PairingBytes, source: PairingSource): PairingResult {
-        return try {
+    fun importPairing(input: PairingBytes, source: PairingSource): PairingResult = synchronized(lock) {
+        try {
             val text = String(input.copyBytes(), Charsets.UTF_8)
             val artifact = PairingArtifactCodec().decode(text)
             if (artifact.mode == PairingMode.RouteOnly) {
@@ -200,6 +205,8 @@ class PairingCoordinator(
                     return PairingResult.Rejected(mismatch())
                 }
                 val pending = matches.single()
+                // A recorded approval must be finished with the artifact it was made for.
+                if (committedRelationship(pending) != null) return PairingResult.Rejected(mismatch())
                 if (pending.isExpired(now)) {
                     store.save(pending.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now))
                     return PairingResult.Rejected(expired())
@@ -304,7 +311,7 @@ class PairingCoordinator(
         val same = store.scan().sessions.filter { it.wrapperText == text }
         same.firstOrNull { it.stage == PairingStage.Expired }?.let { return PairingResult.Rejected(expired()) }
         val open = same.firstOrNull { it.stage != PairingStage.Cancelled } ?: return null
-        if (open.isPending() && open.isExpired(now)) {
+        if (open.isPending() && open.isExpired(now) && committedRelationship(open) == null) {
             store.save(open.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now))
             return PairingResult.Rejected(expired())
         }
@@ -313,9 +320,10 @@ class PairingCoordinator(
 
     /**
      * Explicit approval at the review stage. Re-inspects the artifact (never trusts a cached parse),
-     * validates exact binding, re-binds the exact wrapper offer, requires an exact fingerprint match,
-     * then accepts or completes the pairing. E2EE trust is only made durable together with the
-     * session record: if persistence fails, newly created trust is rolled back. [replace] optionally
+     * re-binds the exact wrapper offer and requires an exact fingerprint match. The approval is
+     * recorded durably before the E2EE engine acts on it. The engine commits independently of the
+     * app store, so a failed completion record is never compensated by revocation: repeating the
+     * approval recognises the committed relationship and finishes the record. [replace] optionally
      * names an existing contact to replace (explicit replacement).
      */
     fun approvePairing(
@@ -324,8 +332,8 @@ class PairingCoordinator(
         verification: Verification,
         matchedFingerprint: String?,
         replace: ContactId?,
-    ): PairingResult {
-        return try {
+    ): PairingResult = synchronized(lock) {
+        try {
             val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
 
             if (session.review != review) {
@@ -334,7 +342,9 @@ class PairingCoordinator(
             if (!session.isPending()) {
                 return PairingResult.Rejected(wrong(ErrorCode.RateLimited, "session is not in a reviewable stage"))
             }
-            if (session.isExpired(clock.nowMillis())) {
+            // An earlier approval may already be committed. Expiry limits new decisions only.
+            val committed = committedRelationship(session)
+            if (committed == null && session.isExpired(clock.nowMillis())) {
                 return PairingResult.Rejected(expired())
             }
             if (session.localIdentityId != localIdentityId) {
@@ -379,81 +389,115 @@ class PairingCoordinator(
             if (verification !in setOf(Verification.InPerson, Verification.IndependentFingerprint)) {
                 return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "independent peer verification is required"))
             }
-            val reviewedFingerprint = matchedFingerprint?.trim()
-            if (reviewedFingerprint == null || reviewedFingerprint.isBlank()) {
-                return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "fingerprint did not match reviewed peer"))
-            }
-            if (reviewedFingerprint != peerIdentityId) {
+            if (matchedFingerprint?.trim() != peerIdentityId) {
                 return PairingResult.Rejected(wrong(ErrorCode.VerificationRequired, "fingerprint did not match reviewed peer"))
             }
 
-            // Explicit replacement of an existing relationship.
-            val approval = if (replace != null) {
-                val contact = chatStore.installationDao().contact(replace.value.toString())
-                    ?: return PairingResult.Rejected(notFound())
-                val relationshipId = contact.relationshipId
-                    ?: return PairingResult.Rejected(notFound())
-                PairingApproval.replacing(inspected.peerIdentityId, RelationshipId.fromHex(relationshipId))
+            // Explicit replacement of an existing relationship. Once committed, the recorded choice
+            // is authoritative and cannot be changed.
+            val replaceContactId = replace?.value?.toString()
+            val intent = if (committed != null) {
+                val recorded = requireNotNull(session.approval)
+                if (recorded.replaceContactId != replaceContactId) {
+                    return PairingResult.Rejected(wrong(ErrorCode.ReplacementRequired, "approval was already committed"))
+                }
+                recorded
+            } else {
+                val replaced = if (replaceContactId != null) {
+                    chatStore.installationDao().contact(replaceContactId)?.relationshipId
+                        ?: return PairingResult.Rejected(notFound())
+                } else null
+                ApprovalIntent(
+                    replaceContactId = replaceContactId,
+                    replaceRelationshipId = replaced,
+                    priorRelationshipIds = e2ee.relationships().map { it.relationshipId.toHex() }.toSet(),
+                )
+            }
+            val approval = if (intent.replaceRelationshipId != null) {
+                PairingApproval.replacing(inspected.peerIdentityId, RelationshipId.fromHex(intent.replaceRelationshipId))
             } else {
                 PairingApproval.of(inspected.peerIdentityId)
             }
 
-            val now = clock.nowMillis()
-            // E2EE trust mutation is committed first; the session is then persisted atomically with it.
-            // If persistence fails, newly created trust is rolled back so trust never outlives its
-            // session record. Idempotent retries reuse a pre-existing relationship and are not rolled back.
-            var newlyCreated = false
-            var relationshipId: RelationshipId
-            var responseText: String? = null
+            // Record the decision first. If this fails the engine is never called.
+            val recording = session.copy(approval = intent, createdAtMs = clock.nowMillis())
+            store.save(recording)
+
+            // Exact retries return the engine's existing result, so this is safe to repeat.
+            val relationshipId: RelationshipId
+            var responseText = session.responseText
             var remoteCompletionKnown = false
-            try {
-                when (session.role) {
-                    PairingRole.Responder -> {
-                        if (inspected !is InspectedInvitation) {
-                            return PairingResult.Rejected(mismatch())
-                        }
-                        val accepted = e2ee.acceptInvitation(inspected, approval)
-                        relationshipId = accepted.relationshipId
-                        newlyCreated = !accepted.retried
-                        responseText = accepted.responseText()
+            when (session.role) {
+                PairingRole.Responder -> {
+                    if (inspected !is InspectedInvitation) {
+                        return PairingResult.Rejected(mismatch())
                     }
-                    PairingRole.Initiator -> {
-                        if (inspected !is InspectedResponse) {
-                            return PairingResult.Rejected(mismatch())
-                        }
-                        val completed = e2ee.completePairing(inspected, approval)
-                        relationshipId = completed.relationshipId
-                        newlyCreated = !completed.idempotent
-                        remoteCompletionKnown = !completed.idempotent
-                    }
+                    val accepted = e2ee.acceptInvitation(inspected, approval)
+                    relationshipId = accepted.relationshipId
+                    responseText = accepted.responseText()
                 }
-            } catch (e: Exception) {
-                return PairingResult.Rejected(toChatError(e))
+                PairingRole.Initiator -> {
+                    if (inspected !is InspectedResponse) {
+                        return PairingResult.Rejected(mismatch())
+                    }
+                    relationshipId = e2ee.completePairing(inspected, approval).relationshipId
+                    // A signed response is evidence that the peer accepted.
+                    remoteCompletionKnown = true
+                }
             }
 
-            val updated = session.copy(
+            val updated = recording.copy(
                 stage = PairingStage.Paired,
                 relationshipId = relationshipId,
-                relationshipOwnership = if (newlyCreated) RelationshipOwnership.Owned else RelationshipOwnership.Unknown,
+                relationshipOwnership = ownershipOf(recording, relationshipId),
                 responseText = responseText,
                 route = if (session.mode == PairingMode.IdentityOnly) Route.Missing else Route.Pending,
                 remoteCompletionKnown = remoteCompletionKnown,
                 error = null,
-                replacing = replace != null,
-                createdAtMs = now,
+                replacing = intent.replaceRelationshipId != null,
+                createdAtMs = clock.nowMillis(),
             )
-            try {
-                store.save(updated)
-            } catch (e: Exception) {
-                if (newlyCreated) {
-                    try { e2ee.revokeRelationship(relationshipId) } catch (_: Exception) { }
-                }
-                return PairingResult.Rejected(toChatError(e))
-            }
+            store.save(updated)
             PairingResult.Ok(updated)
         } catch (e: Exception) {
             PairingResult.Rejected(toChatError(e))
         }
+    }
+
+    /**
+     * The ACTIVE relationship an already recorded approval produced, or null when the engine has
+     * not committed it. Read-only; engine failures propagate so callers never guess.
+     */
+    private fun committedRelationship(session: PairingSession): RelationshipId? {
+        val intent = session.approval ?: return null
+        session.relationshipId?.let { return it }
+        val active = e2ee.relationships().filter { it.state == RelationshipState.ACTIVE }
+        return when (session.role) {
+            PairingRole.Initiator -> {
+                val invitationId = session.invitationId ?: return null
+                val consumed = e2ee.listInvitations().firstOrNull {
+                    it.invitationId.toHex() == invitationId.toHex() && it.state == InvitationState.CONSUMED
+                }?.relationshipId ?: return null
+                active.firstOrNull { it.relationshipId == consumed }?.relationshipId
+            }
+            PairingRole.Responder -> active.firstOrNull {
+                it.role == Role.RESPONDER &&
+                    it.peerIdentityId.toHex() == session.expectedPeerIdentityId &&
+                    it.relationshipId.toHex() !in intent.priorRelationshipIds
+            }?.relationshipId
+        }
+    }
+
+    /**
+     * A session owns a relationship only if it did not exist when the approval was recorded and no
+     * other session refers to it. Ownership is what permits revocation on discard.
+     */
+    private fun ownershipOf(session: PairingSession, relationshipId: RelationshipId): RelationshipOwnership {
+        val existed = relationshipId.toHex() in requireNotNull(session.approval).priorRelationshipIds
+        val scan = store.scan()
+        val shared = scan.unreadable.isNotEmpty() ||
+            scan.sessions.any { it.id != session.id && it.relationshipId == relationshipId }
+        return if (existed || shared) RelationshipOwnership.Unknown else RelationshipOwnership.Owned
     }
 
     /**
@@ -567,7 +611,11 @@ class PairingCoordinator(
 
     /** Discard a pending pairing locally: revoke newly accepted trust only if no prior relationship. */
     fun discardPending(sessionId: SessionId) {
-        val session = store.load(sessionId) ?: return
+        val loaded = store.load(sessionId) ?: return
+        val committed = if (loaded.relationshipId == null) committedRelationship(loaded) else null
+        val session = if (committed == null) loaded else loaded.copy(
+            relationshipId = committed, relationshipOwnership = ownershipOf(loaded, committed),
+        )
         if (session.mode != PairingMode.RouteOnly && session.relationshipOwnership == RelationshipOwnership.Owned) {
             session.relationshipId?.let { e2ee.revokeRelationship(it) }
         }
@@ -653,6 +701,17 @@ class PairingCoordinator(
         val recovered = mutableListOf<PairingSession>()
         val deferred = mutableListOf<SessionId>()
         for (session in scan.sessions.filter { it.isPending() }) {
+            val committed = try {
+                committedRelationship(session) != null
+            } catch (_: Exception) {
+                deferred.add(session.id)
+                continue
+            }
+            if (committed) {
+                // Trust exists; the user repeats the approval to finish the record.
+                recovered.add(session)
+                continue
+            }
             if (session.isExpired(now)) {
                 try {
                     store.save(session.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now))

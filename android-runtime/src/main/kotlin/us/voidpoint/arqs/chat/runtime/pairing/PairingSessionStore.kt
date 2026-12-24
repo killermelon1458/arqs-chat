@@ -20,6 +20,8 @@ import us.voidpoint.arqs.e2ee.store.KeyProtector
 import us.voidpoint.arqs.e2ee.store.KeyUnavailableException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -178,6 +180,13 @@ class ChatStorePairingSessionStore(
             put("replacing", JsonPrimitive(session.replacing))
             put("created_at_ms", JsonPrimitive(session.createdAtMs))
             put("route_abandoned", JsonPrimitive(session.routeAbandoned))
+            session.approval?.let { intent ->
+                put("approval", buildJsonObject {
+                    intent.replaceContactId?.let { put("replace_contact", JsonPrimitive(it)) }
+                    intent.replaceRelationshipId?.let { put("replace_relationship", JsonPrimitive(it)) }
+                    put("prior", JsonArray(intent.priorRelationshipIds.map { JsonPrimitive(it) }))
+                })
+            }
         }
         return obj.toString()
     }
@@ -242,6 +251,14 @@ class ChatStorePairingSessionStore(
             relationshipId = relationshipId, replacing = replacing, createdAtMs = createdAtMs,
             relationshipOwnership = relationshipOwnership,
             routeAbandoned = obj["route_abandoned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
+            approval = obj["approval"]?.jsonObject?.let { intent ->
+                ApprovalIntent(
+                    replaceContactId = intent["replace_contact"]?.jsonPrimitive?.content,
+                    replaceRelationshipId = intent["replace_relationship"]?.jsonPrimitive?.content,
+                    priorRelationshipIds = requireNotNull(intent["prior"]) { "missing prior" }
+                        .jsonArray.map { it.jsonPrimitive.content }.toSet(),
+                )
+            },
         )
     }
 
