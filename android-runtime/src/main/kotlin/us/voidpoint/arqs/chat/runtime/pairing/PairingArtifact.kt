@@ -5,15 +5,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.SerializationException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CharsetDecoder
 import java.nio.charset.CodingErrorAction
 import java.util.Base64
 import java.util.UUID
-import kotlin.math.ceil
 
 const val PAIRING_WRAPPER_PREFIX = "arqschat1:"
 const val PAIRING_WRAPPER_VERSION = 1
@@ -132,40 +130,50 @@ class PairingArtifactCodec {
             throw PairingArtifactException("Pairing artifact base64url must be canonical (unpadded)")
         }
         val bytes = decodeBase64Url(base64)
-        val jsonText = decodeStrictUtf8(bytes)
-        // 16 KiB inbound bound on the decoded wrapper JSON, before materializing unbounded content.
-        if (jsonText.byteSize() > PAIRING_WRAPPER_MAX_BYTES) {
+        // Bound decoded bytes before UTF-8 decoding or JSON processing.
+        if (bytes.size > PAIRING_WRAPPER_MAX_BYTES) {
             throw PairingArtifactException("Pairing artifact JSON exceeds $PAIRING_WRAPPER_MAX_BYTES bytes")
         }
+        val jsonText = decodeStrictUtf8(bytes)
         validateStructure(jsonText)
-        val element = json.parseToJsonElement(jsonText)
+        val element = try {
+            json.parseToJsonElement(jsonText)
+        } catch (e: SerializationException) {
+            throw PairingArtifactException("Malformed pairing artifact JSON", e)
+        }
         if (element !is JsonObject) {
             throw PairingArtifactException("Pairing artifact JSON must be an object")
         }
         val obj = element
 
-        val version = obj["v"]?.jsonPrimitive?.content?.toIntOrNull()
+        val versionField = obj["v"] as? JsonPrimitive
+        val version = versionField?.takeUnless { it.isString }?.content?.toIntOrNull()
         if (version != PAIRING_WRAPPER_VERSION) {
             throw PairingArtifactException("Unsupported pairing wrapper version: $version")
         }
 
-        val kind = obj["kind"]?.jsonPrimitive?.content ?: throw PairingArtifactException("Missing kind field")
-        val mode = pairingModeFromString(obj["mode"]?.jsonPrimitive?.content
+        val kind = obj.stringField("kind") ?: throw PairingArtifactException("Missing kind field")
+        val mode = pairingModeFromString(obj.stringField("mode")
             ?: throw PairingArtifactException("Missing mode field"))
-        val exchangeId = parseCanonicalUuid(obj["exchange_id"]?.jsonPrimitive?.content)
+        val exchangeId = parseCanonicalUuid(obj.stringField("exchange_id"))
             ?: throw PairingArtifactException("Missing or non-canonical exchange_id field")
-        val displayName = obj["display_name"]?.jsonPrimitive?.content
-        val e2eeArtifact = obj["e2ee_artifact"]?.jsonPrimitive?.content
+        val displayName = obj.stringField("display_name")
+        val e2eeArtifact = obj.stringField("e2ee_artifact")
 
-        val route = obj["route"]?.jsonObject?.let { routeObj ->
-            val rawEndpoint = routeObj["endpoint"]?.jsonPrimitive?.content
+        val reference = obj.stringField("reference")?.let {
+            parseCanonicalUuid(it) ?: throw PairingArtifactException("Non-canonical reference field")
+        }
+        val route = obj["route"]?.let { field ->
+            val routeObj = field as? JsonObject
+                ?: throw PairingArtifactException("Route field must be an object")
+            val rawEndpoint = routeObj.stringField("endpoint")
             val endpoint = if (rawEndpoint == null) null else parseCanonicalUuid(rawEndpoint)
                 ?: throw PairingArtifactException("Missing or non-canonical route endpoint field")
             RouteSection(
-                origin = routeObj["origin"]?.jsonPrimitive?.content,
+                origin = routeObj.stringField("origin"),
                 endpoint = endpoint,
-                fingerprint = routeObj["fingerprint"]?.jsonPrimitive?.content,
-                linkCode = routeObj["link_code"]?.jsonPrimitive?.content,
+                fingerprint = routeObj.stringField("fingerprint"),
+                linkCode = routeObj.stringField("link_code"),
             )
         }
 
@@ -179,7 +187,7 @@ class PairingArtifactCodec {
             )
             "response" -> PairingArtifact.Response(
                 exchangeId = exchangeId,
-                reference = parseCanonicalUuid(obj["reference"]?.jsonPrimitive?.content),
+                reference = reference,
                 mode = mode,
                 displayName = displayName,
                 e2eeArtifact = e2eeArtifact,
@@ -189,12 +197,31 @@ class PairingArtifactCodec {
         }
     }
 
+    private fun JsonObject.stringField(name: String): String? {
+        val field = this[name] ?: return null
+        val primitive = field as? JsonPrimitive
+        if (primitive == null || !primitive.isString) {
+            throw PairingArtifactException("Pairing artifact field '$name' must be a string")
+        }
+        return primitive.content
+    }
+
     private fun decodeBase64Url(input: String): ByteArray {
-        var padded = input
-        val remainder = padded.length % 4
-        if (remainder == 2) padded += "=="
-        else if (remainder == 3) padded += "="
-        return Base64.getUrlDecoder().decode(padded)
+        if (input.isEmpty() || input.any {
+                it !in 'A'..'Z' && it !in 'a'..'z' && it !in '0'..'9' && it != '-' && it != '_'
+            }) {
+            throw PairingArtifactException("Invalid pairing artifact Base64URL")
+        }
+        val bytes = try {
+            Base64.getUrlDecoder().decode(input)
+        } catch (e: IllegalArgumentException) {
+            throw PairingArtifactException("Invalid pairing artifact Base64URL", e)
+        }
+        // Re-encoding also rejects nonzero unused bits in the final Base64 sextet.
+        if (Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) != input) {
+            throw PairingArtifactException("Pairing artifact base64url must be canonical (unpadded)")
+        }
+        return bytes
     }
 
     /** Strictly parses a canonical lowercase UUID (8-4-4-4-12, no braces or uppercase). */
@@ -217,6 +244,7 @@ class PairingArtifactCodec {
     private fun decodeStrictUtf8(bytes: ByteArray): String {
         val decoder: CharsetDecoder = Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
         return try {
             decoder.decode(ByteBuffer.wrap(bytes)).toString()
         } catch (e: CharacterCodingException) {
@@ -309,7 +337,18 @@ class PairingArtifactCodec {
                     ch == '"' -> return result?.toString()
                     ch == '\\' -> {
                         val decoded = escape()
-                        result?.append(decoded)
+                        when (decoded.code) {
+                            in 0xD800..0xDBFF -> {
+                                // Match WIRE: escaped high surrogates require an escaped low surrogate.
+                                expect('\\')
+                                expect('u')
+                                val low = hex4()
+                                if (low.code !in 0xDC00..0xDFFF) invalid()
+                                result?.append(decoded)?.append(low)
+                            }
+                            in 0xDC00..0xDFFF -> invalid()
+                            else -> result?.append(decoded)
+                        }
                     }
                     ch.code <= 0x1f -> invalid()
                     else -> result?.append(ch)
@@ -327,22 +366,24 @@ class PairingArtifactCodec {
                 'n' -> '\n'
                 'r' -> '\r'
                 't' -> '\t'
-                'u' -> {
-                    var code = 0
-                    repeat(4) {
-                        if (pos >= source.length) invalid()
-                        val digit = when (val hex = source[pos++]) {
-                            in '0'..'9' -> hex - '0'
-                            in 'a'..'f' -> hex - 'a' + 10
-                            in 'A'..'F' -> hex - 'A' + 10
-                            else -> invalid()
-                        }
-                        code = (code shl 4) or digit
-                    }
-                    code.toChar()
-                }
+                'u' -> hex4()
                 else -> invalid()
             }
+        }
+
+        private fun hex4(): Char {
+            var code = 0
+            repeat(4) {
+                if (pos >= source.length) invalid()
+                val digit = when (val hex = source[pos++]) {
+                    in '0'..'9' -> hex - '0'
+                    in 'a'..'f' -> hex - 'a' + 10
+                    in 'A'..'F' -> hex - 'A' + 10
+                    else -> invalid()
+                }
+                code = (code shl 4) or digit
+            }
+            return code.toChar()
         }
 
         private fun number() {

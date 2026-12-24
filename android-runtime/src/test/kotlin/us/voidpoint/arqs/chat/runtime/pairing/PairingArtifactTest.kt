@@ -131,7 +131,7 @@ class PairingArtifactTest {
 
     @Test
     fun rejectInvalidBase64() {
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(PairingArtifactException::class.java) {
             PairingArtifactCodec().decode("arqschat1:not_valid_base64url!!!!")
         }
     }
@@ -140,7 +140,7 @@ class PairingArtifactTest {
     fun rejectInvalidUtf8() {
         val invalidUtf8 = byteArrayOf(0x61, 0x62, (0xC0.toByte()), (0xC1.toByte()), 0x63)
         val base64 = Base64.getUrlEncoder().withoutPadding().encodeToString(invalidUtf8)
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(PairingArtifactException::class.java) {
             PairingArtifactCodec().decode("arqschat1:$base64")
         }
     }
@@ -299,6 +299,94 @@ class PairingArtifactTest {
             }
             assertTrue(error.message!!.contains("Malformed pairing artifact JSON"))
         }
+    }
+
+    @Test
+    fun rejectsNonCanonicalBase64AliasesAndAlphabet() {
+        val codec = PairingArtifactCodec()
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val json = """{"v":1,"kind":"response","mode":"identity_only","exchange_id":"$exchangeId"}"""
+        for (remainder in 1..2) {
+            val paddedJson = json + " ".repeat((remainder - json.length % 3 + 3) % 3)
+            val canonical = encodeText(paddedJson)
+            assertNotNull(codec.decode(canonical))
+            val alias = canonical.dropLast(1) + alphabet[alphabet.indexOf(canonical.last()) + 1]
+            val error = assertThrows(PairingArtifactException::class.java) { codec.decode(alias) }
+            assertTrue(error.message!!.contains("canonical"))
+        }
+        for (payload in listOf("", "A", "AA=", "AA+", "AA/", "AA\n", "é")) {
+            assertThrows(PairingArtifactException::class.java) {
+                codec.decode(PAIRING_WRAPPER_PREFIX + payload)
+            }
+        }
+    }
+
+    @Test
+    fun rejectsMalformedUtf8Sequences() {
+        for (bytes in listOf(
+            byteArrayOf(0xC0.toByte(), 0xAF.toByte()),
+            byteArrayOf(0xED.toByte(), 0xA0.toByte(), 0x80.toByte()),
+            byteArrayOf(0xF4.toByte(), 0x90.toByte(), 0x80.toByte(), 0x80.toByte()),
+            byteArrayOf(0xE2.toByte(), 0x82.toByte()),
+            byteArrayOf(0x80.toByte()),
+        )) {
+            val text = PAIRING_WRAPPER_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+            val error = assertThrows(PairingArtifactException::class.java) {
+                PairingArtifactCodec().decode(text)
+            }
+            assertTrue(error.message!!.contains("UTF-8"))
+        }
+    }
+
+    @Test
+    fun rejectsMalformedKnownFieldTypes() {
+        val codec = PairingArtifactCodec()
+        val fields = linkedMapOf(
+            "v" to "1", "kind" to "\"response\"", "mode" to "\"identity_only\"",
+            "exchange_id" to "\"$exchangeId\"",
+        )
+        fun decode(overrides: Map<String, String>) {
+            val json = (fields + overrides).entries.joinToString(",", "{", "}") { (key, value) ->
+                "\"$key\":$value"
+            }
+            codec.decode(encodeText(json))
+        }
+        for (name in listOf("kind", "mode", "exchange_id", "reference", "display_name", "e2ee_artifact")) {
+            for (value in listOf("null", "true", "1", "{}", "[]")) {
+                assertThrows(PairingArtifactException::class.java) { decode(mapOf(name to value)) }
+            }
+        }
+        for (value in listOf("\"1\"", "null", "true", "{}", "[]", "1.0")) {
+            assertThrows(PairingArtifactException::class.java) { decode(mapOf("v" to value)) }
+        }
+        for (value in listOf("null", "true", "1", "\"route\"", "[]")) {
+            assertThrows(PairingArtifactException::class.java) { decode(mapOf("route" to value)) }
+        }
+        for (name in listOf("origin", "endpoint", "fingerprint", "link_code")) {
+            for (value in listOf("null", "true", "1", "{}", "[]")) {
+                assertThrows(PairingArtifactException::class.java) {
+                    decode(mapOf("route" to "{\"$name\":$value}"))
+                }
+            }
+        }
+        assertThrows(PairingArtifactException::class.java) {
+            decode(mapOf("reference" to "\"not-a-uuid\""))
+        }
+        decode(emptyMap())
+    }
+
+    @Test
+    fun rejectsUnpairedSurrogateEscapesAndAcceptsValidPairs() {
+        val codec = PairingArtifactCodec()
+        for (extension in listOf(
+            """{"\uD800":1}""", """{"\uDC00":1}""", """["\uD800"]""",
+            """["\uDC00"]""", """["\uD800\u0041"]""", """["\uD800\uD800"]""",
+        )) {
+            assertThrows(PairingArtifactException::class.java) { codec.decode(withExtension(extension)) }
+        }
+        val raw = """{"v":1,"kind":"response","mode":"identity_only","exchange_id":"$exchangeId","display_name":"\uD83D\uDE00"}"""
+        assertEquals("😀", codec.decode(encodeText(raw)).displayName)
+        assertNotNull(codec.decode(withExtension("""{"\uD83D\uDE00":["😀",null,1.5e2]}""")))
     }
 
     @Test
