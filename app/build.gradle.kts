@@ -14,7 +14,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildTypes.getByName("debug") { signingConfig = null }
 }
 
 dependencies { implementation(project(":android-runtime")) }

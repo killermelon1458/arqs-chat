@@ -57,3 +57,15 @@ ARQS_NETQ_INVENTORY="$HOME/logs/arqs-chat/NETQ/cleanup-inventory.json" \
 ```
 
 Serialize this substantial Gradle run with PAIR builds. Record actual observed results, unknowns, cleanup confirmation and test level; never record credentials, raw pairing codes, packet bodies or unrelated server data. Device availability remains separate and follows Android coordination rules.
+
+## Device smoke test
+
+Owner authorization and the permitted device actions are in the current coordination assignment. The debug APK and the instrumented test APK are signed with the local Android debug key in `~/.android/`, which is never committed. Build with `:android-runtime:assembleDebugAndroidTest`, name the serial on every `adb` call, install with `--user 0`, then run:
+
+```bash
+adb -s "$SERIAL" install --user 0 -r -t android-runtime/build/outputs/apk/androidTest/debug/android-runtime-debug-androidTest.apk
+adb -s "$SERIAL" shell am instrument -w -r us.voidpoint.arqs.chat.runtime.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$SERIAL" uninstall us.voidpoint.arqs.chat.runtime.test
+```
+
+Pass requires `OK` with every test run.
