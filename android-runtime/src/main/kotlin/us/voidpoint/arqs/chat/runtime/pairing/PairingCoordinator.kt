@@ -73,6 +73,8 @@ data class PublicationRecovery(
     val failed: Map<SessionId, ChatError>,
     /** Rows that exist but cannot be read. */
     val unreadable: List<PairingSessionUnreadableException>,
+    /** Rows the user set aside with [PairingCoordinator.quarantineSession]. */
+    val quarantined: List<QuarantinedSession>,
 )
 
 /** An ACTIVE relationship that no contact refers to. Nothing is inferred about who created it. */
@@ -98,6 +100,8 @@ data class PairingRecovery(
     val routePending: List<PairingSession>,
     /** Withdrawn or abandoned work that [PairingCoordinator.retryCleanup] still has to finish. */
     val cleanupPending: List<PairingSession>,
+    /** Rows the user set aside with [PairingCoordinator.quarantineSession]. */
+    val quarantined: List<QuarantinedSession>,
 )
 
 /**
@@ -723,9 +727,13 @@ class PairingCoordinator(
                 it.expectedPeerIdentityId == session.expectedPeerIdentityId
         }
         val shared = contested || scan.unreadable.isNotEmpty() ||
+            scan.quarantineContests(relationshipId) ||
             scan.sessions.any { it.id != session.id && it.relationshipId == relationshipId }
         return if (existed || shared) RelationshipOwnership.Unknown else RelationshipOwnership.Owned
     }
+
+    private fun SessionScan.quarantineContests(relationshipId: RelationshipId): Boolean =
+        quarantined.any { relationshipId.toHex() in it.contestedRelationshipIds }
 
     private fun isBlockedPeer(peerIdentityId: String): Boolean = publisher.isBlocked(peerIdentityId)
 
@@ -869,13 +877,16 @@ class PairingCoordinator(
             val published = session.mode != PairingMode.RouteOnly && session.relationshipId?.let {
                 relationshipIsPublished(session, it)
             } == true
-            val revokeRelationship = !published && session.mode != PairingMode.RouteOnly &&
+            val owned = session.mode != PairingMode.RouteOnly &&
                 session.relationshipOwnership == RelationshipOwnership.Owned
+            // A quarantined row may also claim this trust, so only the user may end it.
+            val contested = owned && session.relationshipId?.let { store.scan().quarantineContests(it) } == true
+            val revokeRelationship = owned && !published && !contested
             if (revokeRelationship) session.relationshipId?.let { e2ee.revokeRelationship(it) }
             val released = session.copy(
                 trustCleanupPending = false,
                 relationshipId = session.relationshipId.takeUnless { revokeRelationship },
-                relationshipOwnership = if (revokeRelationship || published) {
+                relationshipOwnership = if (revokeRelationship || published || contested) {
                     RelationshipOwnership.Unknown
                 } else {
                     session.relationshipOwnership
@@ -1097,11 +1108,13 @@ class PairingCoordinator(
                 store.load(sessionId)?.let { store.save(it.copy(strayLinkIds = it.strayLinkIds - id)) }
             }
         }
-        if (session.linkCleanupPending && revokeOwnedLinks(session)) {
+        val retained = if (session.linkCleanupPending) revokeOwnedLinks(session) else null
+        if (retained != null) {
             synchronized(lock) {
                 store.load(sessionId)?.let {
                     store.save(it.copy(
                         linkCleanupPending = false, linkOwned = false, linkId = null, route = Route.Missing,
+                        retainedLinkIds = it.retainedLinkIds + retained,
                     ))
                 }
             }
@@ -1110,30 +1123,40 @@ class PairingCoordinator(
         return if (current.needsCleanup()) PairingResult.Rejected(cleanupPending()) else PairingResult.Ok(current)
     }
 
-    /** True once no link attributable to this session remains. */
-    private suspend fun revokeOwnedLinks(session: PairingSession): Boolean {
-        val routes = routes ?: return false
-        if (session.localEndpoint != routes.localEndpoint.toString()) return false
+    /**
+     * Null while cleanup must be repeated. Otherwise the links deliberately left in place because
+     * a quarantined row may own them; this is usually empty.
+     */
+    private suspend fun revokeOwnedLinks(session: PairingSession): Set<String>? {
+        val routes = routes ?: return null
+        if (session.localEndpoint != routes.localEndpoint.toString()) return null
         val recorded = parseCanonicalUuid(session.linkId).takeIf { session.linkOwned }
         val couldHaveCreated = if (session.role == PairingRole.Responder) session.redeemAttempted
             else session.linkOfferCode != null
         val candidates = if (recorded != null) listOf(recorded) else if (!couldHaveCreated) emptyList() else {
-            val remote = parseCanonicalUuid(session.offeredEndpoint) ?: return true
+            val remote = parseCanonicalUuid(session.offeredEndpoint) ?: return emptySet()
             val links = when (val listed = routes.links()) {
                 is TransportResult.Ok -> listed.value
-                is TransportResult.Failed -> return false
+                is TransportResult.Failed -> return null
             }
             links.filter { routes.binds(it, remote) && it.id.toString() !in session.baselineLinkIds }.map { it.id }
         }
         var clean = true
+        val retained = mutableSetOf<String>()
         for (id in candidates) {
+            var contested = false
             val referenced = synchronized(lock) {
+                // Found only by endpoint pair, it may be the link of a row set aside since.
+                contested = recorded == null && store.scan().quarantined.any {
+                    session.id.value.toString() in it.contemporarySessionIds
+                }
                 linkReferencedElsewhere(session, id.toString(), discovered = recorded == null)
             }
-                ?: return false
-            if (!referenced && !routes.revoke(id)) clean = false
+                ?: return null
+            if (referenced) continue
+            if (contested) retained += id.toString() else if (!routes.revoke(id)) clean = false
         }
-        return clean
+        return retained.takeIf { clean }
     }
 
     /** Null when the answer is not yet known, so cleanup stays pending. Called with [lock] held. */
@@ -1463,7 +1486,7 @@ class PairingCoordinator(
                 is PublicationResult.Rejected -> failed[session.id] = result.error
             }
         }
-        PublicationRecovery(published, failed, scan.unreadable)
+        PublicationRecovery(published, failed, scan.unreadable, scan.quarantined)
     }
 
     /**
@@ -1597,7 +1620,7 @@ class PairingCoordinator(
         // Read again: expiry above can add link cleanup.
         val after = store.scan()
         return PairingRecovery(
-            recovered, deferred, after.unreadable,
+            recovered, deferred, after.unreadable, quarantined = after.quarantined,
             routePending = after.sessions.filter { it.needsRoute() },
             cleanupPending = after.sessions.filter { it.needsCleanup() },
         )
@@ -1609,6 +1632,31 @@ class PairingCoordinator(
             ErrorCategory.STORAGE_FAILURE, ErrorCategory.KEY_UNAVAILABLE, ErrorCategory.CLOCK_UNRELIABLE
         )
         else -> true
+    }
+
+    // ========================================================================
+    // Quarantine
+    // ========================================================================
+
+    /**
+     * The user's explicit decision to set aside one permanently unreadable row, named by
+     * [PairingSessionUnreadableException.rowId]. The row is neither changed nor deleted, and trust
+     * it may have claimed is never revoked automatically. A row that may become readable again is
+     * refused. Repeating this returns the original record.
+     */
+    fun quarantineSession(rowId: String): Admission<QuarantinedSession> = synchronized(lock) {
+        try {
+            val relationships = e2ee.relationships().map { it.relationshipId.toHex() }.toSet()
+            when (val outcome = store.quarantine(rowId, relationships, clock.nowMillis())) {
+                is QuarantineOutcome.Quarantined -> Admission.Accepted(outcome.record)
+                is QuarantineOutcome.Unavailable -> Admission.Rejected(toChatError(outcome.cause))
+                QuarantineOutcome.NotFound -> Admission.Rejected(notFound())
+                QuarantineOutcome.Readable ->
+                    Admission.Rejected(wrong(ErrorCode.Invalid, "session is readable"))
+            }
+        } catch (e: Exception) {
+            Admission.Rejected(toChatError(e))
+        }
     }
 
     fun session(sessionId: SessionId): PairingSession? = store.load(sessionId)

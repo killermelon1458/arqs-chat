@@ -12,6 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import us.voidpoint.arqs.chat.contract.Admission
+import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.Route
 import us.voidpoint.arqs.chat.core.inbound.AckReason
 import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
@@ -32,6 +33,7 @@ import us.voidpoint.arqs.chat.runtime.pairing.TestParty
 import us.voidpoint.arqs.chat.runtime.pairing.ok
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
 import us.voidpoint.arqs.chat.runtime.storage.ConversationEntity
+import us.voidpoint.arqs.chat.runtime.storage.PairingSessionEntity
 import us.voidpoint.arqs.chat.runtime.storage.PairingState
 import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
 import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
@@ -80,14 +82,17 @@ class LifecyclePairingTest {
         return bobPaired to alicePaired
     }
 
-    private fun engine(sessionsAvailable: () -> Boolean = { true }) = LifecycleEngine(
+    private fun engine(
+        sessionsAvailable: () -> Boolean = { true },
+        clock: () -> Long = System::currentTimeMillis,
+    ) = LifecycleEngine(
         RoomLifecycleStore(bob.chatStore),
         E2eeTrustRevoker(bob.e2ee),
         PairingRouteSessions { bob.coordinator.takeIf { sessionsAvailable() } },
         { bob.transport },
         { _, _ -> false },
         { _, _, _ -> Admission.Accepted(Unit) },
-        System::currentTimeMillis,
+        clock,
     )
 
     private fun route() = bob.chatStore.transportDao().activeRoute(contact)
@@ -132,6 +137,25 @@ class LifecyclePairingTest {
         engine().runCleanup()
         assertEquals(listOf(unrelated), relay.links)
         assertEquals(Route.Missing, bob.session(bobPaired).route)
+    }
+
+    @Test fun anUnreadableSessionStallsCleanupOnlyUntilItIsQuarantined() = runBlocking {
+        val damaged = bob.start(PairingMode.IdentityOnly).id.value.toString()
+        val (bobPaired, _) = paired()
+        bob.routeResult(bobPaired).ok()
+        val bytes = bob.protector.wrap("not a session".toByteArray(), damaged.toByteArray())
+        bob.chatStore.inTransaction {
+            bob.chatStore.pairingSessionDao().saveSession(PairingSessionEntity(damaged, bytes))
+        }
+        var now = System.currentTimeMillis()
+        val engine = engine(clock = { now })
+        engine.disconnect(contact)
+        assertTrue(engine.runCleanup() > 0)
+
+        assertTrue(bob.coordinator.quarantineSession(damaged) is Admission.Accepted)
+        now += 7L * 24 * 60 * 60 * 1000
+        assertEquals(0, engine.runCleanup())
+        assertEquals(listOf(unrelated), relay.links)
     }
 
     @Test fun disconnectRevokesOnlyThisRelationshipsLink() = runBlocking {

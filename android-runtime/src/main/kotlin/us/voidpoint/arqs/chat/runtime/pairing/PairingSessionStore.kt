@@ -39,17 +39,50 @@ enum class UnreadableSession {
     Corrupt,
 }
 
-/** A protected session exists but cannot be read. Carries no artifact or key material. */
+/**
+ * A protected session exists but cannot be read. Carries no artifact or key material. [rowId]
+ * names the stored row, including one whose identifier is itself damaged.
+ */
 class PairingSessionUnreadableException(
     val sessionId: SessionId?,
     val reason: UnreadableSession,
+    val rowId: String = sessionId?.value?.toString().orEmpty(),
 ) : RuntimeException("pairing session unreadable: $reason")
 
-/** Every stored row, readable or not. */
+/**
+ * The audit record of a permanently unreadable row that the user set aside. The row itself is kept
+ * unchanged. What it claimed cannot be known, so everything it could have claimed stays contested:
+ * the relationships that existed when it was quarantined, and, for links found only by endpoint
+ * pair, the sessions that existed then.
+ */
+data class QuarantinedSession(
+    val rowId: String,
+    val sessionId: SessionId?,
+    val reason: UnreadableSession,
+    val quarantinedAtMs: Long,
+    val contestedRelationshipIds: Set<String>,
+    val contemporarySessionIds: Set<String>,
+)
+
+/** Outcome of [PairingSessionStore.quarantine]. */
+sealed interface QuarantineOutcome {
+    data class Quarantined(val record: QuarantinedSession) : QuarantineOutcome
+    data object NotFound : QuarantineOutcome
+    data object Readable : QuarantineOutcome
+
+    /** The row may be readable later, so it is left alone. */
+    data class Unavailable(val cause: PairingSessionUnreadableException) : QuarantineOutcome
+}
+
+/** Every stored row: readable, unreadable, or set aside by the user. */
 data class SessionScan(
     val sessions: List<PairingSession>,
     val unreadable: List<PairingSessionUnreadableException>,
+    val quarantined: List<QuarantinedSession> = emptyList(),
 )
+
+/** Row identifier prefix of quarantine records, which share the session table. */
+private const val QUARANTINE = "quarantine:"
 
 /**
  * Persistent store for pairing sessions. Implementations must be durable across process restart
@@ -61,6 +94,13 @@ interface PairingSessionStore {
     fun load(sessionId: SessionId): PairingSession?
     fun delete(sessionId: SessionId)
     fun scan(): SessionScan
+
+    /**
+     * Sets aside a permanently unreadable row without changing it. Repeating it returns the first
+     * record unchanged.
+     */
+    fun quarantine(rowId: String, relationshipIds: Set<String>, nowMs: Long): QuarantineOutcome
+
     /** Readable pending sessions. Use [scan] where unreadable rows matter. */
     fun listPending(): List<PairingSession> = scan().sessions.filter { it.isPending() }
 }
@@ -82,6 +122,8 @@ class ChatStorePairingSessionStore(
         val payload = protect(session)
         chatStore.inTransaction {
             dao.saveSession(PairingSessionEntity(id = session.id.value.toString(), protectedPayload = payload))
+            // A session that could be read and saved again is no longer quarantined.
+            dao.deleteSession(QUARANTINE + session.id.value)
         }
     }
 
@@ -95,21 +137,78 @@ class ChatStorePairingSessionStore(
     }
 
     override fun scan(): SessionScan {
+        val (markers, rows) = chatStore.inTransaction { dao.sessions() }.partition { it.id.startsWith(QUARANTINE) }
+        // A damaged record is ignored, which leaves its row unreadable and blocking.
+        val records = markers.mapNotNull(::record).associateBy { it.rowId }
         val sessions = mutableListOf<PairingSession>()
         val unreadable = mutableListOf<PairingSessionUnreadableException>()
-        for (entity in chatStore.inTransaction { dao.sessions() }) {
-            val sessionId = runCatching { SessionId(UUID.fromString(entity.id)) }.getOrNull()
-            if (sessionId == null) {
-                unreadable += PairingSessionUnreadableException(null, UnreadableSession.Corrupt)
-                continue
-            }
+        val readable = mutableSetOf<String>()
+        for (entity in rows) {
             try {
-                sessions += unprotect(entity.protectedPayload, sessionId)
+                sessions += read(entity)
+                readable += entity.id
             } catch (e: PairingSessionUnreadableException) {
-                unreadable += e
+                if (entity.id !in records) unreadable += e
             }
         }
-        return SessionScan(sessions, unreadable)
+        // A record outlives a missing row: absence is not evidence that nothing was claimed.
+        return SessionScan(sessions, unreadable, records.values.filter { it.rowId !in readable })
+    }
+
+    override fun quarantine(rowId: String, relationshipIds: Set<String>, nowMs: Long): QuarantineOutcome =
+        chatStore.inTransaction {
+            val entity = dao.session(rowId).takeUnless { rowId.startsWith(QUARANTINE) }
+                ?: return@inTransaction QuarantineOutcome.NotFound
+            val failure = try {
+                read(entity)
+                return@inTransaction QuarantineOutcome.Readable
+            } catch (e: PairingSessionUnreadableException) {
+                e
+            }
+            dao.session(QUARANTINE + rowId)?.let(::record)?.let {
+                return@inTransaction QuarantineOutcome.Quarantined(it)
+            }
+            if (failure.reason == UnreadableSession.Unavailable) {
+                return@inTransaction QuarantineOutcome.Unavailable(failure)
+            }
+            val record = QuarantinedSession(
+                rowId = rowId, sessionId = failure.sessionId, reason = failure.reason, quarantinedAtMs = nowMs,
+                contestedRelationshipIds = relationshipIds,
+                contemporarySessionIds = dao.sessions().map { it.id }
+                    .filter { it != rowId && !it.startsWith(QUARANTINE) }.toSet(),
+            )
+            // Identifiers only, so the record stays auditable when the protector cannot be used.
+            val payload = buildJsonObject {
+                put("reason", JsonPrimitive(record.reason.name))
+                put("quarantined_at_ms", JsonPrimitive(record.quarantinedAtMs))
+                put("relationships", JsonArray(record.contestedRelationshipIds.map { JsonPrimitive(it) }))
+                put("sessions", JsonArray(record.contemporarySessionIds.map { JsonPrimitive(it) }))
+            }.toString().toByteArray(Charsets.UTF_8)
+            dao.saveSession(PairingSessionEntity(id = QUARANTINE + rowId, protectedPayload = payload))
+            QuarantineOutcome.Quarantined(record)
+        }
+
+    private fun record(marker: PairingSessionEntity): QuarantinedSession? = runCatching {
+        val obj = json.parseToJsonElement(String(marker.protectedPayload, Charsets.UTF_8)).jsonObject
+        val rowId = marker.id.removePrefix(QUARANTINE)
+        QuarantinedSession(
+            rowId = rowId,
+            sessionId = sessionIdOf(rowId),
+            reason = UnreadableSession.valueOf(requireNotNull(obj["reason"]).jsonPrimitive.content),
+            quarantinedAtMs = requireNotNull(obj["quarantined_at_ms"]).jsonPrimitive.content.toLong(),
+            contestedRelationshipIds = requireNotNull(obj["relationships"]).jsonArray
+                .map { it.jsonPrimitive.content }.toSet(),
+            contemporarySessionIds = requireNotNull(obj["sessions"]).jsonArray
+                .map { it.jsonPrimitive.content }.toSet(),
+        )
+    }.getOrNull()
+
+    private fun sessionIdOf(rowId: String): SessionId? = runCatching { SessionId(UUID.fromString(rowId)) }.getOrNull()
+
+    private fun read(entity: PairingSessionEntity): PairingSession {
+        val sessionId = sessionIdOf(entity.id)
+            ?: throw PairingSessionUnreadableException(null, UnreadableSession.Corrupt, entity.id)
+        return unprotect(entity.protectedPayload, sessionId)
     }
 
     private fun protect(session: PairingSession): ByteArray {
@@ -189,6 +288,7 @@ class ChatStorePairingSessionStore(
             put("redeem_attempted", JsonPrimitive(session.redeemAttempted))
             put("baseline_link_ids", JsonArray(session.baselineLinkIds.map { JsonPrimitive(it) }))
             put("link_owned", JsonPrimitive(session.linkOwned))
+            put("retained_link_ids", JsonArray(session.retainedLinkIds.map { JsonPrimitive(it) }))
             put("stray_link_ids", JsonArray(session.strayLinkIds.map { JsonPrimitive(it) }))
             session.approval?.let { intent ->
                 put("approval", buildJsonObject {
@@ -272,6 +372,7 @@ class ChatStorePairingSessionStore(
             baselineLinkIds = obj.strings("baseline_link_ids"),
             linkOwned = obj["link_owned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             strayLinkIds = obj.strings("stray_link_ids"),
+            retainedLinkIds = obj.strings("retained_link_ids"),
             approval = obj["approval"]?.jsonObject?.let { intent ->
                 ApprovalIntent(
                     replaceContactId = intent["replace_contact"]?.jsonPrimitive?.content,
@@ -371,4 +472,7 @@ class InMemoryPairingSessionStore : PairingSessionStore {
         sessions.remove(sessionId)
     }
     override fun scan(): SessionScan = SessionScan(sessions.values.toList(), emptyList())
+    override fun quarantine(rowId: String, relationshipIds: Set<String>, nowMs: Long): QuarantineOutcome =
+        if (sessions.keys.any { it.value.toString() == rowId }) QuarantineOutcome.Readable
+        else QuarantineOutcome.NotFound
 }
