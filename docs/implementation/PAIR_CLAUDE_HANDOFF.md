@@ -1,8 +1,20 @@
-# PAIR implementation handoff: Steps 3–12
+# PAIR implementation handoff
+
+## Current coordinator handoff (2026-12-24)
+
+The owner authorized **development acceptance** for `task/PAIR-instant` at `865572aa604af35ba65fc41a791228e71d62c054`, based on the independent Claude review and independently reproduced offline validation (223 tests, zero failures/errors/skips; debug APK built). This is not final security acceptance. The complete review is [PAIR_INDEPENDENT_REVIEW_865572.md](PAIR_INDEPENDENT_REVIEW_865572.md); the current release gates are [PAIR_RELEASE_BLOCKERS.md](PAIR_RELEASE_BLOCKERS.md).
+
+Immediate work is R1/R2 together, with regression cases for both reproduced ownership/revocation failures, plus I5 blocked-contact enforcement inside PAIR. Use a new isolated task worktree based on `865572aa604af35ba65fc41a791228e71d62c054`; do not modify the preserved `task/PAIR-instant` or `task/PAIR` worktrees. Before integration, the coordinator also completes the approved shared `Verification.TrustedChannel` extension, retired-route DAO queries and `peer_fingerprint` specification. Run focused pairing tests, obtain targeted independent review and reproduce the full offline gate after coordination changes.
+
+After integration, R3 must be delivered with paired-but-unpublished identity recovery, contact publication and inbound gating. R4 is a mandatory bounded persistence/recovery correction. R5 is a mandatory V1 release requirement: authenticated route repair must be independently qualified, and route-only remains disabled until then. Assign the eight caller responsibilities in [PAIR_INTEGRATION_ASSIGNMENTS.md](PAIR_INTEGRATION_ASSIGNMENTS.md) before the relevant packages start. Keep final independent security/durability acceptance outstanding until its separate gate passes.
+
+The exact historical implementation plan and pinned reference guidance follow for context; they do not authorize modifying the preserved submission worktree.
+
+## Historical implementation handoff (superseded)
 
 ## Assignment and current state
 
-Continue the existing PAIR implementation in `/home/malachi/git-worktrees/arqs-chat-PAIR-instant`, branch `task/PAIR-instant`, starting from `5fd909fc793ad1b0fb540814a418886b6fc7792f`. Steps 1–2 have been independently reviewed and locally validated within their defined scope. Implement only Steps 3–12 from the plan in that worktree, preserving small independently reviewable commits and stopping at any unresolved security, durability, shared-interface, or contract decision. Do not modify `main`, the preserved `task/PAIR` branch/worktree (`eba34043b8a02ee88e1857104b02c177f9941630`), pinned dependency repositories, or shared schema/interfaces without coordinator approval. Do not push, merge, or run live-server tests.
+The original handoff began at `5fd909fc793ad1b0fb540814a418886b6fc7792f` and requested Steps 3–12 in `task/PAIR-instant`. That handoff has been superseded by the current coordinator handoff above; do not follow its old branch/worktree instruction.
 
 The authoritative task contract is `docs/implementation/tasks/PAIR.md`; the current incremental plan and prior architecture audit are in the assigned worktree at `docs/implementation/PAIR_IMPLEMENTATION_PLAN.md` and `docs/implementation/PAIR_ARCHITECTURE_AUDIT.md`. Also follow `AGENTS.md`, `docs/implementation/tasks/README.md`, `docs/implementation/contract.md`, `docs/implementation/build.md`, and `docs/technical/ARQS_Chat_Pairing_and_Identity_Specification.md`. The plan steps are:
 

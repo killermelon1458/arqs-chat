@@ -121,7 +121,7 @@ data class Diagnostics(val enrollment: EnrollmentStatus, val lastActivity: Insta
 enum class PairingMode { IdentityOnly, Combined, RouteOnly }
 enum class PairingRole { Initiator, Responder }
 enum class PairingSource { Camera, Paste, File }
-enum class Verification { InPerson, IndependentFingerprint }
+enum class Verification { InPerson, TrustedChannel, IndependentFingerprint }
 enum class PairingStage { Invitation, Review, Response, IdentityOnly, Paired, Expired, Cancelled }
 
 data class PairingView(

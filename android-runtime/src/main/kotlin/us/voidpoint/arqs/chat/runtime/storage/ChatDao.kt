@@ -213,6 +213,18 @@ interface TransportDao {
     @Query("SELECT * FROM route WHERE contactId = :contactId AND activeKey IS NOT NULL LIMIT 1")
     fun activeRoute(contactId: String): RouteEntity?
 
+    @Query("SELECT MAX(generation) FROM route WHERE contactId = :contactId")
+    fun latestRouteGeneration(contactId: String): Long?
+
+    @Query("SELECT linkId FROM route WHERE activeKey IS NULL")
+    fun retiredRouteLinkIds(): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM route WHERE linkId = :linkId)")
+    fun hasRouteRow(linkId: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM route WHERE linkId = :linkId AND activeKey IS NOT NULL)")
+    fun hasActiveRouteRow(linkId: String): Boolean
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     fun insertRoute(entity: RouteEntity)
 

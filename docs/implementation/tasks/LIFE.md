@@ -7,6 +7,6 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 
 **Canonical references** · Product Requirements: Contact lifecycle and server switching. Find the named documents in the [canonical index](../../README.md). Read the [freeze record](../README.md) for blocking decisions.
 
-**Deliverables and acceptance** · Prove local disable before cleanup, no stale generation effects, blocking and server switch, own-name revisions, nickname collisions, local-only avatar and history attribution. Review backup exclusion and credential separation with RT. Review the exact diff and reproduce targeted tests before recording acceptance.
+**Deliverables and acceptance** · Prove local disable before cleanup, no stale generation effects, blocking and server switch, own-name revisions, nickname collisions, local-only avatar and history attribution. Review backup exclusion and credential separation with RT. **PAIR integration I6:** persist the block/disable marker before asynchronous engine revocation; keep identity-only for route-pending sessions on disconnect/removal; preserve retired route evidence, revoke only links owned by the affected relationship, and reject stale route promotion after lifecycle changes. Review the exact diff and reproduce targeted tests before recording acceptance.
 
 **Validation** · Run the applicable exact baseline in [build.md](../build.md). Record test class names and XML results. Before activation add the task-specific command for any device or live gate whose environment is still unavailable.
