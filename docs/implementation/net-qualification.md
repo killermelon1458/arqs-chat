@@ -17,23 +17,23 @@ The owner authorized ordinary qualification on `https://arqs.voidpoint.us` on 20
 
 No run has outstanding resources.
 
-**Missing evidence** · The first run's inventory file was replaced before the second run. A reconstructed record keeps its labels, states, deletion counts and traffic totals; its node, endpoint, link, link-code, packet and delivery IDs and its original JUnit XML are lost. Inventories and the reconstruction are private, under `$HOME/logs/arqs-chat/NETQ/`.
+**Missing evidence** · The first run's inventory file was replaced before the second run. A reconstructed record keeps its labels, states, deletion counts and traffic totals; its node, endpoint, link, link-code, packet and delivery IDs and its original JUnit XML are lost. The third run's JUnit XML was overwritten too: its HTTP 400 and manual cleanup rest on a transcript of the coordinator's command output kept with the inventories. Inventories and the reconstruction are private, under `$HOME/logs/arqs-chat/NETQ/`.
 
 ## Results
 
 | Case | Result |
 | --- | --- |
 | Public enrollment, endpoint create and delete | Passed |
-| Bidirectional link mode and expiry | Passed |
+| Bidirectional link mode | Passed; only the link code expiry was asserted, not link expiry |
 | Same packet ID and body resent | `duplicate`; the lost response was simulated by discarding it |
 | Body of 262,144 bytes (262,365-byte request) | Rejected: HTTP 400, size |
 | Body of 262,145 bytes (262,366-byte request) | Rejected: HTTP 400, size |
-| One-second TTL | Advertised expiry about 1.1 s; no delivery afterwards |
+| One-second TTL | Advertised expiry about 1.1 s; no delivery afterwards (delivery before expiry was not confirmed) |
 | Invalid API key | HTTP 401 |
-| ACK, link revocation, identity deletion and count reconciliation | Passed, except as described for the third run |
+| ACK, link revocation, identity deletion and count upper-bound checks | Passed, except as described for the third run |
 
 The pinned server limits headers, body, data and meta together, so a body of 262,144 bytes exceeding the limit matches its 262,144-byte default. It does not give the largest accepted body.
 
 ## Not yet measured
 
-Requested TTL of 604,800 s and its `expires_at`; TTL bounds; the largest accepted size; conflicting content under a reused packet ID; resubmission after expiry. The harness size-rejection change has not been independently reviewed.
+Requested TTL of 604,800 s and its `expires_at`; TTL bounds; the largest accepted size; conflicting content under a reused packet ID; resubmission after expiry. Independent review of the harness size-rejection change found no blocking defect. Follow-up: when the harness skips identity deletion it should mark the run `cleanup_required` and report the outstanding count; it could also clean up after a definitive rejection of a new packet ID.
