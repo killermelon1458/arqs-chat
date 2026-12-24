@@ -14,4 +14,4 @@ This review is not NETQ acceptance. Boundary probes and the corrected authorizat
 
 ## Live runs (2026-12-24)
 
-Two further runs completed the 262,144 and 262,145-byte probes; both bodies are rejected with HTTP 400. All runs are cleaned up. The record, missing first-run evidence and unmeasured cases are in [net-qualification.md](../net-qualification.md). Branch head `54c6302`; harness change awaits independent review.
+Two further runs completed the 262,144 and 262,145-byte probes; both bodies are rejected with HTTP 400. All runs are cleaned up. The record, missing first-run evidence and unmeasured cases are in [net-qualification.md](../net-qualification.md). Branch head `161f2b5`; harness change independently reviewed, no blocking defect.

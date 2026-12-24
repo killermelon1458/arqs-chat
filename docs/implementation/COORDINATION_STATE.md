@@ -19,7 +19,7 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the s
 | --- | --- | --- |
 | IN | Review of `8151b0b`: accept with corrections (see `tasks/IN.md`, including open owner decisions). Correction worker running on `task/IN` | Re-review, coordinator offline gate |
 | OUT | Worker running on `task/OUT` from `e55c1cc` | Independent review |
-| NETQ | `task/NETQ` `54c6302`; offline gate 234 tests, 1 gated skip, at `fdd9951`; live probes done | Review harness change; remaining cases in `net-qualification.md` |
+| NETQ | `task/NETQ` `161f2b5`; offline gate 234 tests, 1 gated skip, at `fdd9951`; live probes done | Remaining cases in `net-qualification.md` |
 | PAIR-R3 | Ready | Start when an implementation slot frees (limit two) |
 | PAIR-R5 | Planned | Wire-shape design may start |
 
