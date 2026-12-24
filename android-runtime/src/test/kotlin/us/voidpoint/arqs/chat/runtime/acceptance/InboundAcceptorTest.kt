@@ -24,10 +24,14 @@ import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.storage.*
 import us.voidpoint.arqs.e2ee.ApplicationContext
+import us.voidpoint.arqs.e2ee.DeferredEnvelopes
 import us.voidpoint.arqs.e2ee.E2eeClock
 import us.voidpoint.arqs.e2ee.E2eeConfig
+import us.voidpoint.arqs.e2ee.E2eeException
+import us.voidpoint.arqs.e2ee.ErrorCategory
 import us.voidpoint.arqs.e2ee.InspectedInvitation
 import us.voidpoint.arqs.e2ee.InspectedResponse
+import us.voidpoint.arqs.e2ee.OpenResult
 import us.voidpoint.arqs.e2ee.PairingApproval
 import us.voidpoint.arqs.e2ee.RelationshipId
 import java.time.Instant
@@ -96,6 +100,8 @@ class InboundAcceptorTest {
             store.outboxDao().receiptIntentFor(peer.identity, ReceiptKind.Delivered.name, messageId.toString())
 
         fun accept(envelope: ByteArray) = acceptor.accept(envelope)
+
+        fun offer(envelope: ByteArray, opened: OpenResult) = e2ee.deferredEnvelopes().offer(envelope, opened)
     }
 
     @After fun tearDown() = parties.forEach { it.fixture.close() }
@@ -133,6 +139,7 @@ class InboundAcceptorTest {
     private fun text(id: UUID, body: String = "hello") = encode(ChatContent.Text(body, null), id)
 
     private val committed = InboundDisposition.Release(AckReason.Committed)
+    private val rejected = InboundDisposition.Release(AckReason.Rejected)
     private val duplicate = InboundDisposition.Release(AckReason.Duplicate)
     private val unauthorized = InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
 
@@ -411,6 +418,153 @@ class InboundAcceptorTest {
 
         val entry = alice.e2ee.deferredEnvelopes().entries().single()
         assertTrue(entry.envelopeBytes().contentEquals(first))
+    }
+
+    @Test
+    fun terminalDeferredAdmissionDecisionsAreAcknowledgedAsRejected() {
+        for (decision in listOf(
+            DeferredEnvelopes.Decision.REJECTED_EXPIRED,
+            DeferredEnvelopes.Decision.REJECTED_QUOTA,
+            DeferredEnvelopes.Decision.NOT_DEFERRABLE,
+        )) {
+            val alice = Party()
+            val bob = Party()
+            val (rel, _) = respond(alice, bob)
+            alice.acceptor.deferralOffer = { _, _ -> decision }
+
+            assertEquals(decision.name, rejected, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+            assertEquals(0, alice.e2ee.deferredEnvelopes().quotaUsage())
+        }
+    }
+
+    @Test
+    fun invitationCancelledBeforeAdmissionIsTerminal() {
+        val alice = Party()
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        alice.acceptor.deferralOffer = { bytes, opened ->
+            alice.e2ee.cancelInvitation(alice.e2ee.listInvitations().single().invitationId)
+            alice.offer(bytes, opened)
+        }
+
+        assertEquals(rejected, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+        assertEquals(0, alice.e2ee.deferredEnvelopes().quotaUsage())
+    }
+
+    @Test
+    fun quotaFilledBeforeAdmissionIsTerminalAndKeepsTheExistingEntry() {
+        val alice = Party(E2eeConfig.builder().maxDeferredEntries(1).build())
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        val other = bob.seal(rel, text(UUID.randomUUID()))
+        var filled = false
+        alice.acceptor.deferralOffer = { bytes, opened ->
+            if (!filled) {
+                filled = true
+                assertEquals(DeferredEnvelopes.Decision.STORED, alice.offer(other, alice.e2ee.open(other)))
+            }
+            alice.offer(bytes, opened)
+        }
+
+        assertEquals(rejected, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+        assertTrue(alice.e2ee.deferredEnvelopes().entries().single().envelopeBytes().contentEquals(other))
+    }
+
+    @Test
+    fun pairingCompletedBeforeAdmissionIsReclassifiedInsteadOfRejected() {
+        val alice = Party()
+        val bob = Party()
+        val (rel, response) = respond(alice, bob)
+        alice.acceptor.deferralOffer = { bytes, opened ->
+            val inspected = alice.e2ee.inspectArtifact(response) as InspectedResponse
+            alice.e2ee.completePairing(inspected, PairingApproval.of(inspected.peerIdentityId))
+            alice.publish(bob, rel)
+            alice.offer(bytes, opened)
+        }
+
+        assertEquals(committed, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+        assertEquals(1, alice.history(bob).size)
+    }
+
+    @Test
+    fun transientCustodyFailuresAreNotAcknowledged() {
+        val alice = Party()
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        val unavailable = InboundDisposition.Retain(RetainReason.CustodyUnavailable)
+
+        val db = alice.store.supportDatabase()
+        db.execSQL(
+            "CREATE TRIGGER fail_custody BEFORE INSERT ON arqs_e2ee_deferral " +
+                "BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        )
+        assertEquals(unavailable, alice.accept(envelope))
+        db.execSQL("DROP TRIGGER fail_custody")
+
+        alice.acceptor.deferralOffer = { _, _ -> throw E2eeException(ErrorCategory.STORAGE_FAILURE, "injected") }
+        assertEquals(unavailable, alice.accept(envelope))
+        assertEquals(0, alice.e2ee.deferredEnvelopes().quotaUsage())
+
+        alice.restart()
+        assertEquals(InboundDisposition.Release(AckReason.DeferredCustody), alice.accept(envelope))
+    }
+
+    /** App acceptance commits, then removal of the custody entry fails; the receipt intent is then lost. */
+    private fun committedButStillInCustody(): Triple<Party, Party, UUID> {
+        val alice = Party()
+        val bob = Party()
+        val (rel, response) = respond(alice, bob)
+        val id = UUID.randomUUID()
+        alice.accept(bob.seal(rel, text(id)))
+        val inspected = alice.e2ee.inspectArtifact(response) as InspectedResponse
+        alice.e2ee.completePairing(inspected, PairingApproval.of(inspected.peerIdentityId))
+        alice.publish(bob, rel)
+        val db = alice.store.supportDatabase()
+        db.execSQL(
+            "CREATE TRIGGER fail_release BEFORE DELETE ON arqs_e2ee_deferral " +
+                "BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        )
+
+        assertEquals(DeferredReport(failed = true), alice.acceptor.reprocessDeferred())
+        assertEquals(1, alice.history(bob).size)
+        assertEquals(1, alice.e2ee.deferredEnvelopes().quotaUsage())
+
+        db.execSQL("DELETE FROM receipt_intent")
+        alice.restart()
+        alice.store.supportDatabase().execSQL("DROP TRIGGER fail_release")
+        return Triple(alice, bob, id)
+    }
+
+    private fun assertRecoveredOnce(alice: Party, bob: Party, id: UUID) {
+        assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+        assertEquals(ReceiptState.Pending, alice.receiptIntent(bob, id)!!.state)
+        assertEquals(1, alice.history(bob).size)
+        assertEquals(1, alice.store.installationDao().conversation(alice.conversationId(bob))!!.unreadCount)
+        assertEquals(0, alice.e2ee.deferredEnvelopes().quotaUsage())
+        assertEquals(DeferredReport(), alice.acceptor.reprocessDeferred())
+    }
+
+    @Test
+    fun deferredDuplicateRecoversTheMissingReceiptIntentBeforeCustodyIsReleased() {
+        val (alice, bob, id) = committedButStillInCustody()
+
+        assertRecoveredOnce(alice, bob, id)
+    }
+
+    @Test
+    fun failedReceiptRecoveryKeepsCustodyForTheNextPass() {
+        val (alice, bob, id) = committedButStillInCustody()
+        val db = alice.store.supportDatabase()
+        db.execSQL(
+            "CREATE TRIGGER fail_intent BEFORE INSERT ON receipt_intent BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        )
+
+        assertEquals(DeferredReport(failed = true), alice.acceptor.reprocessDeferred())
+        assertEquals(1, alice.e2ee.deferredEnvelopes().quotaUsage())
+
+        db.execSQL("DROP TRIGGER fail_intent")
+        assertRecoveredOnce(alice, bob, id)
     }
 
     @Test

@@ -25,7 +25,7 @@ enum class RetainReason {
     /** Authenticated, but the sender is not a published, unblocked contact. */
     ContactNotAuthorized,
 
-    /** Deferral custody could not be taken. */
+    /** Storing deferral custody failed; a refused admission is rejected instead. */
     CustodyUnavailable,
 }
 

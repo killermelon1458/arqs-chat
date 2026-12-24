@@ -51,7 +51,7 @@ private class ContactNotAuthorizedException : Exception("sender is not a publish
  * published, verified, unblocked contact bound to the same relationship, checked in that transaction.
  *
  * Deferred ciphertext is held by the engine's own bounded custody. Call [reprocessDeferred] at
- * startup and after a contact is published.
+ * startup and after confirmed contact publication; it is safe to repeat.
  */
 class InboundAcceptor(
     private val store: ChatStore,
@@ -61,6 +61,10 @@ class InboundAcceptor(
 ) : InboundAcceptance {
 
     private var identityLost = false
+
+    /** Deferred admission; replaced only by tests to move state between open() and offer(). */
+    internal var deferralOffer: (ByteArray, OpenResult) -> DeferredEnvelopes.Decision =
+        { envelope, opened -> e2ee.deferredEnvelopes().offer(envelope, opened) }
 
     private val handler = AcceptanceHandler { _, message -> applyMessage(message) }
 
@@ -85,8 +89,9 @@ class InboundAcceptor(
         if (isIdentityLost()) {
             DeferredReport(identityLost = true)
         } else {
-            val results = e2ee.deferredEnvelopes().reprocess(handler)
-            if (results.any { it.outcome == ReceiveOutcome.IDENTITY_UNAVAILABLE }) {
+            // The engine removes a duplicate entry without calling the handler, so recover first.
+            val results = if (acceptCustodyEntries()) e2ee.deferredEnvelopes().reprocess(handler) else null
+            if (results == null || results.any { it.outcome == ReceiveOutcome.IDENTITY_UNAVAILABLE }) {
                 lose()
                 DeferredReport(identityLost = true)
             } else {
@@ -112,11 +117,31 @@ class InboundAcceptor(
         DeferredReport(failed = true)
     }
 
-    private fun receive(envelope: ByteArray): InboundDisposition {
+    /**
+     * Runs every verifiable custody entry through the direct receive path before the engine may
+     * release it. A committed but unreleased entry is a duplicate there, which re-arms its receipt
+     * intent; a failure throws and leaves custody in place. Returns false on identity loss. Bounded
+     * by the engine's deferral quota.
+     */
+    private fun acceptCustodyEntries(): Boolean {
+        for (entry in e2ee.deferredEnvelopes().entries()) {
+            val opened = e2ee.open(entry.envelopeBytes())
+            val disposition = when (opened.status) {
+                OpenResult.Status.VERIFIED -> acceptVerified(opened.verifiedMessage!!)
+                OpenResult.Status.IDENTITY_UNAVAILABLE -> lose()
+                // Classification and release of everything else belongs to the engine's reprocess.
+                else -> null
+            }
+            if (disposition == InboundDisposition.IdentityLost) return false
+        }
+        return true
+    }
+
+    private fun receive(envelope: ByteArray, reclassify: Boolean = true): InboundDisposition {
         val opened = e2ee.open(envelope)
         return when (opened.status) {
             OpenResult.Status.VERIFIED -> acceptVerified(opened.verifiedMessage!!)
-            OpenResult.Status.PAIRING_DEFERRED -> takeCustody(envelope, opened)
+            OpenResult.Status.PAIRING_DEFERRED -> takeCustody(envelope, opened, reclassify)
             OpenResult.Status.PERMANENT_REJECT -> InboundDisposition.Release(AckReason.Rejected)
             OpenResult.Status.TRANSIENT -> retain()
             OpenResult.Status.IDENTITY_UNAVAILABLE -> lose()
@@ -135,15 +160,29 @@ class InboundAcceptor(
         }
     }
 
-    private fun takeCustody(envelope: ByteArray, opened: OpenResult): InboundDisposition =
-        when (e2ee.deferredEnvelopes().offer(envelope, opened)) {
+    /**
+     * A refused admission is terminal and released as rejected. Because pairing may have completed
+     * since open(), the envelope is classified once more first. Storage failures retain.
+     */
+    private fun takeCustody(envelope: ByteArray, opened: OpenResult, reclassify: Boolean): InboundDisposition {
+        val decision = try {
+            deferralOffer(envelope, opened)
+        } catch (e: E2eeException) {
+            if (e.category.isIdentityLoss()) return lose()
+            return InboundDisposition.Retain(RetainReason.CustodyUnavailable)
+        }
+        return when (decision) {
             DeferredEnvelopes.Decision.STORED, DeferredEnvelopes.Decision.ALREADY_STORED ->
                 InboundDisposition.Release(AckReason.DeferredCustody)
-            // State moved since open(); leave queued and let the next open() classify it.
             DeferredEnvelopes.Decision.REJECTED_EXPIRED, DeferredEnvelopes.Decision.REJECTED_QUOTA,
             DeferredEnvelopes.Decision.NOT_DEFERRABLE,
-            -> InboundDisposition.Retain(RetainReason.CustodyUnavailable)
+            -> if (reclassify) {
+                receive(envelope, reclassify = false)
+            } else {
+                InboundDisposition.Release(AckReason.Rejected)
+            }
         }
+    }
 
     /** Body of the acceptance transaction. Throwing rolls back the replay record and all app rows. */
     private fun applyMessage(message: VerifiedMessage) {
