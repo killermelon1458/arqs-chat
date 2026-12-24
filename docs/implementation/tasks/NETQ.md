@@ -18,4 +18,4 @@ Two further runs completed the 262,144 and 262,145-byte probes; both bodies are 
 
 ## Completed measurements (2026-12-24)
 
-Run `cases-20261224T223019Z` at `c31a1e8` measured the remaining cases and cleaned up. Results: [net-qualification.md](../net-qualification.md). Reviewer sign-off pending.
+Run `cases-20261224T223019Z` at `c31a1e8` measured the remaining cases and cleaned up. Results: [net-qualification.md](../net-qualification.md). Independent sign-off on `0a8f83f`: accept, no blocking defect; its wording corrections are applied. NETQ is accepted for its measurements only.

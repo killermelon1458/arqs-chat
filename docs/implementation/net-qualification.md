@@ -1,6 +1,6 @@
 # NETQ qualification record
 
-**Status:** In review. All planned cases measured 2026-12-24; awaiting reviewer sign-off.
+**Status:** In review. All planned cases measured 2026-12-24; accepted for development after independent sign-off.
 
 ## Authorization and service
 
@@ -40,11 +40,15 @@ No run has outstanding resources.
 
 Size accounting is the pinned `payload_size_bytes`: headers, body, data and meta together, with 44 bytes of envelope overhead for these probes. The deployed limit matches the 262,144-byte default for this payload shape.
 
-**Policy reconciliation** · The seven-day TTL is supported. The approved outbound policy already uses a new packet ID after expiry. Since the server accepts an expired ID again, server duplicate detection cannot protect against re-delivery after expiry; recipient-side deduplication on the logical message UUID must.
+**Policy reconciliation** · The seven-day TTL request is accepted and `expires_at` reported as requested; retention over seven days was not observed. The approved outbound policy already uses a new packet ID after expiry. Since the server accepts an expired ID again, server duplicate detection cannot protect against re-delivery after expiry; recipient-side deduplication on the logical message UUID must.
 
 ## Remaining unknowns
 
-Deployed server version; the true maximum TTL, if any; link (as opposed to link code) expiry; delivery before a short TTL elapses; rate limits and `Retry-After` behaviour, which were not probed.
+Deployed server version; the true maximum TTL, if any; link (as opposed to link code) expiry; delivery before a short TTL elapses; minimum and default TTL; link-code lifetime and expired or reused code behaviour; error categories for sending over a revoked, missing or deleted route (link revocation was checked only as a successful call); whether the resends produced extra deliveries; rate limits and `Retry-After` behaviour, which were not probed.
+
+## Adapter follow-up
+
+The server rejects oversize packets with HTTP 400, which `ArqsTransport` reports as `Invalid` rather than `Oversize`. `OutboundEngine` stops automatic retry for both, so only the failure label is wrong.
 
 ## Harness follow-ups (non-blocking, from the pre-run review)
 
