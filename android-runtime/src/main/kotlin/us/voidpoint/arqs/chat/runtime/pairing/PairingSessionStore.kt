@@ -17,6 +17,7 @@ import us.voidpoint.arqs.chat.runtime.storage.PairingSessionEntity
 import us.voidpoint.arqs.e2ee.InvitationId
 import us.voidpoint.arqs.e2ee.RelationshipId
 import us.voidpoint.arqs.e2ee.store.KeyProtector
+import us.voidpoint.arqs.e2ee.store.KeyUnavailableException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonObject
@@ -26,15 +27,40 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.time.Instant
 import java.util.UUID
 
+/** Why a stored session row cannot currently be read. The row is always preserved. */
+enum class UnreadableSession {
+    /** Key or storage temporarily unavailable; retry later. */
+    Unavailable,
+    /** The protecting key is reported permanently lost or the row failed authentication. */
+    KeyRejected,
+    /** The row authenticated but does not decode to a session for this identifier. */
+    Corrupt,
+}
+
+/** A protected session exists but cannot be read. Carries no artifact or key material. */
+class PairingSessionUnreadableException(
+    val sessionId: SessionId?,
+    val reason: UnreadableSession,
+) : RuntimeException("pairing session unreadable: $reason")
+
+/** Every stored row, readable or not. */
+data class SessionScan(
+    val sessions: List<PairingSession>,
+    val unreadable: List<PairingSessionUnreadableException>,
+)
+
 /**
  * Persistent store for pairing sessions. Implementations must be durable across process restart
  * so pending/expired pairing states survive restart. No artifact or link code is stored plaintext.
  */
 interface PairingSessionStore {
     fun save(session: PairingSession)
+    /** Null only when no row exists; throws [PairingSessionUnreadableException] otherwise. */
     fun load(sessionId: SessionId): PairingSession?
     fun delete(sessionId: SessionId)
-    fun listPending(): List<PairingSession>
+    fun scan(): SessionScan
+    /** Readable pending sessions. Use [scan] where unreadable rows matter. */
+    fun listPending(): List<PairingSession> = scan().sessions.filter { it.isPending() }
 }
 
 /**
@@ -66,12 +92,22 @@ class ChatStorePairingSessionStore(
         chatStore.inTransaction { dao.deleteSession(sessionId.value.toString()) }
     }
 
-    override fun listPending(): List<PairingSession> {
-        val entities = chatStore.inTransaction { dao.sessions() }
-        return entities.mapNotNull { entity ->
-            val sessionId = SessionId(UUID.fromString(entity.id))
-            unprotect(entity.protectedPayload, sessionId)
-        }.filter { it.isPending() }
+    override fun scan(): SessionScan {
+        val sessions = mutableListOf<PairingSession>()
+        val unreadable = mutableListOf<PairingSessionUnreadableException>()
+        for (entity in chatStore.inTransaction { dao.sessions() }) {
+            val sessionId = runCatching { SessionId(UUID.fromString(entity.id)) }.getOrNull()
+            if (sessionId == null) {
+                unreadable += PairingSessionUnreadableException(null, UnreadableSession.Corrupt)
+                continue
+            }
+            try {
+                sessions += unprotect(entity.protectedPayload, sessionId)
+            } catch (e: PairingSessionUnreadableException) {
+                unreadable += e
+            }
+        }
+        return SessionScan(sessions, unreadable)
     }
 
     private fun protect(session: PairingSession): ByteArray {
@@ -80,21 +116,26 @@ class ChatStorePairingSessionStore(
         return keyProtector.wrap(plaintext, associatedData)
     }
 
-    private fun unprotect(payload: ByteArray, sessionId: SessionId): PairingSession? {
+    private fun unprotect(payload: ByteArray, sessionId: SessionId): PairingSession {
         val associatedData = sessionId.value.toString().toByteArray(Charsets.UTF_8)
         val plaintext = try {
             keyProtector.unwrap(payload, associatedData)
+        } catch (e: KeyUnavailableException) {
+            val reason = if (e.permanent) UnreadableSession.KeyRejected else UnreadableSession.Unavailable
+            throw PairingSessionUnreadableException(sessionId, reason)
         } catch (e: Exception) {
-            // Key/storage unavailability must not escape load/list/recovery; the session stays
-            // durable but unreadable until the key/store is available again.
-            return null
+            throw PairingSessionUnreadableException(sessionId, UnreadableSession.Unavailable)
         }
-        val text = String(plaintext, Charsets.UTF_8)
-        return try {
-            deserializeSession(text)
+        val session = try {
+            deserializeSession(String(plaintext, Charsets.UTF_8))
         } catch (e: Exception) {
-            null
+            // The cause is dropped: parser messages can quote protected payload text.
+            throw PairingSessionUnreadableException(sessionId, UnreadableSession.Corrupt)
         }
+        if (session.id != sessionId) {
+            throw PairingSessionUnreadableException(sessionId, UnreadableSession.Corrupt)
+        }
+        return session
     }
 
     private fun serializeSession(session: PairingSession): String {
@@ -286,5 +327,5 @@ class InMemoryPairingSessionStore : PairingSessionStore {
     override fun delete(sessionId: SessionId) {
         sessions.remove(sessionId)
     }
-    override fun listPending(): List<PairingSession> = sessions.values.filter { it.isPending() }.toList()
+    override fun scan(): SessionScan = SessionScan(sessions.values.toList(), emptyList())
 }

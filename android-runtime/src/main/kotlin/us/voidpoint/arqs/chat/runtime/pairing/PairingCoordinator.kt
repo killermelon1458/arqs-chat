@@ -40,6 +40,16 @@ sealed interface PairingResult {
     data class Rejected(val error: ChatError) : PairingResult
 }
 
+/** Result of [PairingCoordinator.recoverPending]. */
+data class PairingRecovery(
+    /** Pending sessions that can be resumed or discarded. */
+    val sessions: List<PairingSession>,
+    /** Sessions left pending because a transient failure prevented checking them. */
+    val deferred: List<SessionId>,
+    /** Rows that exist but cannot be read. */
+    val unreadable: List<PairingSessionUnreadableException>,
+)
+
 /**
  * Coordinates the E2EE pairing lifecycle: invitation creation, artifact import, explicit approval,
  * pairing completion, replacement, cancellation, expiry and durable recovery.
@@ -111,7 +121,11 @@ class PairingCoordinator(
      * Returns the sealed artifact text. Never stores the artifact plaintext in the session store.
      */
     fun exportPairing(sessionId: SessionId): Admission<PairingBytes> {
-        val session = store.load(sessionId) ?: return Admission.Rejected(notFound())
+        val session = try {
+            store.load(sessionId) ?: return Admission.Rejected(notFound())
+        } catch (e: PairingSessionUnreadableException) {
+            return Admission.Rejected(toChatError(e))
+        }
         val route = if (session.mode == PairingMode.IdentityOnly) null
             else RouteSection(
                 origin = origin,
@@ -170,13 +184,17 @@ class PairingCoordinator(
                 if (artifact.exchangeId != reference || artifact.route?.linkCode != null) {
                     return PairingResult.Rejected(mismatch())
                 }
-                val matches = store.listPending().filter {
+                val scan = store.scan()
+                val matches = scan.sessions.filter { it.isPending() }.filter {
                     it.role == PairingRole.Initiator &&
                         it.mode == artifact.mode &&
                         it.exchangeId == reference &&
                         it.invitationId != null
                 }
                 if (matches.size != 1) {
+                    // The matching exchange may be in a row that cannot be read right now.
+                    val hidden = scan.unreadable.firstOrNull()
+                    if (matches.isEmpty() && hidden != null) return PairingResult.Rejected(toChatError(hidden))
                     return PairingResult.Rejected(mismatch())
                 }
                 val pending = matches.single()
@@ -281,13 +299,14 @@ class PairingCoordinator(
      * declined or cancelled artifact may be imported again; an expired one stays expired.
      */
     private fun existingImport(text: String, now: Long): PairingResult? {
-        val same = store.listPending().firstOrNull { it.wrapperText == text }
-        if (same != null) {
-            if (!same.isExpired(now)) return PairingResult.Ok(same)
-            store.save(same.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now))
+        val same = store.scan().sessions.filter { it.wrapperText == text }
+        same.firstOrNull { it.stage == PairingStage.Expired }?.let { return PairingResult.Rejected(expired()) }
+        val open = same.firstOrNull { it.stage != PairingStage.Cancelled } ?: return null
+        if (open.isPending() && open.isExpired(now)) {
+            store.save(open.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now))
             return PairingResult.Rejected(expired())
         }
-        return null
+        return PairingResult.Ok(open)
     }
 
     /**
@@ -475,7 +494,10 @@ class PairingCoordinator(
         return if (bound) null else PairingResult.Rejected(mismatch())
     }
 
-    /** Decline an inbound pairing: no trust, no route, no side effects beyond local cancellation. */
+    /**
+     * Decline an inbound pairing: no trust, no route, no side effects beyond local cancellation.
+     * Throws [PairingSessionUnreadableException] rather than ignoring a row it cannot read.
+     */
     fun declinePairing(sessionId: SessionId) {
         val session = store.load(sessionId) ?: return
         try { store.save(session.copy(stage = PairingStage.Cancelled, error = declined(), createdAtMs = clock.nowMillis())) } catch (_: Exception) { }
@@ -498,7 +520,11 @@ class PairingCoordinator(
         currentRouteGeneration: Long,
         currentContactUpdatedAtMs: Long,
     ): PairingResult {
-        val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
+        val session = try {
+            store.load(sessionId) ?: return PairingResult.Rejected(notFound())
+        } catch (e: PairingSessionUnreadableException) {
+            return PairingResult.Rejected(toChatError(e))
+        }
         if (session.mode == PairingMode.RouteOnly) {
             return PairingResult.Rejected(unsupportedRouteOnly())
         }
@@ -610,36 +636,45 @@ class PairingCoordinator(
      * Recover durable pending/partial pairing state on restart. Re-inspects each pending session's
      * artifact, marks expired/invalid sessions terminal, and returns sessions whose trust/route
      * binding is still valid for the user to resume or discard. Transient key/storage/clock
-     * failures are not expiry: the session stays pending for a later retry.
+     * failures are not expiry: the session stays pending and is reported in
+     * [PairingRecovery.deferred]. Rows that cannot be read are reported, never omitted.
      */
-    fun recoverPending(): List<PairingSession> {
+    fun recoverPending(): PairingRecovery {
         val now = clock.nowMillis()
+        val scan = store.scan()
         val recovered = mutableListOf<PairingSession>()
-        for (session in store.listPending()) {
+        val deferred = mutableListOf<SessionId>()
+        for (session in scan.sessions.filter { it.isPending() }) {
             if (session.isExpired(now)) {
-                try { store.save(session.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now)) } catch (_: Exception) { }
+                try {
+                    store.save(session.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now))
+                } catch (_: Exception) {
+                    deferred.add(session.id)
+                }
                 continue
             }
             // Re-inspect to confirm the artifact is still valid and binding unchanged.
             val text = session.invitationText ?: session.responseText
             if (text == null) {
-                // No artifact to re-inspect (e.g. route-only): leave pending for resume/discard.
+                recovered.add(session)
                 continue
             }
-            val stillValid = try {
+            try {
                 e2ee.inspectArtifact(text)
-                true
-            } catch (e: Exception) {
-                if (shouldMarkExpired(e)) {
-                    try { store.save(session.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now)) } catch (_: Exception) { }
-                }
-                false
-            }
-            if (stillValid) {
                 recovered.add(session)
+            } catch (e: Exception) {
+                if (!shouldMarkExpired(e)) {
+                    deferred.add(session.id)
+                    continue
+                }
+                try {
+                    store.save(session.copy(stage = PairingStage.Expired, error = expired(), createdAtMs = now))
+                } catch (_: Exception) {
+                    deferred.add(session.id)
+                }
             }
         }
-        return recovered
+        return PairingRecovery(recovered, deferred, scan.unreadable)
     }
 
     /** Permanent inspection failures mark the session expired; transient key/storage/clock failures do not. */
@@ -676,6 +711,12 @@ class PairingCoordinator(
     }
 
     private fun toChatError(e: Throwable): ChatError = when (e) {
+        is PairingSessionUnreadableException -> when (e.reason) {
+            UnreadableSession.Unavailable ->
+                wrong(ErrorCode.KeyUnavailable, "pairing state temporarily unavailable", true, NextAction.Retry)
+            UnreadableSession.KeyRejected, UnreadableSession.Corrupt ->
+                wrong(ErrorCode.StorageUnavailable, "pairing state unreadable", false, NextAction.Review)
+        }
         is KeyUnavailableException -> if (e.permanent) {
             wrong(ErrorCode.IdentityLost, "identity unavailable", false, NextAction.None)
         } else {

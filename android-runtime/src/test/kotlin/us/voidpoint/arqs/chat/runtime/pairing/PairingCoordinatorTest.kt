@@ -787,7 +787,7 @@ class PairingCoordinatorTest {
         try {
             val start = alice.coordinator.startPairing(PairingMode.IdentityOnly, null)
             val session = (start as PairingResult.Ok).session
-            val recovered = alice.coordinator.recoverPending()
+            val recovered = alice.coordinator.recoverPending().sessions
             assertEquals(1, recovered.size)
             assertEquals(session.id, recovered.first().id)
         } finally {
@@ -804,7 +804,7 @@ class PairingCoordinatorTest {
             // Force expiry against the controllable clock.
             val expired = session.copy(expiresAt = java.time.Instant.ofEpochMilli(alice.clock.nowMillis - 10_000L))
             alice.coordinator.store.save(expired)
-            val recovered = alice.coordinator.recoverPending()
+            val recovered = alice.coordinator.recoverPending().sessions
             assertTrue(recovered.isEmpty())
             val stored = alice.coordinator.session(session.id)!!
             assertEquals(PairingStage.Expired, stored.stage)
@@ -998,7 +998,8 @@ class PairingCoordinatorTest {
             val recovering = PairingCoordinator(chatStore, throwingE2ee, protector, clock, "https://chat.example")
 
             val recovered = recovering.recoverPending()
-            assertTrue(recovered.isEmpty())
+            assertTrue(recovered.sessions.isEmpty())
+            assertEquals(listOf(session.id), recovered.deferred)
             val stored = recovering.store.load(session.id)!!
             assertEquals(PairingStage.Review, stored.stage)
         } finally {
@@ -1023,8 +1024,11 @@ class PairingCoordinatorTest {
                     throw KeyUnavailableException(true, "fail")
             }
             val failingStore = ChatStorePairingSessionStore(alice.chatStore, failingProtector)
-            assertNull(failingStore.load(session.id))
-            assertTrue(failingStore.listPending().isEmpty())
+            val failure = assertThrows(PairingSessionUnreadableException::class.java) { failingStore.load(session.id) }
+            assertEquals(UnreadableSession.KeyRejected, failure.reason)
+            val scan = failingStore.scan()
+            assertTrue(scan.sessions.isEmpty())
+            assertEquals(listOf(session.id), scan.unreadable.map { it.sessionId })
         } finally {
             alice.close()
         }
