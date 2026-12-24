@@ -20,7 +20,10 @@ android {
         sourceSets.getByName("test").kotlin.srcDir("src/roomToolingTest/kotlin")
         sourceSets.getByName("test").assets.srcDir("schemas")
     }
-    defaultConfig { minSdk = 26 }
+    defaultConfig {
+        minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -37,6 +40,9 @@ dependencies {
         add("ksp", "androidx.room:room-compiler:2.7.2")
         add("kspTest", "androidx.room:room-compiler:2.7.2")
         testImplementation("org.robolectric:robolectric:4.16.1")
+        androidTestImplementation("androidx.test:runner:1.6.2")
+        androidTestImplementation("androidx.test.ext:junit:1.2.1")
+        androidTestImplementation("junit:junit:4.13.2")
         modules {
             module("com.google.crypto.tink:tink") {
                 replacedBy("com.google.crypto.tink:tink-android", "Android runtime uses Tink Android")
