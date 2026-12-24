@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.pairing
 
+import kotlinx.coroutines.runBlocking
 import us.voidpoint.arqs.chat.contract.APPLICATION_CONTEXT
 import us.voidpoint.arqs.chat.contract.Admission
 import us.voidpoint.arqs.chat.contract.PairingBytes
@@ -59,7 +60,9 @@ internal class GcmTestProtector : KeyProtector {
 }
 
 /** One installation: its own database, pinned E2EE engine, protector and coordinator. */
-internal class TestParty(val origin: String = TEST_ORIGIN) : AutoCloseable {
+internal class TestParty(val origin: String = TEST_ORIGIN, relay: FakeRelay? = null) : AutoCloseable {
+    val transport = relay?.Client()
+    private val routes = transport?.let { PairingRouteCoordinator(it, it.endpoint, origin) }
     val fixture = StorageTestFixture()
     var chatStore: ChatStore = fixture.open()
     val protector = GcmTestProtector()
@@ -74,7 +77,7 @@ internal class TestParty(val origin: String = TEST_ORIGIN) : AutoCloseable {
         clock = E2eeClock.system(),
     )
 
-    fun newCoordinator() = PairingCoordinator(chatStore, e2ee, protector, clock, origin)
+    fun newCoordinator() = PairingCoordinator(chatStore, e2ee, protector, clock, origin, routes)
 
     /** Process restart: new engine and coordinator over the same durable state. */
     fun restart() {
@@ -83,6 +86,15 @@ internal class TestParty(val origin: String = TEST_ORIGIN) : AutoCloseable {
     }
 
     fun start(mode: PairingMode): PairingSession = coordinator.startPairing(mode, null).ok()
+
+    /** Start and, when this party is enrolled, issue the link offer. */
+    fun startRouted(mode: PairingMode = PairingMode.Combined): PairingSession =
+        start(mode).let { runBlocking { coordinator.prepareRouteOffer(it.id) }.ok() }
+
+    fun routeResult(session: PairingSession): PairingResult =
+        runBlocking { coordinator.retryPairingRoute(session.id) }
+
+    fun session(session: PairingSession): PairingSession = coordinator.session(session.id)!!
 
     fun export(session: PairingSession): PairingBytes =
         (coordinator.exportPairing(session.id) as Admission.Accepted<PairingBytes>).value

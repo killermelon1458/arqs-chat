@@ -103,6 +103,16 @@ data class PairingSession(
     val routeAbandoned: Boolean = false,
     /** Set once an approval has been recorded; retained after completion. */
     val approval: ApprovalIntent? = null,
+    /** Local ARQS endpoint this exchange's route is bound to. */
+    val localEndpoint: String? = null,
+    /** A redemption was about to be sent; an exact link found later is this session's. */
+    val redeemAttempted: Boolean = false,
+    /** Links that existed when the offer was issued; none of them belongs to this session. */
+    val baselineLinkIds: Set<String> = emptySet(),
+    /** Whether this session's offer or redemption created [linkId]. */
+    val linkOwned: Boolean = false,
+    /** Wrongly bound links created by this session that still need revocation. */
+    val strayLinkIds: Set<String> = emptySet(),
 ) {
 
     /** Contract-facing view of this session. */

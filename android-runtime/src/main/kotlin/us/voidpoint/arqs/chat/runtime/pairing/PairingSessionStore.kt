@@ -180,6 +180,11 @@ class ChatStorePairingSessionStore(
             put("replacing", JsonPrimitive(session.replacing))
             put("created_at_ms", JsonPrimitive(session.createdAtMs))
             put("route_abandoned", JsonPrimitive(session.routeAbandoned))
+            session.localEndpoint?.let { put("local_endpoint", JsonPrimitive(it)) }
+            put("redeem_attempted", JsonPrimitive(session.redeemAttempted))
+            put("baseline_link_ids", JsonArray(session.baselineLinkIds.map { JsonPrimitive(it) }))
+            put("link_owned", JsonPrimitive(session.linkOwned))
+            put("stray_link_ids", JsonArray(session.strayLinkIds.map { JsonPrimitive(it) }))
             session.approval?.let { intent ->
                 put("approval", buildJsonObject {
                     intent.replaceContactId?.let { put("replace_contact", JsonPrimitive(it)) }
@@ -251,6 +256,11 @@ class ChatStorePairingSessionStore(
             relationshipId = relationshipId, replacing = replacing, createdAtMs = createdAtMs,
             relationshipOwnership = relationshipOwnership,
             routeAbandoned = obj["route_abandoned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
+            localEndpoint = obj["local_endpoint"]?.jsonPrimitive?.content,
+            redeemAttempted = obj["redeem_attempted"]?.jsonPrimitive?.content?.toBoolean() ?: false,
+            baselineLinkIds = obj.strings("baseline_link_ids"),
+            linkOwned = obj["link_owned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
+            strayLinkIds = obj.strings("stray_link_ids"),
             approval = obj["approval"]?.jsonObject?.let { intent ->
                 ApprovalIntent(
                     replaceContactId = intent["replace_contact"]?.jsonPrimitive?.content,
@@ -261,6 +271,9 @@ class ChatStorePairingSessionStore(
             },
         )
     }
+
+    private fun JsonObject.strings(name: String): Set<String> =
+        this[name]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet() ?: emptySet()
 
     private fun pairingModeToString(m: PairingMode) = when (m) {
         PairingMode.IdentityOnly -> "identity_only"

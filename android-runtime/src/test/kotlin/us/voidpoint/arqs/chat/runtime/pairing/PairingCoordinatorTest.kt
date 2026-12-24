@@ -17,8 +17,6 @@ import us.voidpoint.arqs.chat.contract.ReviewHandle
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
 import us.voidpoint.arqs.chat.runtime.storage.PairingState
-import us.voidpoint.arqs.chat.runtime.storage.RouteEntity
-import us.voidpoint.arqs.chat.runtime.storage.RouteState
 import us.voidpoint.arqs.chat.runtime.storage.StorageTestFixture
 import us.voidpoint.arqs.chat.runtime.storage.Trust as StorageTrust
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
@@ -32,6 +30,7 @@ import us.voidpoint.arqs.e2ee.store.RelationshipState
 import us.voidpoint.arqs.e2ee.store.SecurityStore
 import us.voidpoint.arqs.e2ee.store.StoreException
 import us.voidpoint.arqs.e2ee.store.TransactionBody
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -513,52 +512,6 @@ class PairingCoordinatorTest {
     // ========================================================================
 
     @Test
-    fun retryPairingRouteMatchingGenerationSucceeds() {
-        val alice = newParty()
-        try {
-            val start = alice.coordinator.startPairing(PairingMode.Combined, null)
-            val session = (start as PairingResult.Ok).session.copy(routeGeneration = 7L, contactUpdatedAtMs = 1_000L)
-            alice.coordinator.store.save(session)
-            val result = alice.coordinator.retryPairingRoute(session.id, 7L, 1_000L)
-            assertTrue(result is PairingResult.Ok)
-            assertEquals(Route.Pending, (result as PairingResult.Ok).session.route)
-        } finally {
-            alice.close()
-        }
-    }
-
-    @Test
-    fun retryPairingRouteStaleRouteGenerationRejected() {
-        val alice = newParty()
-        try {
-            val start = alice.coordinator.startPairing(PairingMode.Combined, null)
-            val session = (start as PairingResult.Ok).session.copy(routeGeneration = 7L, contactUpdatedAtMs = 1_000L)
-            alice.coordinator.store.save(session)
-            val result = alice.coordinator.retryPairingRoute(session.id, 8L, 1_000L)
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.RouteUnavailable, (result as PairingResult.Rejected).error.code)
-            assertEquals(NextAction.RestoreRoute, (result as PairingResult.Rejected).error.nextAction)
-        } finally {
-            alice.close()
-        }
-    }
-
-    @Test
-    fun retryPairingRouteStaleContactGenerationRejected() {
-        val alice = newParty()
-        try {
-            val start = alice.coordinator.startPairing(PairingMode.Combined, null)
-            val session = (start as PairingResult.Ok).session.copy(routeGeneration = 7L, contactUpdatedAtMs = 1_000L)
-            alice.coordinator.store.save(session)
-            val result = alice.coordinator.retryPairingRoute(session.id, 7L, 2_000L)
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.RouteUnavailable, (result as PairingResult.Rejected).error.code)
-        } finally {
-            alice.close()
-        }
-    }
-
-    @Test
     fun retryPairingRouteOnlyFailsClosed() {
         val alice = newParty()
         try {
@@ -566,7 +519,7 @@ class PairingCoordinatorTest {
             val session = (start as PairingResult.Ok).session.copy(mode = PairingMode.RouteOnly)
             alice.coordinator.store.save(session)
 
-            val result = alice.coordinator.retryPairingRoute(session.id, 0L, 0L)
+            val result = runBlocking { alice.coordinator.retryPairingRoute(session.id) }
 
             assertTrue(result is PairingResult.Rejected)
             assertEquals(ErrorCode.Unsupported, (result as PairingResult.Rejected).error.code)
@@ -838,39 +791,6 @@ class PairingCoordinatorTest {
         assertEquals(ErrorCode.WrongOrigin, error.code)
         assertFalse(error.retryable)
         assertEquals(NextAction.Review, error.nextAction)
-    }
-
-    // ========================================================================
-    // Route completion (retryPairingRoute)
-    // ========================================================================
-
-    @Test
-    fun retryPairingRouteDoesNotActivateFromLocalRouteRecord() {
-        val alice = newParty()
-        try {
-            val peerFingerprint = "aa".repeat(32)
-            verifiedContact(alice.chatStore, "contact-1", peerFingerprint, "rr".repeat(32))
-            alice.chatStore.transportDao().insertRoute(RouteEntity(
-                id = "route-1", linkId = "link-1", contactId = "contact-1", serverId = 1,
-                localEndpoint = "local", remoteEndpoint = "remote",
-                status = RouteState.Active, generation = 0L, activeKey = "key-1",
-                createdAtMs = 1L, updatedAtMs = 1L, retiredAtMs = null,
-            ))
-            val start = alice.coordinator.startPairing(PairingMode.Combined, null)
-            val session = (start as PairingResult.Ok).session.copy(
-                expectedPeerIdentityId = peerFingerprint, routeGeneration = 0L, contactUpdatedAtMs = 0L,
-            )
-            alice.coordinator.store.save(session)
-            val result = alice.coordinator.retryPairingRoute(session.id, 0L, 0L)
-            assertTrue(result is PairingResult.Ok)
-            assertEquals(Route.Pending, (result as PairingResult.Ok).session.route)
-            val stored = alice.coordinator.session(session.id)!!
-            assertEquals(Route.Pending, stored.route)
-            assertEquals(session.stage, stored.stage)
-            assertEquals(session.relationshipId, stored.relationshipId)
-        } finally {
-            alice.close()
-        }
     }
 
     // ========================================================================
