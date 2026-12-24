@@ -28,3 +28,15 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 ## Submitted implementation under review
 
 Claude committed the initial implementation as `3d9fef92208d159579ee4d587b501d7a7ec38d82` on `task/IN`, based on `90401819fb211beb5632a482960c1dec2c7f376b`. The worker reported 254 passing tests (3 contract, 45 core, 206 runtime), debug APK assembly and checksum-verified Maven. This evidence has not yet been reproduced by the coordinator. Independent review identified terminal deferral dispositions incorrectly retained without ACK, deferred duplicate recovery not re-arming delivery receipt intent, and the WIREUP startup/publication call requirement. The first two corrections are in progress on the same task branch; the third is assigned to WIREUP. Do not accept or integrate IN until corrections, coordinator validation and independent durability review pass. Protected worker logs are under `$HOME/logs/arqs-chat/IN/`.
+
+## Independent review of `8151b0b` (2026-12-24): accept with corrections
+
+Transaction, commit-before-ACK and receipt ordering held on inspection; the reviewer ran no tests. Blocking findings:
+
+- **B1** · Packet endpoints are dropped, so route binding is never verified.
+- **B2** · The server returns the oldest queued packets with a limit and no cursor. Retained packets (unpublished, unverified, blocked-but-not-revoked contacts, persistent handler failures) can fill a batch and starve all contacts.
+- **B3** · Deferred ciphertext acknowledged before publication can expire after 24 hours, or be refused by quota or an unreliable clock and acknowledged, leaving no evidence. The sender keeps the message, but only manual retry recovers it reliably.
+
+In correction: route checks, rejection of blocked and retired contacts, batch size 200, loss visibility with expiry and quota tests, per-entry failure isolation. No development acceptance until corrections, a re-review, coordinator validation and the owner decisions below.
+
+**Open owner decisions** · (1) Raise the deferral window from 24 hours to at least the seven-day packet TTL. (2) Allow one resend before TTL expiry after authenticated communication from the recipient (amends the outbound policy). (3) Accept quota and clock refusals as acknowledged drops with visibility, or require otherwise. (4) Bounded app custody for authenticated but unpublished peers, and its residence time. (5) Disposition for a route that is still pending (currently: retain unacknowledged). (6) Whether to pursue an ARQS cursor or defer operation.
