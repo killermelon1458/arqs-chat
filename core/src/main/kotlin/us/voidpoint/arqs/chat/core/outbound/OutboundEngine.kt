@@ -2,6 +2,7 @@ package us.voidpoint.arqs.chat.core.outbound
 
 import java.util.UUID
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import us.voidpoint.arqs.chat.contract.Admission
@@ -24,11 +25,13 @@ import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
+import java.security.MessageDigest
 import java.time.Instant
 
 private const val MINUTE_MS = 60_000L
 private const val DELIVERED = "delivered"
 private const val EXHAUSTED = "retries-exhausted"
+private const val INTERNAL_ERROR = "internal-error"
 private val RUNNABLE = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
 
 /**
@@ -69,9 +72,8 @@ class OutboundEngine(
         val content = ChatContent.Text(action.text, action.replyTo?.value)
         val existing = store.message(path.recipient, id)
         if (existing != null) {
-            val previous = codec.decode(existing.content.toByteArray(Charsets.UTF_8), limits)
             val same = existing.conversationId == action.conversation.value &&
-                previous is CodecResult.Value && previous.value.content == content
+                existing.text == action.text && existing.replyTo == content.replyTo
             return@transaction if (same) Admission.Accepted(MessageId(id)) else rejected(ErrorCode.Invalid)
         }
         if (store.isDeleted(path.recipient, id)) return@transaction rejected(ErrorCode.Invalid)
@@ -84,7 +86,7 @@ class OutboundEngine(
         }
         store.insertMessage(
             OutboundMessage(
-                id, action.conversation.value, path.recipient, bytes.toString(Charsets.UTF_8),
+                id, action.conversation.value, path.recipient, action.text, content.replyTo, sha256Hex(bytes),
                 Evidence.Queued, SendStatus.Queued, false, null, now, now,
             ),
         )
@@ -128,12 +130,17 @@ class OutboundEngine(
             result
         }
 
-    /** Hands pending receipt intents to the outbox, then submits what is due. */
+    /**
+     * Hands pending receipt intents to the outbox, then submits what is due. An intent or item whose
+     * processing throws is postponed and does not stop the others.
+     */
     suspend fun drain(limit: Int = 32) {
         require(limit > 0)
         sending.withLock {
             handOffReceipts(limit)
-            store.transaction { store.runnable(clock(), limit) }.forEach { process(it.id) }
+            for (id in store.transaction { store.runnable(clock(), limit) }) {
+                isolated({ clock().let { store.postpone(id, it, it + policy.unavailableDeferMs) } }) { process(id) }
+            }
         }
     }
 
@@ -257,53 +264,86 @@ class OutboundEngine(
     private fun handOffReceipts(limit: Int) {
         val requests = store.transaction { store.pendingReceipts(clock(), limit) }
         for (request in requests) {
-            var rearm: Pair<String, OutboundPath>? = null
-            store.transaction {
-                val now = clock()
-                val path = when (val found = store.path(request.conversationId)) {
-                    is PathResult.Ready -> found.path
-                    is PathResult.Unavailable -> {
-                        if (found.permanent) {
-                            store.setReceipt(request.id, ReceiptProgress.Failed, null, found.code.name)
-                        } else {
-                            store.setReceipt(request.id, ReceiptProgress.Pending, now + policy.unavailableDeferMs, found.code.name)
-                        }
-                        return@transaction
+            isolated({
+                store.setReceipt(
+                    request.id, ReceiptProgress.Pending, clock() + policy.unavailableDeferMs, INTERNAL_ERROR,
+                )
+            }) { handOff(request) }
+        }
+    }
+
+    private inline fun isolated(crossinline onFailure: () -> Unit, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            store.transaction { onFailure() }
+        }
+    }
+
+    /** An intent becomes Sending only in the transaction that makes its item or packet durable. */
+    private fun handOff(request: ReceiptRequest) {
+        var rearm: Pair<String, OutboundPath>? = null
+        store.transaction {
+            val now = clock()
+            val path = when (val found = store.path(request.conversationId)) {
+                is PathResult.Ready -> found.path
+                is PathResult.Unavailable -> {
+                    if (found.permanent) {
+                        store.setReceipt(request.id, ReceiptProgress.Failed, null, found.code.name)
+                    } else {
+                        store.setReceipt(request.id, ReceiptProgress.Pending, now + policy.unavailableDeferMs, found.code.name)
                     }
-                }
-                if (path.recipient != request.recipient) {
-                    store.setReceipt(request.id, ReceiptProgress.Failed, null, ErrorCode.PairingMismatch.name)
                     return@transaction
                 }
-                val key = receiptKey(request.read, request.targetMessageId)
-                val item = store.itemByKey(request.recipient, OutboundKind.Receipt, key)
-                if (item == null) {
-                    val kind = if (request.read) ChatContent.Receipt.Kind.Read else ChatContent.Receipt.Kind.Delivered
-                    val event = ChatEvent(
-                        UUID.randomUUID(), Instant.ofEpochMilli(request.createdAtMs),
-                        ChatContent.Receipt(request.targetMessageId, kind),
-                    )
-                    val bytes = (codec.encode(event, limits) as? CodecResult.Value)?.value
-                    if (bytes == null) {
-                        store.setReceipt(request.id, ReceiptProgress.Failed, null, ErrorCode.Invalid.name)
-                        return@transaction
-                    }
-                    store.insertItem(newItem(OutboundKind.Receipt, request.conversationId, path, key, bytes, now))
-                    store.setReceipt(request.id, ReceiptProgress.Sending, null, null)
-                } else if (item.state in RUNNABLE) {
-                    store.setReceipt(request.id, ReceiptProgress.Sending, null, null)
+            }
+            if (path.recipient != request.recipient) {
+                store.setReceipt(request.id, ReceiptProgress.Failed, null, ErrorCode.PairingMismatch.name)
+                return@transaction
+            }
+            val key = receiptKey(request.read, request.targetMessageId)
+            val item = store.itemByKey(request.recipient, OutboundKind.Receipt, key)
+            if (item == null) {
+                val kind = if (request.read) ChatContent.Receipt.Kind.Read else ChatContent.Receipt.Kind.Delivered
+                val event = ChatEvent(
+                    UUID.randomUUID(), Instant.ofEpochMilli(request.createdAtMs),
+                    ChatContent.Receipt(request.targetMessageId, kind),
+                )
+                val bytes = (codec.encode(event, limits) as? CodecResult.Value)?.value
+                if (bytes == null) {
+                    store.setReceipt(request.id, ReceiptProgress.Failed, null, ErrorCode.Invalid.name)
+                    return@transaction
+                }
+                store.insertItem(newItem(OutboundKind.Receipt, request.conversationId, path, key, bytes, now))
+                store.setReceipt(request.id, ReceiptProgress.Sending, null, null)
+            } else if (item.state in RUNNABLE) {
+                store.setReceipt(request.id, ReceiptProgress.Sending, null, null)
+            } else {
+                // A duplicate re-receive re-armed the intent. Suppress rapid repeats.
+                val last = store.packets(item.id).lastOrNull()?.lastSubmittedAtMs
+                if (last != null && now - last < policy.receiptRearmIntervalMs) {
+                    store.setReceipt(request.id, ReceiptProgress.Pending, last + policy.receiptRearmIntervalMs, null)
                 } else {
-                    // A duplicate re-receive re-armed the intent. Suppress rapid repeats.
-                    val last = store.packets(item.id).lastOrNull()?.lastSubmittedAtMs
-                    if (last != null && now - last < policy.receiptRearmIntervalMs) {
-                        store.setReceipt(request.id, ReceiptProgress.Pending, last + policy.receiptRearmIntervalMs, null)
-                    } else {
-                        store.setReceipt(request.id, ReceiptProgress.Sending, null, null)
-                        rearm = item.id to path
-                    }
+                    rearm = item.id to path
                 }
             }
-            rearm?.let { (id, path) -> requeue(id, path, PacketOrigin.Rearm) }
+        }
+        rearm?.let { (id, path) ->
+            requeue(
+                id, path, PacketOrigin.Rearm,
+                onSealFailure = { permanent ->
+                    if (permanent) {
+                        store.setReceipt(request.id, ReceiptProgress.Failed, null, ErrorCode.TerminalSend.name)
+                    } else {
+                        store.setReceipt(
+                            request.id, ReceiptProgress.Pending, clock() + policy.unavailableDeferMs,
+                            ErrorCode.KeyUnavailable.name,
+                        )
+                    }
+                },
+                onInstalled = { store.setReceipt(request.id, ReceiptProgress.Sending, null, null) },
+            )
         }
     }
 
@@ -311,7 +351,15 @@ class OutboundEngine(
      * Gives an item its next packet. The previous envelope is reused while the relationship is
      * unchanged; otherwise the same protected bytes are sealed again.
      */
-    private fun requeue(itemId: String, path: OutboundPath, origin: PacketOrigin): Boolean {
+    private fun requeue(
+        itemId: String,
+        path: OutboundPath,
+        origin: PacketOrigin,
+        onSealFailure: (permanent: Boolean) -> Unit = { permanent ->
+            store.item(itemId)?.let { sealFailed(it, permanent) }
+        },
+        onInstalled: () -> Unit = {},
+    ): Boolean {
         var reuse: ByteArray? = null
         var payload: ByteArray? = null
         val count = store.transaction {
@@ -324,9 +372,7 @@ class OutboundEngine(
         val envelope = reuse ?: when (val sealed = sealer.seal(path.relationshipId, payload ?: return false)) {
             is SealResult.Sealed -> sealed.envelope
             SealResult.Transient, SealResult.Permanent -> {
-                store.transaction {
-                    store.item(itemId)?.let { sealFailed(it, sealed == SealResult.Permanent) }
-                }
+                store.transaction { onSealFailure(sealed == SealResult.Permanent) }
                 return false
             }
         }
@@ -345,6 +391,7 @@ class OutboundEngine(
             )
             store.updateItem(updated)
             mark(updated, SendStatus.Queued, null)
+            onInstalled()
             true
         }
     }
@@ -395,7 +442,7 @@ class OutboundEngine(
         val isRetry = packet.lastSubmittedAtMs != null
         if (!manual) {
             if (packet.accepted) {
-                store.updateItem(item.copy(state = OutboundState.Sent, nextAttemptAtMs = null, updatedAtMs = now))
+                alreadyAccepted(item, now)
                 return Step.Done
             }
             if (packet.terminal) {
@@ -490,9 +537,7 @@ class OutboundEngine(
         if (!current) return
         if (packet.accepted) {
             // An earlier submission of this packet is already in server custody.
-            val updated = item.copy(state = OutboundState.Sent, nextAttemptAtMs = null, updatedAtMs = now)
-            store.updateItem(updated)
-            mark(updated, SendStatus.Settled, null)
+            alreadyAccepted(item, now)
             return
         }
         if (!transient) {
@@ -516,6 +561,13 @@ class OutboundEngine(
         )
         store.updateItem(updated)
         mark(updated, SendStatus.Waiting, error)
+    }
+
+    private fun alreadyAccepted(item: OutboundItem, now: Long) {
+        val updated = item.copy(state = OutboundState.Sent, nextAttemptAtMs = null, updatedAtMs = now)
+        store.updateItem(updated)
+        mark(updated, SendStatus.Settled, null)
+        settle(updated, ReceiptProgress.Sent)
     }
 
     private fun delay(index: Int): Long {
@@ -589,6 +641,9 @@ class OutboundEngine(
             item.recipient, item.key.startsWith("Read:"), UUID.fromString(item.key.substringAfter(':')), progress,
         )
     }
+
+    private fun sha256Hex(bytes: ByteArray) =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private fun receiptKey(read: Boolean, target: UUID) = "${if (read) "Read" else "Delivered"}:$target"
 

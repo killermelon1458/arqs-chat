@@ -2,7 +2,6 @@ package us.voidpoint.arqs.chat.core.outbound
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -185,7 +184,7 @@ class OutboundRetryTest {
         drain()
         assertTrue(h.transport.submitted.isEmpty())
         assertTrue(h.sealed.isEmpty())
-        assertTrue(h.message(moved).content.contains("hello"))
+        assertTrue(h.message(moved).text == "hello")
     }
 
     @Test fun transientUnavailabilityDefersWithoutSpendingBudget() {
@@ -266,6 +265,45 @@ class OutboundRetryTest {
         assertEquals(OutboundState.ConfirmationUnknown, h.item(id).state)
     }
 
+    @Test fun exhaustedUncertainPacketIsNotResubmittedByPeerCommunication() {
+        h.transport.failure = TransportFailure.Uncertain
+        val id = h.send()
+        drain()
+        DELAYS.forEach {
+            h.now += it
+            drain()
+        }
+        h.now += TTL + DAY
+        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        h.transport.failure = null
+        drain()
+        assertEquals(6, h.transport.submitted.size)
+        assertEquals(0, h.item(id).postExpiryCount)
+        assertEquals(OutboundState.ConfirmationUnknown, h.item(id).state)
+        assertNotNull(h.item(id).payload)
+    }
+
+    @Test fun throwingItemsDoNotAbortOrStarveTheDrain() {
+        val sealFails = h.send("poison")
+        h.now += 1
+        val badRow = h.send("bad row")
+        h.now += 1
+        val good = h.send("good")
+        h.store.unreadable = setOf(h.item(badRow).id)
+        h.beforeSeal = { check("poison" !in String(it)) { "seal crashed" } }
+        runBlocking { h.engine.drain(limit = 2) }
+        runBlocking { h.engine.drain(limit = 2) }
+        assertEquals(1, h.transport.submitted.size)
+        assertEquals(OutboundState.Sent, h.item(good).state)
+        assertEquals(h.now + 5 * MINUTE, h.item(sealFails).nextAttemptAtMs)
+        assertEquals(h.now + 5 * MINUTE, h.item(badRow).nextAttemptAtMs)
+        h.beforeSeal = {}
+        h.store.unreadable = emptySet()
+        h.now += 5 * MINUTE
+        drain()
+        assertEquals(3, h.transport.submitted.size)
+    }
+
     @Test fun manualRetryOfExhaustedPacketRepeatsItWithoutResettingTheBudget() = runBlocking {
         h.transport.failure = TransportFailure.Uncertain
         val id = h.send()
@@ -314,7 +352,9 @@ class OutboundRetryTest {
         assertEquals(listOf("rel-1", "rel-2"), h.sealed)
         assertEquals("rel-2", h.item(id).relationshipId)
         assertEquals(id.toString(), h.item(id).key)
-        assertArrayEquals(h.message(id).content.toByteArray(), h.item(id).payload)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(h.item(id).payload!!)
+        assertEquals(digest.joinToString("") { "%02x".format(it) }, h.message(id).digest)
+        assertEquals("hello", h.message(id).text)
     }
 
     @Test fun manualRetryIsRefusedWhenRateLimitedBlockedOrUnknown() = runBlocking {

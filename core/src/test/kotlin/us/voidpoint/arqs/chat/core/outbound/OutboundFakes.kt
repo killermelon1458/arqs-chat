@@ -34,6 +34,7 @@ internal class MemoryStore : OutboundStore {
     var deleted = setOf<Pair<String, UUID>>()
     val paths = mutableMapOf<UUID, PathResult>()
     var failItemInsert = false
+    var unreadable = setOf<String>()
     private var depth = 0
 
     override fun <T> transaction(block: () -> T): T {
@@ -73,7 +74,10 @@ internal class MemoryStore : OutboundStore {
     override fun updateMessage(message: OutboundMessage) = inside {
         messages = messages + ((message.recipient to message.id) to message)
     }
-    override fun item(id: String) = inside { items[id] }
+    override fun item(id: String) = inside {
+        check(id !in unreadable) { "bad row" }
+        items[id]
+    }
     override fun itemByKey(recipient: String, kind: OutboundKind, key: String) =
         inside { items.values.find { it.recipient == recipient && it.kind == kind && it.key == key } }
     override fun items(recipient: String, kind: OutboundKind) =
@@ -87,7 +91,13 @@ internal class MemoryStore : OutboundStore {
     override fun runnable(nowMs: Long, limit: Int) = inside {
         val states = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
         items.values.filter { it.state in states && (it.nextAttemptAtMs ?: 0) <= nowMs }
-            .sortedBy { it.nextAttemptAtMs ?: it.createdAtMs }.take(limit)
+            .sortedBy { it.nextAttemptAtMs ?: it.createdAtMs }.take(limit).map { it.id }
+    }
+    override fun postpone(itemId: String, nowMs: Long, untilMs: Long) = inside {
+        val row = items[itemId]
+        if (row != null && (row.nextAttemptAtMs ?: 0) <= nowMs) {
+            items = items + (itemId to row.copy(nextAttemptAtMs = untilMs, lastError = "internal-error"))
+        }
     }
     override fun packets(itemId: String) =
         inside { packets.values.filter { it.itemId == itemId }.sortedBy { it.number } }
@@ -157,6 +167,7 @@ internal class Harness(var policy: OutboundPolicy = OutboundPolicy()) {
     val conversation: UUID = UUID.randomUUID()
     val sealed = mutableListOf<String>()
     var sealResult: SealResult? = null
+    var beforeSeal: (ByteArray) -> Unit = {}
     var path = OutboundPath(PEER, "rel-1", "route-1", 1, UUID.randomUUID(), UUID.randomUUID())
         set(value) {
             field = value
@@ -171,6 +182,7 @@ internal class Harness(var policy: OutboundPolicy = OutboundPolicy()) {
     fun newEngine() = OutboundEngine(
         store, transport,
         { relationship, payload ->
+            beforeSeal(payload)
             sealed += relationship
             sealResult ?: SealResult.Sealed("$relationship:${sealed.size}:".toByteArray() + payload)
         },

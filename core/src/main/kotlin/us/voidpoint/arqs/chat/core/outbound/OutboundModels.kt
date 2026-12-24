@@ -98,12 +98,14 @@ sealed interface PathResult {
     data class Unavailable(val code: ErrorCode, val permanent: Boolean) : PathResult
 }
 
-/** An outgoing history row. [content] is the encoded protected event. */
+/** An outgoing history row. [digest] is the SHA-256 (hex) of the encoded protected event. */
 data class OutboundMessage(
     val id: UUID,
     val conversationId: UUID,
     val recipient: String,
-    val content: String,
+    val text: String,
+    val replyTo: UUID?,
+    val digest: String,
     val evidence: Evidence,
     val status: SendStatus?,
     val retryable: Boolean,

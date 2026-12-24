@@ -15,10 +15,6 @@ import us.voidpoint.arqs.chat.core.outbound.PacketOrigin
 import us.voidpoint.arqs.chat.core.outbound.PathResult
 import us.voidpoint.arqs.chat.core.outbound.ReceiptProgress
 import us.voidpoint.arqs.chat.core.outbound.ReceiptRequest
-import us.voidpoint.arqs.chat.core.ports.ChatContent
-import us.voidpoint.arqs.chat.core.ports.CodecLimits
-import us.voidpoint.arqs.chat.core.ports.CodecResult
-import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence as StoredEvidence
@@ -34,7 +30,6 @@ import us.voidpoint.arqs.chat.runtime.storage.ReceiptState
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
 import us.voidpoint.arqs.chat.runtime.storage.SendStatus as StoredStatus
 import us.voidpoint.arqs.chat.runtime.storage.ServerState
-import us.voidpoint.arqs.chat.runtime.storage.StorageIds
 import us.voidpoint.arqs.chat.runtime.storage.Trust
 
 private const val TEXT_TYPE = "text.v1"
@@ -61,7 +56,7 @@ class RoomOutboundStore(
         if (identity == null || contact.retiredAtMs != null) return permanent(ErrorCode.RouteUnavailable)
         if (contact.blocked) return permanent(ErrorCode.Blocked)
         if (contact.trust == Trust.ReplacementRequired) return permanent(ErrorCode.ReplacementRequired)
-        if (contact.trust == Trust.Revoked) return permanent(ErrorCode.VerificationRequired)
+        if (contact.trust != Trust.Verified) return permanent(ErrorCode.VerificationRequired)
         val relationship = contact.relationshipId ?: return permanent(ErrorCode.VerificationRequired)
         val route = transport.activeRoute(contact.id) ?: return permanent(ErrorCode.RouteUnavailable)
         if (route.status == RouteState.Pending) return PathResult.Unavailable(ErrorCode.RouteUnavailable, false)
@@ -82,7 +77,9 @@ class RoomOutboundStore(
                 id = id,
                 conversationId = UUID.fromString(it.conversationId),
                 recipient = recipient,
-                content = it.content,
+                text = it.content,
+                replyTo = it.replyToId?.let(UUID::fromString),
+                digest = it.contentDigest,
                 evidence = Evidence.valueOf(it.evidence.name),
                 status = it.sendStatus?.let { status -> SendStatus.valueOf(status.name) },
                 retryable = it.retryable,
@@ -104,9 +101,9 @@ class RoomOutboundStore(
                 senderIdentityId = localIdentity(),
                 direction = Direction.Outgoing,
                 contentType = TEXT_TYPE,
-                content = message.content,
-                contentDigest = StorageIds.sha256Hex(message.content),
-                replyToId = replyTo(message.content),
+                content = message.text,
+                contentDigest = message.digest,
+                replyToId = message.replyTo?.toString(),
                 senderTimestampMs = message.createdAtMs,
                 evidence = StoredEvidence.valueOf(message.evidence.name),
                 sendStatus = message.status?.let { StoredStatus.valueOf(it.name) },
@@ -150,8 +147,16 @@ class RoomOutboundStore(
         check(outbox.updateOutbox(item.toEntity()) == 1)
     }
 
-    override fun runnable(nowMs: Long, limit: Int): List<OutboundItem> =
-        outbox.runnable(nowMs, limit).map { it.toItem() }
+    override fun runnable(nowMs: Long, limit: Int): List<String> =
+        outbox.runnable(nowMs, limit).map { it.id }
+
+    /** Works on the raw row, so a row that cannot be mapped still leaves the due window. */
+    override fun postpone(itemId: String, nowMs: Long, untilMs: Long) {
+        val row = outbox.outbox(itemId) ?: return
+        val next = row.nextAttemptAtMs
+        if (next != null && next > nowMs) return
+        outbox.updateOutbox(row.copy(nextAttemptAtMs = untilMs, lastError = "internal-error", updatedAtMs = nowMs))
+    }
 
     override fun packets(itemId: String): List<OutboundPacket> = outbox.attempts(itemId).map {
         OutboundPacket(
@@ -185,12 +190,18 @@ class RoomOutboundStore(
         outbox.rateTimes(sinceMs).flatMap { times(it) }.filter { it > sinceMs }
 
     override fun pendingReceipts(nowMs: Long, limit: Int): List<ReceiptRequest> =
-        outbox.pendingReceipts(nowMs, limit).map {
+        outbox.pendingReceipts(nowMs, limit).mapNotNull {
+            val conversationId = uuid(it.conversationId)
+            val target = uuid(it.targetMessageId)
+            if (conversationId == null || target == null) {
+                setReceipt(it.id, ReceiptProgress.Failed, null, ErrorCode.Invalid.name)
+                return@mapNotNull null
+            }
             ReceiptRequest(
                 id = it.id,
                 recipient = it.recipientIdentityId,
-                conversationId = UUID.fromString(it.conversationId),
-                targetMessageId = UUID.fromString(it.targetMessageId),
+                conversationId = conversationId,
+                targetMessageId = target,
                 read = it.kind == ReceiptKind.Read,
                 createdAtMs = it.createdAtMs,
             )
@@ -216,22 +227,13 @@ class RoomOutboundStore(
     private fun entity(recipient: String, id: UUID): MessageEntity? =
         messages.message(recipient, localIdentity(), id.toString())
 
-    private fun replyTo(content: String): String? {
-        val decoded = createChatCodec().decode(
-            content.toByteArray(Charsets.UTF_8),
-            CodecLimits(Int.MAX_VALUE, 4),
-        )
-        val event = (decoded as? CodecResult.Value)?.value
-        return (event?.content as? ChatContent.Text)?.replyTo?.toString()
-    }
-
     private fun permanent(code: ErrorCode) = PathResult.Unavailable(code, true)
 
     private fun uuid(value: String): UUID? =
         try { UUID.fromString(value) } catch (_: IllegalArgumentException) { null }
 
     private fun times(value: String): List<Long> =
-        if (value.isEmpty()) emptyList() else value.split(',').map { it.toLong() }
+        if (value.isEmpty()) emptyList() else value.split(',').mapNotNull { it.toLongOrNull() }
 
     private fun OutboxItemEntity.toItem() = OutboundItem(
         id = id,

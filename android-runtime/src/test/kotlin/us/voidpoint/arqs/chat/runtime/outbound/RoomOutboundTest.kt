@@ -1,15 +1,17 @@
 package us.voidpoint.arqs.chat.runtime.outbound
 
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
 import java.util.Collections
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -81,8 +83,10 @@ class RoomOutboundTest {
     private class Relay : TransportPort {
         val submitted = mutableListOf<CarrierPacket>()
         var failure: TransportFailure? = null
+        var interrupt = false
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
             submitted += packet
+            if (interrupt) throw CancellationException("process stopped")
             return failure?.let { TransportResult.Failed(it) }
                 ?: TransportResult.Ok(SubmissionReceipt(Submission.Accepted, Instant.ofEpochSecond(900_000)))
         }
@@ -178,6 +182,55 @@ class RoomOutboundTest {
         assertEquals("PostExpiry", chat.outboxDao().attempts(item(id).id).last().origin)
     }
 
+    @Test fun interruptedSendingRowIsRecoveredAfterReopen() {
+        val id = send(engine())
+        transport.interrupt = true
+        assertThrows(CancellationException::class.java) { runBlocking { engine().drain() } }
+        chat = fixture.reopen()
+        assertEquals(OutboxState.Sending, item(id).state)
+        assertEquals(SendStatus.Sending, message(id).sendStatus)
+        transport.interrupt = false
+        now = item(id).nextAttemptAtMs!!
+        runBlocking { engine().drain() }
+        assertEquals(transport.submitted[0], transport.submitted[1])
+        assertEquals(1, chat.outboxDao().attempts(item(id).id).single().retryCount)
+        assertEquals(OutboxState.Sent, item(id).state)
+    }
+
+    @Test fun historyHoldsTextAndIdempotencyComparesTextAndReply() {
+        val engine = engine()
+        val id = UUID.randomUUID()
+        val reply = MessageId(UUID.randomUUID())
+        fun admit(text: String, to: MessageId?) =
+            engine.send(SendText(id, ConversationId(conversation), text, to))
+        assertEquals(Admission.Accepted(MessageId(id)), admit("hello", reply))
+        now += 1_000
+        assertEquals(Admission.Accepted(MessageId(id)), admit("hello", reply))
+        assertTrue(admit("hello", null) is Admission.Rejected)
+        assertTrue(admit("other", reply) is Admission.Rejected)
+        assertEquals("hello", message(id).content)
+        assertEquals(reply.value.toString(), message(id).replyToId)
+        assertEquals(sha256Hex(item(id).payload!!), message(id).contentDigest)
+    }
+
+    @Test fun unreadableRowsDoNotStopTheDrain() = runBlocking {
+        val bad = send(engine())
+        now += 1
+        val good = send(engine())
+        chat.outboxDao().updateOutbox(item(bad).copy(routeId = null))
+        chat.inTransaction {
+            chat.recordReceiptIntentIfAbsent("broken", PEER, ReceiptKind.Delivered, "not-a-uuid", "x", now)
+        }
+        engine().drain(limit = 1)
+        engine().drain(limit = 1)
+        assertEquals(OutboxState.Sent, item(good).state)
+        assertEquals(now + 300_000, item(bad).nextAttemptAtMs)
+        assertEquals(ReceiptState.Failed, chat.outboxDao().receiptIntent("broken")!!.state)
+    }
+
+    private fun sha256Hex(bytes: ByteArray) =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
     @Test fun receiptJoinsTheCallersTransactionAndRollsBackWithIt() {
         val engine = engine()
         val id = send(engine)
@@ -211,6 +264,8 @@ class RoomOutboundTest {
         }
         val dao = chat.installationDao()
         val contact = dao.contact(contactId)!!
+        dao.updateContact(contact.copy(trust = Trust.Unverified))
+        assertEquals(ErrorCode.VerificationRequired, refused())
         dao.updateContact(contact.copy(blocked = true))
         assertEquals(ErrorCode.Blocked, refused())
         dao.updateContact(contact.copy(trust = Trust.ReplacementRequired))
@@ -274,7 +329,8 @@ class RoomOutboundTest {
             val envelope = Base64.getDecoder().decode(transport.submitted.single().base64Body)
             val opened = peer.open(envelope).verifiedMessage!!
             val stored = chat.messageDao().message(peerId, LOCAL, id.toString())!!
-            assertArrayEquals(stored.content.toByteArray(), opened.payload())
+            assertEquals("sealed hello", stored.content)
+            assertEquals(sha256Hex(opened.payload()), stored.contentDigest)
             val decoded = createChatCodec().decode(opened.payload(), CodecLimits(4_096, 4)) as CodecResult.Value
             assertEquals(id, decoded.value.id)
 

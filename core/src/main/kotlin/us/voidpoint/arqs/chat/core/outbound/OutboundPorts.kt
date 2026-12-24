@@ -26,8 +26,14 @@ interface OutboundStore {
     fun insertItem(item: OutboundItem)
     fun updateItem(item: OutboundItem)
 
-    /** Pending, Waiting or Sending items due at [nowMs], oldest due first. */
-    fun runnable(nowMs: Long, limit: Int): List<OutboundItem>
+    /** IDs of Pending, Waiting or Sending items due at [nowMs], oldest due first. */
+    fun runnable(nowMs: Long, limit: Int): List<String>
+
+    /**
+     * Moves an item still due at [nowMs] to [untilMs] after processing it threw. Must work on a
+     * row that [item] cannot read.
+     */
+    fun postpone(itemId: String, nowMs: Long, untilMs: Long)
 
     /** Packets of an item in ascending [OutboundPacket.number]. */
     fun packets(itemId: String): List<OutboundPacket>

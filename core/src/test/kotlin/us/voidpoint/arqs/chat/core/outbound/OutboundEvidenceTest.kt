@@ -184,6 +184,47 @@ class OutboundEvidenceTest {
         assertEquals(1, h.store.items.size)
     }
 
+    @Test fun interruptedOrFailedRearmLeavesTheIntentPending() {
+        val intent = h.receipt()
+        drain()
+        h.path = h.path.copy(relationshipId = "rel-2")
+        h.now += HOUR
+        h.rearm(intent)
+
+        h.beforeSeal = { throw kotlinx.coroutines.CancellationException("process stopped") }
+        org.junit.Assert.assertThrows(kotlinx.coroutines.CancellationException::class.java) { drain() }
+        assertEquals(ReceiptProgress.Pending, h.store.receipts.getValue(intent).second)
+
+        h.restart()
+        h.beforeSeal = { error("seal crashed") }
+        drain()
+        assertEquals(ReceiptProgress.Pending, h.store.receipts.getValue(intent).second)
+
+        h.beforeSeal = {}
+        h.sealResult = SealResult.Transient
+        h.now += 5 * MINUTE
+        drain()
+        assertEquals(ReceiptProgress.Pending, h.store.receipts.getValue(intent).second)
+        assertEquals(1, h.transport.submitted.size)
+
+        h.sealResult = null
+        h.now += 5 * MINUTE
+        drain()
+        assertEquals(2, h.transport.submitted.size)
+        assertEquals(ReceiptProgress.Sent, h.store.receipts.getValue(intent).second)
+    }
+
+    @Test fun recoveryFromAnAcceptedPacketSettlesTheIntent() {
+        val intent = h.receipt()
+        drain()
+        val item = h.store.items.values.single()
+        h.store.items = mapOf(item.id to item.copy(state = OutboundState.Sending, nextAttemptAtMs = h.now))
+        h.store.receipts = h.store.receipts.mapValues { it.value.copy(second = ReceiptProgress.Sending) }
+        drain()
+        assertEquals(1, h.transport.submitted.size)
+        assertEquals(ReceiptProgress.Sent, h.store.receipts.getValue(intent).second)
+    }
+
     @Test fun receiptForTheWrongPeerOrBlockedContactIsNotSent() {
         val wrong = h.receipt(recipient = "someone-else")
         drain()
