@@ -22,3 +22,13 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 **Scope** · Headless composition of the accepted engines: one poll owner, inbound dispatch, outbound `drain()`, lifecycle `recover()` and `runCleanup()` before any route retry, `reprocessDeferred()` at startup and after publication, and notification privacy. See the wiring obligations in `IN.md`, `OUT.md` and `LIFE.md`.
 
 **Do not edit** · Other packages, `runtime/contacts/**` and `runtime/pairing/**` (PAIR-R3), storage, contract, build files and lockfiles. Report missing seams instead, including any that need IN, OUT or LIFE changes. No device is available: state device cases as not run.
+
+## Independent review of `96d600a` (2026-12-24): not accepted
+
+- **B1** · Failed profile packets are re-armed on every maintenance pass, resetting retry budgets.
+- **B2** · PAIR-R3's `publishRecovered()` is never called, so crash recovery is missing.
+- **Also in correction** · Retry backoff, identity-unavailable wake loop, job registration from the foreground, destructive revoke on one link listing, backup exclusions.
+
+Correction extends to `core/outbound` and `runtime/outbound` for B1.
+
+**Seams owed (WIREUP or coordinator)** · An ARQS credential store; `ChatRuntimeOwner` on the app's `Application`; `AndroidE2ee.load` so permanent key loss is detected; sender identity in IN's `DeferredReport`; per-origin transports in `PairingCoordinator` for retired servers; `androidTest` dependencies. No device case has run.

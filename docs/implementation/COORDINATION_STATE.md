@@ -20,9 +20,10 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the s
 | IN | Accepted (development), integrated at `012e601`; release blockers IN-R1, IN-R2 | Owner decisions in `tasks/IN.md` |
 | OUT | Accepted (development), integrated at `fa79a12` | Wiring obligations in `tasks/OUT.md` |
 | NETQ | `task/NETQ` `161f2b5`; offline gate 234 tests, 1 gated skip, at `fdd9951`; live probes done | Remaining cases in `net-qualification.md` |
-| PAIR-R3 | Worker running on `task/PAIR-R3` from `9231544` | Independent review |
+| PAIR-R3 | Accepted (development), integrated at `651d02d` | PAIR-R4 is Ready |
 | LIFE | Accepted (development), integrated at `ad71b72`; LIFE-R1 to R3 open | R3 integration must close LIFE-R1 and address R3 |
-| RT | Worker running on `task/RT` | Independent review |
+| RT | Submitted `96d600a`; review and merged gate running | Correct findings, integrate |
+| PAIR-R4 | Worker running on `task/PAIR-R4` | Independent review |
 | PAIR-R5 | Planned; design proposed in `PAIR_R5_DESIGN.md` | Owner decisions, then review; code after R3 |
 
 PAIR and PAIR-R12: development-accepted at `1d7fbd3`. R1, R2, I5 cleared for development only. R3-R5 and final security acceptance open; route-only disabled.

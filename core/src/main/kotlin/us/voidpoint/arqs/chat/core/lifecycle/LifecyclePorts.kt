@@ -62,6 +62,13 @@ data class CleanupJob(
 ) {
     companion object {
         const val PARKED: Long = Long.MAX_VALUE
+
+        /**
+         * Durable ID of a job. The record outlives completion, so a [CleanupKind.RouteSessions] ID
+         * is lasting evidence that the user disabled that contact's relationship.
+         */
+        fun storageId(kind: CleanupKind, contactId: String, target: String): String =
+            "life:${kind.name}:$contactId:$target"
     }
 }
 

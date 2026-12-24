@@ -25,7 +25,6 @@ import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import us.voidpoint.arqs.chat.runtime.storage.Trust
 
 private const val TARGET = "life."
-private const val TASK = "life:"
 private const val GIVEN_UP = "routes-given-up"
 
 /** States in which the outbound workflow still acts on its own. */
@@ -194,7 +193,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     override fun jobs(): List<CleanupJob> = transport.dueCleanup(Long.MAX_VALUE, Int.MAX_VALUE).mapNotNull {
         if (!it.targetKind.startsWith(TARGET)) return@mapNotNull null
         val kind = CleanupKind.valueOf(it.targetKind.removePrefix(TARGET))
-        val contactId = it.id.removePrefix("$TASK${kind.name}:").substringBefore(':')
+        val contactId = it.id.removePrefix(CleanupJob.storageId(kind, "", "").dropLast(1)).substringBefore(':')
         CleanupJob(
             kind, contactId, it.targetId, it.attemptCount, it.nextAttemptAtMs, it.lastError,
             routesGivenUp = it.terminalReason == GIVEN_UP,
@@ -220,7 +219,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         )
     }
 
-    private fun taskId(job: CleanupJob) = "$TASK${job.kind.name}:${job.contactId}:${job.target}"
+    private fun taskId(job: CleanupJob) = CleanupJob.storageId(job.kind, job.contactId, job.target)
 
     private fun type(kind: CleanupKind) = when (kind) {
         CleanupKind.Link -> CleanupType.RouteRetire

@@ -19,6 +19,10 @@ import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
 import us.voidpoint.arqs.chat.runtime.storage.RouteEntity
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
+import us.voidpoint.arqs.chat.runtime.contacts.ApprovedIdentity
+import us.voidpoint.arqs.chat.runtime.contacts.ContactPublisher
+import us.voidpoint.arqs.chat.runtime.contacts.Publication
+import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 import kotlin.coroutines.cancellation.CancellationException
@@ -48,6 +52,36 @@ sealed interface PairingResult {
     data class Ok(val session: PairingSession) : PairingResult
     data class Rejected(val error: ChatError) : PairingResult
 }
+
+/** Outcome of publishing the contact and conversation of one approved pairing. */
+sealed interface PublicationResult {
+    /** [changed] is false when publication had already happened. */
+    data class Published(
+        val session: PairingSession,
+        val contactId: String,
+        val conversationId: String,
+        val changed: Boolean,
+    ) : PublicationResult
+    data class Rejected(val error: ChatError) : PublicationResult
+}
+
+/** Result of [PairingCoordinator.publishRecovered]. */
+data class PublicationRecovery(
+    /** Sessions whose identity now has exactly one contact and conversation. */
+    val published: List<PublicationResult.Published>,
+    /** Approved identities that could not be published; trust is unchanged. */
+    val failed: Map<SessionId, ChatError>,
+    /** Rows that exist but cannot be read. */
+    val unreadable: List<PairingSessionUnreadableException>,
+)
+
+/** An ACTIVE relationship that no contact refers to. Nothing is inferred about who created it. */
+data class UnpublishedTrust(
+    val relationshipId: String,
+    val peerFingerprint: String,
+    /** Sessions that recorded an approval for it and can still finish publication. */
+    val resumable: List<SessionId>,
+)
 
 /** Recorded route generation when a contact had no active route. */
 private const val NO_ROUTE_GENERATION = -1L
@@ -95,6 +129,7 @@ class PairingCoordinator(
     /** Serialises local read-modify-write operations on sessions. Never held across network calls. */
     private val lock = Any()
     internal val store: PairingSessionStore = ChatStorePairingSessionStore(chatStore, keyProtector)
+    private val publisher = ContactPublisher(chatStore, clock::nowMillis)
     /** Default invitation lifetime: ten minutes per the pairing specification. */
     private val invitationLifetimeMillis: Long = 10L * 60 * 1000
 
@@ -437,6 +472,28 @@ class PairingCoordinator(
         method: TrustMethod,
         matchedFingerprint: String?,
         replace: ContactId?,
+    ): PairingResult = approve(sessionId, review, method, matchedFingerprint, replace, replaceUnpublished = null)
+
+    /**
+     * Explicit replacement of trust that no contact refers to (see [unpublishedTrust]): the user
+     * approves this artifact and names the relationship it supersedes. The relationship must be
+     * with the reviewed peer. Declining or cancelling the session instead leaves it unchanged.
+     */
+    fun approveReplacingUnpublished(
+        sessionId: SessionId,
+        review: ReviewHandle,
+        method: TrustMethod,
+        matchedFingerprint: String?,
+        relationshipId: String,
+    ): PairingResult = approve(sessionId, review, method, matchedFingerprint, null, relationshipId)
+
+    private fun approve(
+        sessionId: SessionId,
+        review: ReviewHandle,
+        method: TrustMethod,
+        matchedFingerprint: String?,
+        replace: ContactId?,
+        replaceUnpublished: String?,
     ): PairingResult = synchronized(lock) {
         try {
             val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
@@ -457,6 +514,7 @@ class PairingCoordinator(
             }
 
             if (session.mode == PairingMode.RouteOnly) {
+                if (replaceUnpublished != null) return PairingResult.Rejected(mismatch())
                 return approveRouteOnly(session, method, matchedFingerprint, replace)
             }
 
@@ -499,12 +557,28 @@ class PairingCoordinator(
             val replaceContactId = replace?.value?.toString()
             val intent = if (committed != null) {
                 val recorded = requireNotNull(session.approval)
-                if (recorded.replaceContactId != replaceContactId) {
+                if (recorded.replaceContactId != replaceContactId ||
+                    replaceUnpublished != null && recorded.replaceRelationshipId != replaceUnpublished
+                ) {
                     return PairingResult.Rejected(wrong(ErrorCode.ReplacementRequired, "approval was already committed"))
                 }
                 recorded
             } else {
-                val replaced = if (replaceContactId != null) {
+                val replaced = if (replaceUnpublished != null) {
+                    transientlyUnreadable()?.let { return PairingResult.Rejected(toChatError(it)) }
+                    val named = e2ee.relationships().any {
+                        it.state == RelationshipState.ACTIVE &&
+                            it.relationshipId.toHex() == replaceUnpublished &&
+                            it.peerIdentityId.toHex() == peerIdentityId
+                    }
+                    if (!named || publisher.isReferenced(replaceUnpublished)) {
+                        return PairingResult.Rejected(mismatch())
+                    }
+                    replaceUnpublished
+                } else if (replaceContactId != null) {
+                    // A peer that already has a contact keeps it; another choice cannot be honoured.
+                    val own = chatStore.installationDao().contactByActiveIdentity(peerIdentityId)
+                    if (own != null && own.id != replaceContactId) return PairingResult.Rejected(mismatch())
                     chatStore.installationDao().contact(replaceContactId)?.relationshipId
                         ?: return PairingResult.Rejected(notFound())
                 } else null
@@ -653,10 +727,7 @@ class PairingCoordinator(
         return if (existed || shared) RelationshipOwnership.Unknown else RelationshipOwnership.Owned
     }
 
-    private fun isBlockedPeer(peerIdentityId: String): Boolean =
-        chatStore.installationDao().activeContacts().any {
-            it.blocked && (it.identityId == peerIdentityId || it.activeIdentityId == peerIdentityId)
-        }
+    private fun isBlockedPeer(peerIdentityId: String): Boolean = publisher.isBlocked(peerIdentityId)
 
     private fun relationshipIsPublished(session: PairingSession, relationshipId: RelationshipId): Boolean {
         val peerIdentityId = session.expectedPeerIdentityId ?: return false
@@ -870,12 +941,18 @@ class PairingCoordinator(
         if (activeOnly) chatStore.transportDao().hasActiveRouteRow(linkId)
         else chatStore.transportDao().hasRouteRow(linkId)
 
-    /** A published contact must still be this exact verified, unblocked relationship. */
+    /**
+     * A published contact must still be this exact verified, unblocked relationship, and the user
+     * must not have disabled it. The disable is checked here because it may not yet have reached
+     * this session.
+     */
     private fun contactPermitsRoute(session: PairingSession): Boolean {
         val contact = session.expectedPeerIdentityId
-            ?.let { chatStore.installationDao().contactByActiveIdentity(it) } ?: return true
+            ?.let { chatStore.installationDao().contactByActiveIdentity(it) } ?: return false
+        val relationshipId = contact.relationshipId
         return !contact.blocked && contact.trust == StorageTrust.Verified &&
-            contact.relationshipId == session.relationshipId?.toHex()
+            relationshipId != null && relationshipId == session.relationshipId?.toHex() &&
+            (session.mode == PairingMode.RouteOnly || !chatStore.isRouteDisabled(contact.id, relationshipId))
     }
 
     private fun relationshipActive(session: PairingSession): Boolean =
@@ -905,6 +982,13 @@ class PairingCoordinator(
         }
         if (!session.needsRoute()) {
             return PairingResult.Rejected(wrong(ErrorCode.Invalid, "session has no route to retry"))
+        }
+        // The contact and conversation exist before any route work, so the route row has an owner
+        // and publication cannot invalidate this call's snapshot.
+        if (session.mode != PairingMode.RouteOnly) {
+            if (!relationshipActive(session)) return PairingResult.Rejected(staleRoute())
+            val publication = publishContact(sessionId)
+            if (publication is PublicationResult.Rejected) return PairingResult.Rejected(publication.error)
         }
         val routes = routes ?: return PairingResult.Rejected(routeUnavailable())
         if (session.origin != origin) {
@@ -1077,7 +1161,7 @@ class PairingCoordinator(
 
     /**
      * Atomically record the verified route. The route row is written only when application
-     * integration has already published this contact and an active server for this origin.
+     * integration has already published an active server for this origin; see [publishContact].
      */
     private fun promote(
         sessionId: SessionId,
@@ -1291,6 +1375,167 @@ class PairingCoordinator(
         store.save(updated)
         return PairingResult.Ok(updated)
     }
+
+    // ========================================================================
+    // Contact publication and unpublished trust
+    // ========================================================================
+
+    /**
+     * Publish the contact and conversation of an approved pairing. Idempotent and safe after any
+     * process death. Call after approval, and again before expecting inbound messages.
+     *
+     * If the session's route was verified before an active server was recorded, no route row was
+     * written; once one exists the session returns to [Route.Pending] so that
+     * [retryPairingRoute] verifies the link again and records it.
+     */
+    fun publishContact(sessionId: SessionId): PublicationResult = synchronized(lock) {
+        try {
+            val session = store.load(sessionId) ?: return PublicationResult.Rejected(notFound())
+            if (session.mode == PairingMode.RouteOnly || session.stage != PairingStage.Paired) {
+                return PublicationResult.Rejected(wrong(ErrorCode.Invalid, "session has no identity to publish"))
+            }
+            if (session.localIdentityId != localIdentityId) {
+                return PublicationResult.Rejected(wrong(ErrorCode.SetupRequired, "local identity changed"))
+            }
+            val peer = session.expectedPeerIdentityId
+            val relationshipId = session.relationshipId
+            if (peer == null || relationshipId == null || !relationshipActive(session)) {
+                return PublicationResult.Rejected(
+                    wrong(ErrorCode.ReplacementRequired, "approved relationship is no longer active"),
+                )
+            }
+            val publication = publisher.publish(
+                ApprovedIdentity(
+                    peerIdentityId = peer, relationshipId = relationshipId.toHex(),
+                    replaceContactId = session.approval?.replaceContactId,
+                    replaceRelationshipId = session.approval?.replaceRelationshipId,
+                    offeredEndpoint = session.offeredEndpoint,
+                ),
+            )
+            when (publication) {
+                is Publication.Refused -> PublicationResult.Rejected(publication.error)
+                is Publication.Published -> PublicationResult.Published(
+                    reverifyUnrecordedRoute(session, publication.contactId),
+                    publication.contactId, publication.conversationId, publication.changed,
+                )
+            }
+        } catch (e: Exception) {
+            PublicationResult.Rejected(toChatError(e))
+        }
+    }
+
+    private fun reverifyUnrecordedRoute(session: PairingSession, contactId: String): PairingSession {
+        val linkId = session.linkId
+        if (session.route != Route.Active || linkId == null) return session
+        val transport = chatStore.transportDao()
+        if (session.origin != origin || transport.activeServer()?.origin != origin) return session
+        if (!contactPermitsRoute(session)) return session
+        // Any earlier row, even a retired one, means the route has since been managed elsewhere.
+        if (lastGeneration(contactId) != null || hasRouteRow(linkId, activeOnly = false)) return session
+        val pending = session.copy(route = Route.Pending, createdAtMs = clock.nowMillis())
+        store.save(pending)
+        return pending
+    }
+
+    /**
+     * Startup recovery: publish every approved identity whose relationship is still ACTIVE.
+     * Approvals the engine committed but the session never recorded are not finished here; they
+     * stay in [recoverPending] for the user to approve again.
+     */
+    fun publishRecovered(): PublicationRecovery = synchronized(lock) {
+        val scan = store.scan()
+        val published = mutableListOf<PublicationResult.Published>()
+        val failed = mutableMapOf<SessionId, ChatError>()
+        val active = try {
+            e2ee.relationships().filter { it.state == RelationshipState.ACTIVE }.map { it.relationshipId }.toSet()
+        } catch (e: Exception) {
+            null
+        }
+        val candidates = scan.sessions
+            .filter { it.stage == PairingStage.Paired && it.mode != PairingMode.RouteOnly }
+            // A recorded continuity choice must be applied before a plain session for the same trust.
+            .sortedWith(compareBy({ it.approval?.replaceContactId == null }, { it.createdAtMs }))
+        for (session in candidates) {
+            // Superseded or revoked trust has nothing left to publish.
+            if (active != null && session.relationshipId !in active) continue
+            when (val result = publishContact(session.id)) {
+                is PublicationResult.Published -> published.add(result)
+                is PublicationResult.Rejected -> failed[session.id] = result.error
+            }
+        }
+        PublicationRecovery(published, failed, scan.unreadable)
+    }
+
+    /**
+     * ACTIVE relationships that no contact refers to, which would otherwise make a new pairing with
+     * the same peer fail with [ErrorCode.ReplacementRequired]. The user resolves each one by
+     * finishing publication, [approveReplacingUnpublished] or [revokeUnpublishedTrust].
+     * Throws nothing about the trust itself; engine or storage failures are returned as rejections.
+     */
+    fun unpublishedTrust(): Admission<List<UnpublishedTrust>> = synchronized(lock) {
+        try {
+            val sessions = store.scan().sessions.filter { it.mode != PairingMode.RouteOnly }
+            val listed = e2ee.relationships()
+                .filter { it.state == RelationshipState.ACTIVE && !publisher.isReferenced(it.relationshipId.toHex()) }
+                .map { relationship ->
+                    UnpublishedTrust(
+                        relationshipId = relationship.relationshipId.toHex(),
+                        peerFingerprint = relationship.peerIdentityId.toHex(),
+                        resumable = sessionsFor(sessions, relationship.relationshipId)
+                            .filter { it.isPending() || it.stage == PairingStage.Paired }
+                            .map { it.id },
+                    )
+                }
+            Admission.Accepted(listed)
+        } catch (e: Exception) {
+            Admission.Rejected(toChatError(e))
+        }
+    }
+
+    /**
+     * The user's explicit decision to end trust that no contact refers to. [confirmedFingerprint]
+     * must be the peer the user was shown. Sessions tied to the relationship are cancelled first,
+     * so an interrupted revocation leaves the trust listed and nothing able to publish it.
+     */
+    fun revokeUnpublishedTrust(relationshipId: String, confirmedFingerprint: String): Admission<Unit> =
+        synchronized(lock) {
+            try {
+                val relationship = e2ee.relationships().firstOrNull { it.relationshipId.toHex() == relationshipId }
+                    ?: return Admission.Rejected(notFound())
+                if (normalizeFingerprint(confirmedFingerprint) != relationship.peerIdentityId.toHex()) {
+                    return Admission.Rejected(wrong(ErrorCode.VerificationRequired, "fingerprint did not match"))
+                }
+                if (relationship.state != RelationshipState.ACTIVE) return Admission.Accepted(Unit)
+                if (publisher.isReferenced(relationshipId)) {
+                    return Admission.Rejected(wrong(ErrorCode.Invalid, "trust belongs to a contact"))
+                }
+                transientlyUnreadable()?.let { return Admission.Rejected(toChatError(it)) }
+                val sessions = store.scan().sessions.filter { it.mode != PairingMode.RouteOnly }
+                for (session in sessionsFor(sessions, relationship.relationshipId)) {
+                    if (session.stage == PairingStage.Cancelled) continue
+                    val links = mayHaveLink(session)
+                    store.save(session.copy(
+                        stage = PairingStage.Cancelled, error = declined(), createdAtMs = clock.nowMillis(),
+                        relationshipId = relationship.relationshipId,
+                        relationshipOwnership = RelationshipOwnership.Unknown, linkCleanupPending = links,
+                        route = if (links) Route.CleanupPending else Route.Missing,
+                    ))
+                }
+                e2ee.revokeRelationship(relationship.relationshipId)
+                Admission.Accepted(Unit)
+            } catch (e: Exception) {
+                Admission.Rejected(toChatError(e))
+            }
+        }
+
+    private fun sessionsFor(sessions: List<PairingSession>, relationshipId: RelationshipId): List<PairingSession> =
+        sessions.filter {
+            it.relationshipId == relationshipId || it.isPending() && committedRelationship(it) == relationshipId
+        }
+
+    /** A row that may be readable later might hold the approval that explains this trust. */
+    private fun transientlyUnreadable(): PairingSessionUnreadableException? =
+        store.scan().unreadable.firstOrNull { it.reason == UnreadableSession.Unavailable }
 
     // ========================================================================
     // Recovery
