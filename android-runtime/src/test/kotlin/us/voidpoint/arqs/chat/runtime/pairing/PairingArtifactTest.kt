@@ -239,6 +239,68 @@ class PairingArtifactTest {
         assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(full)) }
     }
 
+    private fun withExtension(extension: String): String =
+        encodeText("""{"v":1,"kind":"invitation","mode":"combined","exchange_id":"$exchangeId","e2ee_artifact":"$e2eeArtifact","extra":$extension}""")
+
+    @Test
+    fun structuralDepthBoundary() {
+        val codec = PairingArtifactCodec()
+        fun nested(depth: Int) = "[".repeat(depth) + "0" + "]".repeat(depth)
+        assertNotNull(codec.decode(withExtension(nested(PAIRING_WRAPPER_MAX_DEPTH - 1))))
+        val error = assertThrows(PairingArtifactException::class.java) {
+            codec.decode(withExtension(nested(PAIRING_WRAPPER_MAX_DEPTH)))
+        }
+        assertTrue(error.message!!.contains("nesting depth"))
+    }
+
+    @Test
+    fun structuralWorkBoundary() {
+        val codec = PairingArtifactCodec()
+        // Root object, five required scalar values, and the extension array count as seven.
+        fun array(count: Int) = List(count) { "0" }.joinToString(",", "[", "]")
+        assertNotNull(codec.decode(withExtension(array(PAIRING_WRAPPER_MAX_WORK - 7))))
+        val error = assertThrows(PairingArtifactException::class.java) {
+            codec.decode(withExtension(array(PAIRING_WRAPPER_MAX_WORK - 6)))
+        }
+        assertTrue(error.message!!.contains("work bound"))
+    }
+
+    @Test
+    fun rejectsEscapedEquivalentKeysAtAnyDepth() {
+        val codec = PairingArtifactCodec()
+        for (extension in listOf(
+            """{"a":1,"\u0061":2}""",
+            """[{"a/b":1,"a\/b":2}]""",
+            """{"😀":1,"\uD83D\uDE00":2}""",
+        )) {
+            val error = assertThrows(PairingArtifactException::class.java) {
+                codec.decode(withExtension(extension))
+            }
+            assertTrue(error.message!!.contains("Duplicate JSON object key"))
+        }
+    }
+
+    @Test
+    fun acceptsValidNestedExtensionsAndIndependentKeyScopes() {
+        val extension = """{"a":[{"a":-1.25e+2},{"\u0061":true},null,false,{},[]],"b":"escaped \"quote\""}"""
+        assertNotNull(PairingArtifactCodec().decode(withExtension(extension)))
+    }
+
+    @Test
+    fun rejectsMalformedStructuresBeforeTreeParsing() {
+        val codec = PairingArtifactCodec()
+        for (extension in listOf(
+            """{"a" 1}""", """{"a":1,}""", "[1,]", "[1 2]", "[",
+            """{"a":"\q"}""", """{"a":"\u00xz"}""", "01", "1.", "1e+", "tru",
+            "true false", """{"a":}""",
+        )) {
+            val error = assertThrows(PairingArtifactException::class.java) {
+                codec.decode(withExtension(extension))
+            }
+            assertTrue(error.message!!.contains("Malformed pairing artifact JSON"))
+        }
+    }
+
     @Test
     fun rejectUppercaseExchangeId() {
         val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA\",\"e2ee_artifact\":\"$e2eeArtifact\"}"

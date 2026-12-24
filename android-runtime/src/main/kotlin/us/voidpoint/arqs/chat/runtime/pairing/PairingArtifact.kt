@@ -137,8 +137,8 @@ class PairingArtifactCodec {
         if (jsonText.byteSize() > PAIRING_WRAPPER_MAX_BYTES) {
             throw PairingArtifactException("Pairing artifact JSON exceeds $PAIRING_WRAPPER_MAX_BYTES bytes")
         }
+        validateStructure(jsonText)
         val element = json.parseToJsonElement(jsonText)
-        rejectDuplicateKeys(jsonText)
         if (element !is JsonObject) {
             throw PairingArtifactException("Pairing artifact JSON must be an object")
         }
@@ -224,109 +224,169 @@ class PairingArtifactCodec {
         }
     }
 
-    /** Reject duplicate keys at every object depth before trusting the parsed wrapper. */
-    private fun rejectDuplicateKeys(jsonText: String) {
-        var index = 0
-        var depth = 0
-        var work = 0L
+    /**
+     * Preflight adapted from WIRE's strict recursive-descent grammar. Only object keys are
+     * materialized; the existing JSON decoder builds the tree after all structural checks.
+     * Work counts values (including containers); the byte cap bounds lexical scanning.
+     */
+    private fun validateStructure(source: String) {
+        StructuralValidator(source).validate()
+    }
 
-        fun checkWork() {
-            work++
-            if (work > PAIRING_WRAPPER_MAX_WORK) {
+    private class StructuralValidator(private val source: String) {
+        private var pos = 0
+        private var work = 0
+
+        fun validate() {
+            whitespace()
+            value(1)
+            whitespace()
+            if (pos != source.length) invalid()
+        }
+
+        private fun value(depth: Int) {
+            if (++work > PAIRING_WRAPPER_MAX_WORK) {
                 throw PairingArtifactException("Pairing artifact JSON parser work bound exceeded")
             }
-        }
-
-        fun skipWhitespace() {
-            while (index < jsonText.length && jsonText[index].isWhitespace()) index++
-        }
-
-        fun parseString(): String {
-            val start = index++
-            while (index < jsonText.length) {
-                when (jsonText[index]) {
-                    '\\' -> index += 2
-                    '"' -> {
-                        index++
-                        return json.parseToJsonElement(jsonText.substring(start, index)).jsonPrimitive.content
-                    }
-                    else -> index++
-                }
-            }
-            throw PairingArtifactException("Invalid JSON string")
-        }
-
-        fun parseValue() {
-            checkWork()
-            skipWhitespace()
-            when (jsonText[index]) {
-                '{' -> {
-                    depth++
-                    if (depth > PAIRING_WRAPPER_MAX_DEPTH) {
-                        throw PairingArtifactException("Pairing artifact JSON nesting depth exceeded")
-                    }
-                    index++
-                    skipWhitespace()
-                    if (jsonText[index] == '}') {
-                        index++
-                        depth--
-                        return
-                    }
-                    val keys = mutableSetOf<String>()
-                    while (true) {
-                        skipWhitespace()
-                        val key = parseString()
-                        if (!keys.add(key)) {
-                            throw PairingArtifactException("Duplicate JSON object key: $key")
-                        }
-                        skipWhitespace()
-                        index++
-                        parseValue()
-                        skipWhitespace()
-                        if (jsonText[index] == '}') {
-                            index++
-                            depth--
-                            return
-                        }
-                        index++
-                    }
-                }
-                '[' -> {
-                    depth++
-                    if (depth > PAIRING_WRAPPER_MAX_DEPTH) {
-                        throw PairingArtifactException("Pairing artifact JSON nesting depth exceeded")
-                    }
-                    index++
-                    skipWhitespace()
-                    if (jsonText[index] == ']') {
-                        index++
-                        depth--
-                        return
-                    }
-                    while (true) {
-                        parseValue()
-                        skipWhitespace()
-                        if (jsonText[index] == ']') {
-                            index++
-                            depth--
-                            return
-                        }
-                        index++
-                    }
-                }
-                '"' -> parseString()
-                else -> {
-                    while (index < jsonText.length && !jsonText[index].let {
-                            it == ',' || it == ']' || it == '}' || it.isWhitespace()
-                        }
-                    ) {
-                        index++
-                    }
-                }
+            whitespace()
+            when (peek()) {
+                '{' -> objectAt(depth)
+                '[' -> arrayAt(depth)
+                '"' -> string(false)
+                't' -> literal("true")
+                'f' -> literal("false")
+                'n' -> literal("null")
+                else -> number()
             }
         }
 
-        parseValue()
+        private fun checkDepth(depth: Int) {
+            if (depth > PAIRING_WRAPPER_MAX_DEPTH) {
+                throw PairingArtifactException("Pairing artifact JSON nesting depth exceeded")
+            }
+        }
+
+        private fun objectAt(depth: Int) {
+            checkDepth(depth)
+            expect('{')
+            whitespace()
+            if (take('}')) return
+            val keys = mutableSetOf<String>()
+            while (true) {
+                whitespace()
+                val key = string(true)!!
+                if (!keys.add(key)) {
+                    throw PairingArtifactException("Duplicate JSON object key")
+                }
+                whitespace()
+                expect(':')
+                value(depth + 1)
+                whitespace()
+                if (take('}')) return
+                expect(',')
+            }
+        }
+
+        private fun arrayAt(depth: Int) {
+            checkDepth(depth)
+            expect('[')
+            whitespace()
+            if (take(']')) return
+            while (true) {
+                value(depth + 1)
+                whitespace()
+                if (take(']')) return
+                expect(',')
+            }
+        }
+
+        private fun string(capture: Boolean): String? {
+            expect('"')
+            val result = if (capture) StringBuilder() else null
+            while (pos < source.length) {
+                val ch = source[pos++]
+                when {
+                    ch == '"' -> return result?.toString()
+                    ch == '\\' -> {
+                        val decoded = escape()
+                        result?.append(decoded)
+                    }
+                    ch.code <= 0x1f -> invalid()
+                    else -> result?.append(ch)
+                }
+            }
+            invalid()
+        }
+
+        private fun escape(): Char {
+            if (pos >= source.length) invalid()
+            return when (val ch = source[pos++]) {
+                '"', '\\', '/' -> ch
+                'b' -> '\b'
+                'f' -> '\u000c'
+                'n' -> '\n'
+                'r' -> '\r'
+                't' -> '\t'
+                'u' -> {
+                    var code = 0
+                    repeat(4) {
+                        if (pos >= source.length) invalid()
+                        val digit = when (val hex = source[pos++]) {
+                            in '0'..'9' -> hex - '0'
+                            in 'a'..'f' -> hex - 'a' + 10
+                            in 'A'..'F' -> hex - 'A' + 10
+                            else -> invalid()
+                        }
+                        code = (code shl 4) or digit
+                    }
+                    code.toChar()
+                }
+                else -> invalid()
+            }
+        }
+
+        private fun number() {
+            take('-')
+            if (!take('0')) {
+                if (peek() !in '1'..'9') invalid()
+                digits()
+            }
+            if (take('.')) digits()
+            if (take('e') || take('E')) {
+                if (!take('+')) take('-')
+                digits()
+            }
+        }
+
+        private fun digits() {
+            if (peek() !in '0'..'9') invalid()
+            while (peek() in '0'..'9') pos++
+        }
+
+        private fun literal(text: String) {
+            for (ch in text) expect(ch)
+        }
+
+        private fun whitespace() {
+            while (pos < source.length && when (source[pos]) {
+                ' ', '\t', '\n', '\r' -> true
+                else -> false
+            }) pos++
+        }
+
+        private fun peek(): Char = source.getOrNull(pos) ?: '\u0000'
+
+        private fun take(ch: Char): Boolean {
+            if (pos >= source.length || source[pos] != ch) return false
+            pos++
+            return true
+        }
+
+        private fun expect(ch: Char) {
+            if (!take(ch)) invalid()
+        }
+
+        private fun invalid(): Nothing = throw PairingArtifactException("Malformed pairing artifact JSON")
     }
 
     private fun String.byteSize(): Long = toByteArray(Charsets.UTF_8).size.toLong()
