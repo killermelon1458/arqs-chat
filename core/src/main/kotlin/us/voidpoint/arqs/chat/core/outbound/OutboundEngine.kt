@@ -94,7 +94,12 @@ class OutboundEngine(
         Admission.Accepted(MessageId(id))
     }
 
-    /** Queues the latest own display name for one contact; older revisions are superseded. */
+    /**
+     * Queues the latest own display name for one contact; older revisions are superseded. Safe to
+     * repeat: a queued revision gets a new packet, and with it a new retry budget, only when the
+     * contact's route binding is newer than the one stored with the item. A failed or exhausted
+     * send of the same revision on the same route stays as it is.
+     */
     suspend fun queueProfile(conversationId: UUID, revision: Long, displayName: String): Admission<Unit> =
         sending.withLock {
             var resend: Pair<String, OutboundPath>? = null
@@ -119,9 +124,7 @@ class OutboundEngine(
                     store.insertItem(
                         newItem(OutboundKind.Profile, conversationId, path, revision.toString(), bytes, now),
                     )
-                } else if (!pinned(current, path) || current.state == OutboundState.Failed ||
-                    current.state == OutboundState.ConfirmationUnknown
-                ) {
+                } else if (!pinned(current, path)) {
                     resend = current.id to path
                 }
                 Admission.Accepted(Unit)

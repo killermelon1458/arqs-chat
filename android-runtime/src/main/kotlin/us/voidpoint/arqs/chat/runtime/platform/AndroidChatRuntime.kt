@@ -26,6 +26,7 @@ object AndroidChatRuntime {
                 credentials = credentials,
                 notifications = AndroidNotificationSink(app),
                 notificationMarks = PreferenceNotificationMarks(app),
+                retries = PreferenceRetryLedger(app),
                 scheduler = AndroidWorkScheduler(app),
                 picturesDirectory = File(app.noBackupFilesDir, "pictures"),
             ),

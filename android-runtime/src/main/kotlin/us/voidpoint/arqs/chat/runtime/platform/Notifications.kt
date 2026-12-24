@@ -107,8 +107,10 @@ class MessageNotifications(
 }
 
 /**
- * System notifications. The lock screen only ever gets the generic form. Nothing is posted while
- * notifications are disabled or the permission is not granted.
+ * System notifications, marked private with a generic public version. Android shows the public
+ * version on a secure lock screen only when the user hides sensitive content there; with that
+ * setting off, the lock screen shows name and preview too, unless previews are off in the app.
+ * Nothing is posted while notifications are disabled or the permission is not granted.
  */
 class AndroidNotificationSink(context: Context) : NotificationSink {
     private val context = context.applicationContext

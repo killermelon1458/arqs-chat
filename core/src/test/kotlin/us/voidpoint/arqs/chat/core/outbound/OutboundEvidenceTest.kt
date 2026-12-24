@@ -256,4 +256,43 @@ class OutboundEvidenceTest {
         assertEquals(3, h.transport.submitted.size)
         assertNotNull(h.store.items.values.single { it.key == "2" }.payload)
     }
+
+    @Test fun failedProfileIsRearmedOnlyByANewRouteOrRevision() = runBlocking {
+        h.transport.failure = TransportFailure.Invalid
+        h.engine.queueProfile(h.conversation, 1, "A")
+        h.engine.drain()
+        repeat(3) {
+            h.now += 24 * HOUR
+            h.restart()
+            h.engine.queueProfile(h.conversation, 1, "A")
+            h.engine.drain()
+        }
+        assertEquals(1, h.transport.submitted.size)
+
+        h.path = h.path.copy(routeId = "route-2", generation = 2)
+        h.engine.queueProfile(h.conversation, 1, "A")
+        h.engine.drain()
+        h.engine.queueProfile(h.conversation, 1, "A")
+        h.engine.drain()
+        assertEquals(2, h.transport.submitted.size)
+
+        h.engine.queueProfile(h.conversation, 2, "B")
+        h.engine.drain()
+        assertEquals(3, h.transport.submitted.size)
+    }
+
+    @Test fun exhaustedProfileKeepsItsSpentBudget() = runBlocking {
+        h.transport.failure = TransportFailure.Temporary
+        h.engine.queueProfile(h.conversation, 1, "A")
+        repeat(12) {
+            h.engine.drain()
+            h.now += 7 * HOUR
+            h.restart()
+            h.engine.queueProfile(h.conversation, 1, "A")
+        }
+        val item = h.store.items.values.single()
+        assertEquals(OutboundState.ConfirmationUnknown, item.state)
+        assertTrue(h.transport.submitted.size <= 6)
+        assertEquals(1, h.transport.submitted.map { it.id }.toSet().size)
+    }
 }

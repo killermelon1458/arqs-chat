@@ -39,6 +39,7 @@ import us.voidpoint.arqs.chat.runtime.pairing.PairingClock
 import us.voidpoint.arqs.chat.runtime.pairing.PairingCoordinator
 import us.voidpoint.arqs.chat.runtime.pairing.PairingResult
 import us.voidpoint.arqs.chat.runtime.pairing.PairingRouteCoordinator
+import us.voidpoint.arqs.chat.runtime.pairing.PublicationRecovery
 import us.voidpoint.arqs.chat.runtime.pairing.SystemPairingClock
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
@@ -62,6 +63,10 @@ data class RuntimeTiming(
     /** Least delay of a background job for due work. */
     val jobFloorMs: Long = 30_000,
     val backgroundPollRounds: Int = 16,
+    /** Pauses between automatic route or pairing-cleanup attempts of one session; the last repeats. */
+    val retryDelaysMs: List<Long> = listOf(30_000, 120_000, 600_000, 3_600_000, 21_600_000),
+    /** How long a link must stay missing from listings before its route is given up. */
+    val linkConfirmMs: Long = 60_000,
 )
 
 class RuntimeDependencies(
@@ -71,6 +76,7 @@ class RuntimeDependencies(
     val credentials: CredentialSource,
     val notifications: NotificationSink,
     val notificationMarks: NotificationMarks,
+    val retries: RetryLedger,
     val scheduler: WorkScheduler,
     /** Must be excluded from backup and device transfer; use `Context.noBackupFilesDir`. */
     val picturesDirectory: File,
@@ -81,6 +87,11 @@ class RuntimeDependencies(
     val timing: RuntimeTiming = RuntimeTiming(),
 )
 
+private const val ROUTE_KEY = "route:"
+private const val CLEANUP_KEY = "cleanup:"
+private const val MISSING_KEY = "missing:"
+private const val SERVER_HINT_KEY = "server-hint:"
+
 /** What one maintenance pass did. It holds no identifiers or content. */
 data class MaintenanceReport(
     /** False while committed disables still have pending routes to give up. */
@@ -88,6 +99,8 @@ data class MaintenanceReport(
     val routesEstablished: Int,
     val linksRevoked: Int,
     val deferredAccepted: Int,
+    /** Approved identities that could not be published, and session rows that cannot be read. */
+    val publicationProblems: Int,
     /** Steps that threw and will be repeated by a later pass. */
     val failedSteps: Int,
 )
@@ -117,6 +130,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var maintenanceRequested = true
     private var picturesSwept = false
+
+    /** The latest recovery of approved identities, with the reason of each failure, for the UI. */
+    @Volatile var publication: PublicationRecovery? = null
+        private set
 
     private val engine = OutboundEngine(
         RoomOutboundStore(chat, ::localIdentity),
@@ -168,8 +185,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 it.transport === transport
             ) return it
         }
-        val routes = if (transport != null && endpoint != null) {
-            PairingRouteCoordinator(transport, endpoint, origin)
+        val observed = transport?.let(::ObservedTransport)
+        val routes = if (observed != null && endpoint != null) {
+            PairingRouteCoordinator(observed, endpoint, origin)
         } else {
             null
         }
@@ -180,7 +198,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             null
         }
         val coordinator = PairingCoordinator(chat, deps.e2ee, deps.keyProtector, deps.pairingClock, origin, routes)
-        return Binding(server?.id, origin, endpoint, transport, acceptor, dispatcher, coordinator)
+        return Binding(server?.id, origin, endpoint, transport, acceptor, dispatcher, coordinator, observed)
             .also { cached = it }
     }
 
@@ -212,7 +230,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     // Work
 
-    /** Recovery, cleanup, route checks, deferred reprocessing and notifications. */
+    /** Recovery, cleanup, publication, route checks, deferred reprocessing and notifications. */
     suspend fun maintain(): MaintenanceReport? = withContext(deps.io) {
         maintaining.withLock {
             maintenanceRequested = false
@@ -231,6 +249,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(Unit) { lifecycleEngine.recover() }
             step(0) { lifecycleEngine.runCleanup() }
             val allowed = step(false) { pendingRoutesGivenUp() }
+            // Approved identities get their contact before routes or deferred input need it.
+            val recovery = step(null) { current.coordinator.publishRecovered() }
+            recovery?.let { publication = it }
+            val problems = recovery?.let { it.failed.size + it.unreadable.size } ?: 0
             val revoked = step(0) { detectRevokedLinks(current) }
             step(Unit) { retryPairingCleanup(current) }
             val established = if (allowed) step(0) { retryRoutes(current) } else 0
@@ -239,18 +261,26 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(Unit) { mergeDelivered() }
             step(Unit) { notifications.publish() }
             if (!picturesSwept) step(Unit) { pictures.sweep().also { picturesSwept = true } }
-            MaintenanceReport(allowed, established, revoked, deferred, failed)
+            MaintenanceReport(allowed, established, revoked, deferred, problems, failed)
         }
     }
 
-    /** Call after a contact or route was published: releases deferred input and queues follow-ups. */
+    /**
+     * Call after a pairing approval or publication: publishes what is missing, releases deferred
+     * input and queues follow-ups.
+     */
     suspend fun onPublished() {
         maintain()
         onLocalChange()
     }
 
-    /** Call after a send, retry, lifecycle action or setting change. Does not block on work. */
+    /**
+     * Call after a send, retry, lifecycle action or setting change. Does not block on work, and
+     * may be called from the main thread.
+     */
     fun onLocalChange() {
+        // Registered here and in [start], so catch-up exists even if no pass ever finishes.
+        deps.scheduler.ensurePeriodic()
         maintenanceRequested = true
         workWake.trySend(Unit)
         pollWake.trySend(Unit)
@@ -307,6 +337,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             return@withContext
         }
         deps.scheduler.ensurePeriodic()
+        // Nothing can run without the identity, so due work must not keep waking the process.
+        if (!ready()) return@withContext
         val due = nextDueMs() ?: return@withContext
         deps.scheduler.scheduleIn(maxOf(timing.jobFloorMs, due - deps.clock()))
     }
@@ -333,6 +365,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     suspend fun start() = controlling.withLock {
         if (foreground?.isActive == true) return@withLock
         maintenanceRequested = true
+        withContext(deps.io) { if (!identityLost()) deps.scheduler.ensurePeriodic() }
         val job = SupervisorJob()
         val scope = CoroutineScope(job + deps.io)
         scope.launch { workLoop() }
@@ -370,13 +403,19 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                     maintain()
                     maintainedAt = deps.clock()
                 }
-                if (!identityLost()) {
-                    drain()
-                    nextDueMs()?.let { wait = (it - deps.clock()).coerceIn(timing.drainFloorMs, wait) }
-                }
+                drain()
+                wait = workWaitMs()
             }
             withTimeoutOrNull(wait) { workWake.receive() }
         }
+    }
+
+    /** The pause before the next foreground pass: the maintenance interval unless work is due. */
+    internal fun workWaitMs(): Long {
+        val interval = timing.maintenanceIntervalMs
+        if (!ready()) return interval
+        val due = nextDueMs() ?: return interval
+        return (due - deps.clock()).coerceIn(timing.drainFloorMs, interval)
     }
 
     private suspend fun CoroutineScope.pollLoop() {
@@ -436,7 +475,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             )
     }
 
-    /** Reports active routes of this server whose link the relay no longer lists. */
+    /**
+     * Gives up active routes of this server whose link stayed missing from two listings at least
+     * [RuntimeTiming.linkConfirmMs] apart. A failed listing says nothing either way.
+     */
     private suspend fun detectRevokedLinks(current: Binding): Int {
         val transport = current.transport ?: return 0
         // Read before listing, so a route published meanwhile is not judged by an older list.
@@ -449,31 +491,93 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         if (routes.isEmpty()) return 0
         val listed = (transport.listLinks() as? TransportResult.Ok)?.value ?: return 0
         val live = listed.mapTo(HashSet()) { it.id.toString() }
-        return routes.count { it.linkId !in live && lifecycleEngine.linkRevoked(it.linkId) }
+        var revoked = 0
+        for (route in routes) {
+            val key = MISSING_KEY + route.linkId
+            if (route.linkId in live) {
+                deps.retries.remove(key)
+                continue
+            }
+            val first = deps.retries.get(key)
+            if (first == null) {
+                deps.retries.put(key, Deferral(1, deps.clock()))
+            } else if (deps.clock() - first.timeMs >= timing.linkConfirmMs) {
+                if (lifecycleEngine.linkRevoked(route.linkId)) revoked++
+                deps.retries.remove(key)
+            }
+        }
+        return revoked
     }
 
     /** Finishes what cancelled or abandoned pairing sessions of this origin still own. */
     private suspend fun retryPairingCleanup(current: Binding) {
-        if (current.transport == null) return
-        for (session in current.coordinator.recoverPending().cleanupPending) {
-            if (session.origin == current.origin) current.coordinator.retryCleanup(session.id)
+        val observed = current.observed ?: return
+        val pending = current.coordinator.recoverPending().cleanupPending.filter { it.origin == current.origin }
+        forget(CLEANUP_KEY, pending.map { it.id.value.toString() })
+        for (session in pending) {
+            paced(CLEANUP_KEY + session.id.value, current.serverId, observed) {
+                current.coordinator.retryCleanup(session.id) is PairingResult.Ok
+            }
         }
     }
 
     /** Retries routes only for published, unblocked contacts, so a verified route can be recorded. */
     private suspend fun retryRoutes(current: Binding): Int {
-        if (current.transport == null) return 0
+        val observed = current.observed ?: return 0
         val coordinator = current.coordinator
+        val pending = coordinator.recoverPending().routePending
+            .filter { it.mode != PairingMode.RouteOnly && it.origin == current.origin }
+        forget(ROUTE_KEY, pending.map { it.id.value.toString() })
         var established = 0
-        for (session in coordinator.recoverPending().routePending) {
-            if (session.mode == PairingMode.RouteOnly || session.origin != current.origin) continue
+        for (session in pending) {
             val peer = session.expectedPeerIdentityId ?: continue
             val contact = chat.installationDao().contactByActiveIdentity(peer)
             if (contact == null || contact.blocked) continue
-            val result = coordinator.retryPairingRoute(session.id)
-            if (result is PairingResult.Ok && !result.session.needsRoute()) established++
+            val done = paced(ROUTE_KEY + session.id.value, current.serverId, observed) {
+                val result = coordinator.retryPairingRoute(session.id)
+                result is PairingResult.Ok && !result.session.needsRoute()
+            }
+            if (done) established++
         }
         return established
+    }
+
+    /**
+     * Runs [attempt] when its persisted pause has passed. The pause is recorded before the attempt,
+     * so an interrupted one still counts. A server hint pauses every paced attempt at that server, and a refused
+     * link code is never redeemed again automatically. True when the attempt ran and succeeded.
+     */
+    private suspend fun paced(
+        key: String,
+        serverId: Int?,
+        observed: ObservedTransport,
+        attempt: suspend () -> Boolean,
+    ): Boolean {
+        val now = deps.clock()
+        val hintKey = SERVER_HINT_KEY + serverId
+        if ((deps.retries.get(hintKey)?.timeMs ?: 0) > now) return false
+        val last = deps.retries.get(key)
+        if (last != null && last.timeMs > now) return false
+        val attempts = (last?.attempts ?: 0) + 1
+        val delays = timing.retryDelaysMs
+        val next = now + delays[minOf(attempts, delays.size) - 1]
+        deps.retries.put(key, Deferral(attempts, next))
+        observed.reset()
+        val done = attempt()
+        val hinted = observed.retryAfterSeconds?.coerceIn(0, 31_536_000)?.let { now + it * 1_000 }
+        if (hinted != null) deps.retries.put(hintKey, Deferral(0, hinted))
+        when {
+            done -> deps.retries.remove(key)
+            observed.codeRefused -> deps.retries.put(key, Deferral(attempts, Deferral.NEVER))
+            hinted != null && hinted > next -> deps.retries.put(key, Deferral(attempts, hinted))
+        }
+        return done
+    }
+
+    /** Drops pacing of sessions that no longer have this work. */
+    private fun forget(prefix: String, live: List<String>) {
+        val keep = live.mapTo(HashSet()) { prefix + it }
+        deps.retries.keys().filter { it.startsWith(prefix) && it !in keep }.forEach(deps.retries::remove)
     }
 
     /**

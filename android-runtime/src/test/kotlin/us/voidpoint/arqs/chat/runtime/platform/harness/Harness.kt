@@ -12,6 +12,9 @@ import us.voidpoint.arqs.chat.contract.MessageId
 import us.voidpoint.arqs.chat.contract.SendText
 import us.voidpoint.arqs.chat.core.ports.CarrierPacket
 import us.voidpoint.arqs.chat.core.ports.Delivery
+import us.voidpoint.arqs.chat.core.ports.RouteLink
+import us.voidpoint.arqs.chat.runtime.platform.Deferral
+import us.voidpoint.arqs.chat.runtime.platform.RetryLedger
 import us.voidpoint.arqs.chat.core.ports.Submission
 import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
@@ -70,10 +73,21 @@ internal class Node(private val network: Network) : AutoCloseable {
     val scheduler = FakeScheduler()
     val sink = FakeSink()
     private val marks = object : NotificationMarks { override var lastOrder = 0L }
+    private val retries = object : RetryLedger {
+        val entries = HashMap<String, Deferral>()
+        override fun get(key: String) = entries[key]
+        override fun put(key: String, value: Deferral) { entries[key] = value }
+        override fun remove(key: String) { entries -= key }
+        override fun keys() = entries.keys.toSet()
+    }
     private val pictures: File = Files.createTempDirectory("rt-pictures").toFile()
 
     val submitted = mutableListOf<CarrierPacket>()
     var submitFailure: TransportFailure? = null
+    var listFailure: TransportFailure? = null
+    var redeemFailure: TransportFailure? = null
+    var redeemRetryAfter: Long? = null
+    var redeems = 0
     var polls = 0
     var concurrentPolls = 0
     var maxConcurrentPolls = 0
@@ -88,6 +102,15 @@ internal class Node(private val network: Network) : AutoCloseable {
             return TransportResult.Ok(
                 SubmissionReceipt(Submission.Accepted, Instant.ofEpochMilli(now + packet.ttlSeconds!! * 1000L)),
             )
+        }
+
+        override suspend fun listLinks(): TransportResult<List<RouteLink>> =
+            listFailure?.let { TransportResult.Failed(it) } ?: client.listLinks()
+
+        override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
+            redeems++
+            redeemFailure?.let { return TransportResult.Failed(it, redeemRetryAfter) }
+            return client.redeemLink(code, endpoint)
         }
 
         override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> {
@@ -132,7 +155,7 @@ internal class Node(private val network: Network) : AutoCloseable {
     private fun newRuntime(credentials: (String) -> String? = { "key" }) = ChatRuntime(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, credentials = credentials,
-            notifications = sink, notificationMarks = marks, scheduler = scheduler, picturesDirectory = pictures,
+            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures,
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10),
         ),
@@ -169,13 +192,13 @@ internal class Node(private val network: Network) : AutoCloseable {
         }
     }
 
-    fun route(peer: Node, linkId: UUID = UUID.randomUUID()) {
-        network.links.links += us.voidpoint.arqs.chat.core.ports.RouteLink(linkId, endpoint, peer.endpoint, true)
+    fun route(peer: Node, linkId: UUID = UUID.randomUUID(), contact: String = contactId(peer)) {
+        network.links.links += RouteLink(linkId, endpoint, peer.endpoint, true)
         chat.transportDao().insertRoute(
             RouteEntity(
-                id = "route-${peer.identity}", linkId = linkId.toString(), contactId = contactId(peer), serverId = 1,
+                id = "route-${peer.identity}", linkId = linkId.toString(), contactId = contact, serverId = 1,
                 localEndpoint = endpoint.toString(), remoteEndpoint = peer.endpoint.toString(),
-                status = RouteState.Active, generation = 0, activeKey = contactId(peer), createdAtMs = 1,
+                status = RouteState.Active, generation = 0, activeKey = contact, createdAtMs = 1,
                 updatedAtMs = 1, retiredAtMs = null,
             ),
         )

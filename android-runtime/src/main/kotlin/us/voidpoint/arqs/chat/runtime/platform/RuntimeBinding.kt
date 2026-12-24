@@ -79,7 +79,41 @@ internal class Binding(
     val acceptor: InboundAcceptor?,
     val dispatcher: InboundDispatcher?,
     val coordinator: PairingCoordinator,
+    /** What [coordinator]'s client saw, for retry pacing; null without a client. */
+    val observed: ObservedTransport?,
 )
+
+/** Keeps what pairing results do not carry: the server's retry hint and a refused link code. */
+internal class ObservedTransport(private val inner: TransportPort) : TransportPort by inner {
+    @Volatile var retryAfterSeconds: Long? = null
+        private set
+    @Volatile var codeRefused = false
+        private set
+
+    fun reset() {
+        retryAfterSeconds = null
+        codeRefused = false
+    }
+
+    override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> =
+        note(inner.redeemLink(code, endpoint)).also {
+            if (it is TransportResult.Failed && it.kind in REFUSALS) codeRefused = true
+        }
+
+    override suspend fun listLinks(): TransportResult<List<RouteLink>> = note(inner.listLinks())
+
+    override suspend fun revokeLink(id: UUID): TransportResult<Unit> = note(inner.revokeLink(id))
+
+    private fun <T> note(result: TransportResult<T>): TransportResult<T> {
+        if (result is TransportResult.Failed) result.retryAfterSeconds?.let { retryAfterSeconds = it }
+        return result
+    }
+
+    private companion object {
+        /** A single-use code answered like this will never work. */
+        val REFUSALS = setOf(TransportFailure.Invalid, TransportFailure.NotFound, TransportFailure.Conflict)
+    }
+}
 
 /**
  * The transport of the outbound workflow, which lives as long as the database while enrollments

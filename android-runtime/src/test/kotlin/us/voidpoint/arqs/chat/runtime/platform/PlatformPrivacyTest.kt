@@ -98,7 +98,7 @@ class PlatformPrivacyTest {
     }
 
     @Test
-    fun theLockScreenFormCarriesNoContentAndDisabledNotificationsPostNothing() {
+    fun thePublicVersionCarriesNoContentAndDisabledNotificationsPostNothing() {
         val manager = context.getSystemService(NotificationManager::class.java)
         val sink = AndroidNotificationSink(context)
         sink.post(ConversationNotice("conversation", "Alice", "secret text", 2))
@@ -176,7 +176,10 @@ class PlatformPrivacyTest {
 
     @Test
     fun backupAndDeviceTransferExcludeEveryAppDomain() {
-        val domains = setOf("root", "file", "database", "sharedpref", "external")
+        val domains = setOf(
+            "root", "file", "database", "sharedpref", "external",
+            "device_root", "device_file", "device_database", "device_sharedpref",
+        )
         val modern = parse("src/main/res/xml/arqs_chat_data_extraction_rules.xml")
         val legacy = parse("src/main/res/xml/arqs_chat_full_backup_content.xml")
         val sections = listOf("cloud-backup", "device-transfer").map { elements(modern, it).single() } + legacy
