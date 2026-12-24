@@ -113,6 +113,8 @@ data class PairingSession(
     val linkOwned: Boolean = false,
     /** Wrongly bound links created by this session that still need revocation. */
     val strayLinkIds: Set<String> = emptySet(),
+    /** Links left unrevoked because a quarantined row may own them. */
+    val retainedLinkIds: Set<String> = emptySet(),
     /** Route-only: the existing contact whose route is being repaired. */
     val contactId: String? = null,
     /** Route-only: the contact's active route row when the session began, if any. */

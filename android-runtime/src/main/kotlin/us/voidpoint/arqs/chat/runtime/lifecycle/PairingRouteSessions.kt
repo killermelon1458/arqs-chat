@@ -13,7 +13,8 @@ import us.voidpoint.arqs.e2ee.store.RelationshipState
 
 /**
  * [RouteSessions] over the public pairing API. An unreadable session row may belong to any scope,
- * so it keeps the work outstanding. Route-only repairs are left to pairing's own snapshot of the
+ * so it keeps the work outstanding until it can be read or the user quarantines it; a quarantined
+ * row cannot publish or route, and links it may own are left in place. Route-only repairs are left to pairing's own snapshot of the
  * contact and route, which every disable changes.
  *
  * [coordinatorFor] returns the coordinator whose relay client belongs to that origin, so that a
