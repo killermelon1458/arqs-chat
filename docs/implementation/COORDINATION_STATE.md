@@ -8,8 +8,8 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the G
 
 ## State
 
-- Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4, IN, OUT, LIFE, RT. None is security or release accepted. No device case has run, and the engines are not yet wired into the app.
-- NETQ: review, on `task/NETQ`; remaining measurements in progress.
+- Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4, IN, OUT, LIFE, RT, NETQ (measurements only). None is security or release accepted. No device case has run, and the engines are not yet wired into the app.
+- NETQ follow-up: `ArqsTransport` labels the server's HTTP 400 size rejection `Invalid`, not `Oversize`.
 - PAIR-R5: design proposed, not approved. INT, UI, WIREUP: blocked.
 
 ## Method

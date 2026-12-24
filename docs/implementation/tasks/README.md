@@ -12,7 +12,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [WIRE](WIRE.md) | FND | Accepted · `b5d2cd4298e44a05c29cd2bd287660966e5ecdf2` | Free/local worker; protocol review |
 | [NET](NET.md) | FND | Accepted · `793acd634a0026cb9a7ec28f01a5943ab84fdd68` | Free/local worker; independent transport review |
 | [DB](DB.md) | FND | Accepted · `5e49b1e4908df9126f7a2e4f67ceb6380b3aebff` | Persistence worker; independent durability review |
-| [NETQ](NETQ.md) | NET | Review · `task/NETQ` `161f2b5`; offline gate passed on the merge with `main`; size probes run and cleaned up | Harness change reviewed; remaining cases listed in `net-qualification.md` |
+| [NETQ](NETQ.md) | NET | Accepted (measurements) · `01e6604c217579bc4abb86f0b02635990656f958`, integrated at `38f7f7f1d62b8637a9a06e65a68e14fcd2422f8f` | Independent sign-off; live run and offline gate (3 contract, 94 core, 336 runtime, 1 live test skipped) |
 | [PAIR](PAIR.md) | DB, NET | Accepted (development) · integrated revision `1d7fbd3574375613e43f222e63c3f8dd5f819cd6` | Owner-authorized development acceptance, R1/R2/I5 corrections, shared seams and offline gate are integrated; final security acceptance and R3-R5 remain release gates. See the [complete review](../PAIR_INDEPENDENT_REVIEW_865572.md) and [release blockers](../PAIR_RELEASE_BLOCKERS.md) |
 | [PAIR-R12](PAIR-R12.md) | PAIR development submission | Accepted · correction `ffe2a0b823350199be647cbbcc392bbf739445bd`, integrated at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6` | R1/R2 corrected with regressions; blocked-contact enforcement and targeted review completed |
 | [PAIR-R3](PAIR-R3.md) | PAIR-R12 | Accepted (development) · `ad0757c66584938d5ab1d4e893ec456d2e7fb991`, integrated at `651d02d7064786256e61a2ffbdb5932552da31ca` | Independent review; coordinator gate (3 contract, 92 core, 283 runtime) |
@@ -22,7 +22,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Accepted (development) · `a6c0da22e327971415c7a41edb6dd238e674b47f`, integrated at `fa79a12a59663e368a1ef88cb6693486f9510b51` | Independent review; coordinator gate on the merged tree (3 contract, 86 core, 238 runtime) |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Accepted (development) · `c008d2479b71679efde6f7003f383d167dcc6dd6`, integrated at `ad71b72b8177d56882be7d1f864bccd2d0be4eff` | Independent review; coordinator gate (3 contract, 92 core, 259 runtime); conditions LIFE-R1 to R3 open |
 | [RT](RT.md) | LIFE | Accepted (development) · `0745271f02c05301a342911e5c9caf27a71d4541`, integrated at `cd237c048987cef4ba56fd00953eb7af5ea35fdd` | Independent review; coordinator gate on the merged tree (3 contract, 94 core, 323 runtime); no device case run |
-| [INT](INT.md) | RT, NETQ | Blocked · NETQ acceptance and device authorization | Coordinator; independent security and device review |
+| [INT](INT.md) | RT, NETQ | Blocked · device authorization | Coordinator; independent security and device review |
 | [UI](UI.md) | FND | Blocked · owner UI activation and Compose build pins | Claude; UI and accessibility review |
 | [WIREUP](WIREUP.md) | UI, INT | Blocked · prerequisites | Coordinator; independent app and security review |
 
