@@ -21,7 +21,7 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the s
 | OUT | Worker running on `task/OUT` from `e55c1cc` | Independent review |
 | NETQ | `task/NETQ` `161f2b5`; offline gate 234 tests, 1 gated skip, at `fdd9951`; live probes done | Remaining cases in `net-qualification.md` |
 | PAIR-R3 | Ready | Start when an implementation slot frees (limit two) |
-| PAIR-R5 | Planned | Wire-shape design may start |
+| PAIR-R5 | Planned; design proposed in `PAIR_R5_DESIGN.md` | Owner decisions, then review; code after R3 |
 
 PAIR and PAIR-R12: development-accepted at `1d7fbd3`. R1, R2, I5 cleared for development only. R3-R5 and final security acceptance open; route-only disabled.
 
