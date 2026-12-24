@@ -31,7 +31,7 @@ class PairingArtifactTest {
             route = RouteSection(
                 origin = "https://chat.example",
                 endpoint = UUID.randomUUID(),
-                fingerprint = "aa".repeat(16),
+                fingerprint = "aa".repeat(32),
                 linkCode = "link-code",
             ),
         )
@@ -50,7 +50,7 @@ class PairingArtifactTest {
         assertEquals(e2eeArtifact, inv.e2eeArtifact)
         assertNotNull(inv.route)
         assertEquals("https://chat.example", inv.route!!.origin)
-        assertEquals("aa".repeat(16), inv.route!!.fingerprint)
+        assertEquals("aa".repeat(32), inv.route!!.fingerprint)
         assertEquals("link-code", inv.route!!.linkCode)
     }
 
@@ -390,6 +390,43 @@ class PairingArtifactTest {
     }
 
     @Test
+    fun fullFingerprintRoundTripsInBothArtifactKinds() {
+        val codec = PairingArtifactCodec()
+        val fingerprint = "0123456789abcdef".repeat(4)
+        val route = RouteSection(null, exchangeId, fingerprint, null)
+        val invitation = PairingArtifact.Invitation(exchangeId, PairingMode.Combined, null, e2eeArtifact, route)
+        val response = PairingArtifact.Response(exchangeId, exchangeId, PairingMode.Combined, null, e2eeArtifact, route)
+        for (artifact in listOf(invitation, response)) {
+            assertEquals(artifact, codec.decode(codec.encode(artifact)))
+        }
+        val omitted = invitation.copy(route = route.copy(fingerprint = null))
+        assertEquals(omitted, codec.decode(codec.encode(omitted)))
+    }
+
+    @Test
+    fun rejectsMalformedFingerprintsOnEncodeAndDecode() {
+        val codec = PairingArtifactCodec()
+        val valid = "ab".repeat(32)
+        for (fingerprint in listOf(
+            "", "ab".repeat(16), valid.dropLast(1), valid + "a", valid + "ab",
+            "g" + valid.drop(1), valid.uppercase(), " " + valid.drop(1),
+            valid.dropLast(1) + " ", "０" + valid.drop(1),
+            "0x" + valid.drop(2), "ab:".repeat(21) + "a",
+        )) {
+            val route = RouteSection(null, exchangeId, fingerprint, null)
+            val invitation = PairingArtifact.Invitation(exchangeId, PairingMode.Combined, null, e2eeArtifact, route)
+            val response = PairingArtifact.Response(exchangeId, exchangeId, PairingMode.Combined, null, e2eeArtifact, route)
+            for (artifact in listOf(invitation, response)) {
+                assertThrows(PairingArtifactException::class.java) { codec.encode(artifact) }
+            }
+            for (kind in listOf("invitation", "response")) {
+                val raw = """{"v":1,"kind":"$kind","mode":"combined","exchange_id":"$exchangeId","e2ee_artifact":"$e2eeArtifact","route":{"fingerprint":"$fingerprint"}}"""
+                assertThrows(PairingArtifactException::class.java) { codec.decode(encodeText(raw)) }
+            }
+        }
+    }
+
+    @Test
     fun rejectUppercaseExchangeId() {
         val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA\",\"e2ee_artifact\":\"$e2eeArtifact\"}"
         assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(json)) }
@@ -405,7 +442,7 @@ class PairingArtifactTest {
     fun rejectNonCanonicalRouteEndpoint() {
         val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
             "\"e2ee_artifact\":\"$e2eeArtifact\",\"route\":{\"origin\":\"https://example\"," +
-            "\"endpoint\":\"{$exchangeId}\",\"fingerprint\":\"00000000000000000000000000000000\"}}"
+            "\"endpoint\":\"{$exchangeId}\",\"fingerprint\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}"
         assertThrows(PairingArtifactException::class.java) { PairingArtifactCodec().decode(encodeText(json)) }
     }
 
@@ -413,7 +450,7 @@ class PairingArtifactTest {
     fun acceptsCanonicalLowercaseUuid() {
         val json = "{\"v\":1,\"kind\":\"invitation\",\"mode\":\"combined\",\"exchange_id\":\"$exchangeId\"," +
             "\"e2ee_artifact\":\"$e2eeArtifact\",\"route\":{\"origin\":\"https://example\"," +
-            "\"endpoint\":\"$exchangeId\",\"fingerprint\":\"00000000000000000000000000000000\"}}"
+            "\"endpoint\":\"$exchangeId\",\"fingerprint\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}"
         assertTrue(PairingArtifactCodec().decode(encodeText(json)) is PairingArtifact.Invitation)
     }
 }

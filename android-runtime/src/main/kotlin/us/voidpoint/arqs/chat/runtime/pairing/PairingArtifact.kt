@@ -94,7 +94,7 @@ class PairingArtifactCodec {
                 put("route", buildJsonObject {
                     route.origin?.let { put("origin", JsonPrimitive(it)) }
                     route.endpoint?.let { put("endpoint", JsonPrimitive(it.toString())) }
-                    route.fingerprint?.let { put("fingerprint", JsonPrimitive(it)) }
+                    route.fingerprint?.let { put("fingerprint", JsonPrimitive(validateFingerprint(it))) }
                     route.linkCode?.let { put("link_code", JsonPrimitive(it)) }
                 })
             }
@@ -172,7 +172,7 @@ class PairingArtifactCodec {
             RouteSection(
                 origin = routeObj.stringField("origin"),
                 endpoint = endpoint,
-                fingerprint = routeObj.stringField("fingerprint"),
+                fingerprint = routeObj.stringField("fingerprint")?.let(::validateFingerprint),
                 linkCode = routeObj.stringField("link_code"),
             )
         }
@@ -195,6 +195,14 @@ class PairingArtifactCodec {
             )
             else -> throw PairingArtifactException("Unknown kind: $kind")
         }
+    }
+
+    /** Match the pinned E2EE IdentityId.toHex() representation without normalizing trust hints. */
+    private fun validateFingerprint(value: String): String {
+        if (value.length != 64 || value.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+            throw PairingArtifactException("Pairing fingerprint must be 32 bytes in lowercase hex")
+        }
+        return value
     }
 
     private fun JsonObject.stringField(name: String): String? {
