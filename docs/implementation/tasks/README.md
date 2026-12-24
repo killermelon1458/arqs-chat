@@ -11,7 +11,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [NET](NET.md) | FND | Accepted · `793acd634a0026cb9a7ec28f01a5943ab84fdd68` | Free/local worker; independent transport review |
 | [DB](DB.md) | FND | Accepted · `5e49b1e4908df9126f7a2e4f67ceb6380b3aebff` | Persistence worker; independent durability review |
 | [NETQ](NETQ.md) | NET | Review · execution base `8234436b1abc4d3685ca4ae340d27b34d2712d13`; submission `a5bc95111914c4ba58deb7e1aeab16378098e0b0`; offline validation passed; live probes pending | Coordinator implementation after owner-selected direct fallback when Kilo Auto Free was unavailable; independent transport review pending |
-| [PAIR](PAIR.md) | DB, NET | In progress · execution base `8a99a781979f7bf68f108859803a461bec0b885e`; checkpoint `2c2ee43664ff3ab34a5c2b8ad39babbc1fb26199` (unfinished, unaccepted); `task/PAIR` remains `eba34043b8a02ee88e1857104b02c177f9941630`; Instant submission `a8d22faaa5eaf767cd5a06c33709a4ecae37d15a` | Owner-selected interactive GPT-6.2 Sol Instant on `task/PAIR-instant`; Step 1 independently ready for acceptance, Step 2 pending a codec/spec correction; independent capable security/durability review required |
+| [PAIR](PAIR.md) | DB, NET | In progress · execution base `8a99a781979f7bf68f108859803a461bec0b885e`; checkpoint `2c2ee43664ff3ab34a5c2b8ad39babbc1fb26199` (unfinished, unaccepted); `task/PAIR` remains `eba34043b8a02ee88e1857104b02c177f9941630`; Instant submission `5fd909fc793ad1b0fb540814a418886b6fc7792f` | Steps 1–2 completed and locally validated within scope; Steps 3–12 remain. Independent capable security/durability review required before integration; see [Claude handoff](../PAIR_CLAUDE_HANDOFF.md) |
 | [IN](IN.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and transaction proof | Durability worker; independent capable review |
 | [OUT](OUT.md) | WIRE, DB, NET, PAIR | Blocked · prerequisites and bounded retry policy | Engine worker; independent capable review |
 | [LIFE](LIFE.md) | PAIR, IN, OUT | Blocked · prerequisites | Engine worker; independent capable review |
@@ -76,7 +76,19 @@ On 2026-12-24, the coordinator fast-forwarded only the Instant worktree to `a8d2
 
 Independent review: Step 1 is independently ready for acceptance as a safety-containment slice: route-only approval with a matching fingerprint is directly tested to remain `Review`/`Pending`, local route rows do not promote, borrowed repair trust survives discard, and newly owned trust is revoked. The ownership value uses the existing protected payload with unchanged AAD/schema; absent legacy values safely map to `Unknown`. There is no explicit legacy-payload fixture, but no compatibility break was found. Step 2 adds pre-tree structural/depth/work checks, escaped duplicate-key detection, strict UTF-8, canonical unpadded Base64URL and JSON primitive-type validation. It is not ready for acceptance against the pairing specification: the codec accepts arbitrary fingerprint strings, while the specification requires a full 32-byte fingerprint; existing round-trip fixtures use only 16 bytes. Coordinator import currently rejects mismatches against the E2EE fingerprint, so this is a codec/spec gap rather than a demonstrated trust bypass. Step 2 remains unaccepted pending correction and independent capable review.
 
+The Step 2 finding above applied to the `a8d22f...` revision and was superseded by the fingerprint-correction qualification below.
+
 Previously documented work remains deferred: exact wrapper re-binding (Step 3), typed protected-session failures (Step 4), retry after paired/partial outcomes and replacement reconciliation (Steps 5–6), transport-backed link orchestration and generations (Steps 7–9), authenticated route-only repair and cleanup (Steps 10–11). No failures were observed in the requested test runs.
+
+## PAIR fingerprint correction qualification
+
+On 2026-12-24, only `/home/malachi/git-worktrees/arqs-chat-PAIR-instant` was fast-forwarded to `5fd909fc793ad1b0fb540814a418886b6fc7792f`. The preserved `task/PAIR` worktree and branch remain clean at `eba34043b8a02ee88e1857104b02c177f9941630`; no implementation edits, merge or push occurred.
+
+The correction requires any present wrapper fingerprint to be exactly 64 lowercase ASCII hexadecimal characters on both encode and decode, without normalization. This matches the pairing specification's full 32-byte fingerprint and pinned E2EE `IdentityId.toHex()` representation (`Hex.encode`, lowercase). `ChatE2ee.fingerprintHex()` and inspected peer identity callers use that representation; shortened route fixtures were updated to full 32-byte values. A nullable fingerprint remains representable for existing partial-route artifacts; route completeness and authenticated binding remain later-step requirements.
+
+Validation on the pinned Gateway toolchain passed with no compilation failures, test failures, errors or skips: focused `PairingArtifactTest` 36/36; contract 3/3; core 34/34; runtime 125/125 (including `PairingArtifactTest` 36/36); 162 tests total. The debug APK assembled at `app/build/outputs/apk/debug/app-debug-unsigned.apk` (4,589,458 bytes). Contract/core were forced to execute after the combined command initially reported those unchanged tasks up-to-date. Logs are outside Git at `$HOME/logs/arqs-chat/PAIR-instant/qualification-5fd909f-focused.log`, `qualification-5fd909f-contract-core.log`, and `qualification-5fd909f-full.log`.
+
+Steps 1–2 are recorded complete and validated within their defined scope. PAIR remains in progress and unaccepted pending Steps 3–12 and independent capable security/durability review; deferred findings are listed in the [Claude handoff](../PAIR_CLAUDE_HANDOFF.md).
 
 ## NETQ checkpoint
 
