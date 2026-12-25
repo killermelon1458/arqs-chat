@@ -12,7 +12,9 @@ Confirmed 2026-12-25 on Gateway: `kilo --version` 7.11.3; one `kilo run -m kilo/
 
 ## Remaining work
 
-Design: [file transfer](FILE_TRANSFER_DESIGN.md) (on `task/FILES` until merged). Stages 0 (pictures) and 1 (single-packet files) are implemented and reviewed; device check and merge remain.
+Plan approved by the owner on 2026-12-25, with changes. Stages 0 and 1 of the [file transfer design](FILE_TRANSFER_DESIGN.md) are merged; its recommendations D1-D8 are accepted.
+
+Order: K1, K2; **picture sync** (K6 and its wiring), because it sends one packet; then TACR preparation (API check, K3, K4, standalone device test, `poll()` report to TACR); then ask for C1a. Publish a short report with each APK and one when asking. Nothing unreviewed merges to `main`.
 
 ### Kilo, one at a time, offline
 
@@ -31,14 +33,18 @@ Design: [file transfer](FILE_TRANSFER_DESIGN.md) (on `task/FILES` until merged).
 - Check the TACR `v0.1.0-alpha.2` API against its public source (retry, resume, progress, dropped failure events) and write the engine port that K3 and K5 build on.
 - Shared interfaces, build files, TACR pin, contracts, Room migrations, integration and merges.
 - Device and live tests, inventories, cleanup, APKs and reports.
-- Picture sync trust wiring (verified, unblocked contacts only; a user-set picture always wins; confirm before sending an older picture).
+- Picture sync trust wiring (verified, unblocked contacts only; the user's chosen picture for a contact wins; metadata removed; confirm once before an existing picture is shared).
+- Standalone TACR device test and the `poll()` event-loss report for the TACR project.
 - Review and correct every Kilo diff.
 
-### Needs Claude (ask before starting)
+### Needs Claude: not approved
 
-| Request | Why not Kilo | Size (estimate) | If it waits |
-|---|---|---|---|
-| C1: TACR engine adapter in `android-runtime` with restart, resume, cancel, custody and storage, plus the foreground service | Broad stateful durability work across shared packages, on a prerelease library | one worker, about 400-600k tokens | No files above one packet |
-| C2: independent security and durability review of the integrated stage 2 | The design requires an independent review before merge; a free first pass is not enough | one reviewer, about 150-250k tokens | Stage 2 stays on its branch, unmerged |
+Ask again only after the TACR API check, K3, K4 and a standalone TACR test on the S21 and tablet (pinned library, generated file, local transfer, process killed partway, resumed, SHA-256 compared; no server or app integration). Give updated estimates for each and say what Kilo has covered.
 
-The security review already owed for route repair (SEC gate) is separate and still open.
+| Request | Content |
+|---|---|
+| C1a | A complete durable transfer that survives restarts |
+| C1b | Pause, cancel, background transfer and the remaining edge cases |
+| C2 | Independent security and durability review of the TACR integration |
+
+If picture sync trust or storage rules need a stronger review than Kilo can give, ask for that part alone. The security review owed for route repair (SEC gate) is separate and still open.
