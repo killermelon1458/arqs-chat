@@ -41,6 +41,8 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         model.viewModelScope.launch {
             try {
                 val trimmed = name.trim()
+                // Recorded before enrollment, so that the next screen does not offer it again.
+                InstantDelivery.remember(context, instant)
                 // The server is configured first so that enrollment uses it; a failure there stays retryable.
                 val configured = model.engine.submit(Command.SetServer(requireNotNull(origin)))
                 if (configured is Admission.Rejected) model.report(configured.error)

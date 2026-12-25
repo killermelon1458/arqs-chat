@@ -32,7 +32,7 @@ fun ChatApp(model: AppViewModel) {
                         OnboardingScreen(model, installation)
                     else -> Screens(model)
                 }
-                SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter).imePadding())
+                SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding().imePadding())
               }
             }
         }

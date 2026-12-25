@@ -26,8 +26,11 @@ object InstantDelivery {
     /** Whether the user has chosen either way, so that it is not offered again. */
     fun answered(context: Context) = preferences(context).contains(ENABLED)
 
+    /** Records the choice without starting or stopping anything. */
+    fun remember(context: Context, on: Boolean) = preferences(context).edit().putBoolean(ENABLED, on).apply()
+
     fun set(context: Context, on: Boolean) {
-        preferences(context).edit().putBoolean(ENABLED, on).apply()
+        remember(context, on)
         if (on) start(context)
         else context.stopService(Intent(context, InstantDeliveryService::class.java))
     }

@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
+import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -8,9 +9,12 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import us.voidpoint.arqs.chat.contract.Appearance
 
 /** Named so that the choice is readable without seeing the color. */
@@ -29,6 +33,14 @@ fun ChatTheme(appearance: Appearance, accent: Int?, content: @Composable () -> U
         Appearance.System -> isSystemInDarkTheme()
         Appearance.Dark -> true
         Appearance.Light -> false
+    }
+    // The app's theme can differ from the system's, so the bar icons follow the app's.
+    val view = LocalView.current
+    SideEffect {
+        (view.context as? Activity)?.window?.let { window ->
+            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !dark
+            WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !dark
+        }
     }
     val context = LocalContext.current
     val base = when {
