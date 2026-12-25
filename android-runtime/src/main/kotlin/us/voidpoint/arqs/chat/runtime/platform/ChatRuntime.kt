@@ -683,23 +683,28 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     }
 
     /** Fails files whose route or contact can no longer carry them, without waiting for a retry. */
+    /** The last encoded own picture, by revision. Only the maintenance pass uses it. */
+    private var avatarFrame: Pair<Long, ByteArray>? = null
+
     /** Queues the own picture for every verified, unblocked contact that takes pictures, once per revision. */
     private suspend fun publishOwnAvatar(): Int {
         val (own, contacts) = chat.inTransaction { chat.installation() to chat.installationDao().activeContacts() }
         if (own == null || !own.shareAvatar || own.avatarRevision == 0L) return 0
-        var frame: ByteArray? = null
-        fun build(): ByteArray? = frame ?: run {
+        val eligible = contacts.filter { !it.blocked && it.trust == Trust.Verified && it.acceptsAvatar() }
+        if (eligible.isEmpty()) return 0
+        // Encoded here, outside the send lock and any transaction, and once for each revision.
+        val frame = avatarFrame?.takeIf { it.first == own.avatarRevision }?.second ?: run {
             val content = when (val ref = own.avatarRef) {
                 null -> ByteArray(0) // removed: tell contacts to drop it
                 else -> pictures.file(ref)?.readBytes()?.let { prepareSharedAvatar(it, SHARED_AVATAR_MAX_BYTES) }
-            }
-            content?.let { FileFrame.encodeAvatar(AvatarFrame(own.avatarRevision, it)) }.also { frame = it }
+            } ?: return 0
+            FileFrame.encodeAvatar(AvatarFrame(own.avatarRevision, content))
+                .also { avatarFrame = own.avatarRevision to it }
         }
         var queued = 0
-        for (contact in contacts) {
-            if (contact.blocked || contact.trust != Trust.Verified || !contact.acceptsAvatar()) continue
+        for (contact in eligible) {
             val conversation = uuid(contact.conversationId) ?: continue
-            if (engine.queueAvatar(conversation, own.avatarRevision, ::build) is Admission.Accepted) queued++
+            if (engine.queueAvatar(conversation, own.avatarRevision) { frame } is Admission.Accepted) queued++
         }
         return queued
     }
