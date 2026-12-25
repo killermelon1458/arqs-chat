@@ -1009,6 +1009,51 @@ class InboundAcceptorTest {
     }
 
     @Test
+    fun anAcceptedHeldMessageIsNeverCountedLostWhenItsRowCannotBeRemoved() {
+        for (later in listOf("expiry", "blocked", "revoked")) {
+            val (alice, bob, rel) = unpublished()
+            assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+            alice.publish(bob, rel)
+            alice.sql("CREATE TRIGGER fail_remove BEFORE DELETE ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+            assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+            assertEquals(1, alice.store.transportDao().heldQuarantine().size)
+            assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+
+            when (later) {
+                "expiry" -> alice.now += 8 * day
+                "blocked" -> alice.setBlocked(bob, true)
+                else -> alice.e2ee.revokeRelationship(rel)
+            }
+            alice.restart()
+            assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+            alice.sql("DROP TRIGGER fail_remove")
+            assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+            assertTrue(alice.store.transportDao().heldQuarantine().isEmpty())
+            assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+            assertEquals(1, alice.history(bob).size)
+        }
+    }
+
+    /** The contact has moved to a newer relationship, so the sender is unpublished again. */
+    @Test
+    fun aRedeliveredAcceptedPacketIsNeverHeldOrCountedLost() {
+        for (failingStorage in listOf(false, true)) {
+            val (alice, bob, rel) = connected()
+            val envelope = bob.seal(rel, text(UUID.randomUUID()))
+            assertEquals(committed, alice.accept(envelope))
+            val contact = alice.contactOf(bob)!!
+            alice.store.installationDao().updateContact(contact.copy(relationshipId = "newer"))
+            if (failingStorage) {
+                alice.sql("CREATE TRIGGER fail_hold BEFORE INSERT ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+            }
+
+            assertEquals(duplicate, alice.accept(envelope))
+            assertTrue(alice.store.transportDao().heldQuarantine().isEmpty())
+            assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+        }
+    }
+
+    @Test
     fun heldCustodyIsCappedPerContactWithoutStarvingOthersAndRecordsEveryDrop() {
         val (alice, bob, rel) = unpublished()
         val carol = Party()

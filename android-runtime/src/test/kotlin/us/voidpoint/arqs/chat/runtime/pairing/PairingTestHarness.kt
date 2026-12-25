@@ -14,6 +14,7 @@ import us.voidpoint.arqs.chat.runtime.storage.StorageTestFixture
 import us.voidpoint.arqs.e2ee.ApplicationContext
 import us.voidpoint.arqs.e2ee.E2eeClock
 import us.voidpoint.arqs.e2ee.E2eeConfig
+import us.voidpoint.arqs.e2ee.android.KeystoreKeyException
 import us.voidpoint.arqs.e2ee.store.KeyProtector
 import us.voidpoint.arqs.e2ee.store.KeyUnavailableException
 import java.security.SecureRandom
@@ -32,6 +33,9 @@ internal class GcmTestProtector : KeyProtector {
     var wrapFailure: Boolean? = null
     var unwrapFailure: Boolean? = null
 
+    /** Associated data whose key is "not found", signalled as the Android protector does. */
+    val missingKeys = mutableSetOf<String>()
+
     /** Lets this many further wraps succeed before [wrapFailure] applies. */
     var wrapsBeforeFailure = 0
 
@@ -45,6 +49,14 @@ internal class GcmTestProtector : KeyProtector {
 
     override fun unwrap(wrapped: ByteArray, associatedData: ByteArray): ByteArray {
         unwrapFailure?.let { throw KeyUnavailableException(it, "injected unwrap") }
+        if (String(associatedData) in missingKeys) {
+            throw KeyUnavailableException(
+                false, "wrapping key not found",
+                KeystoreKeyException(
+                    KeystoreKeyException.Reason.KEYSTORE_UNAVAILABLE, "wrapping key not found", null, true,
+                ),
+            )
+        }
         return try {
             cipher(Cipher.DECRYPT_MODE, wrapped.copyOf(12), associatedData).doFinal(wrapped, 12, wrapped.size - 12)
         } catch (e: AEADBadTagException) {
