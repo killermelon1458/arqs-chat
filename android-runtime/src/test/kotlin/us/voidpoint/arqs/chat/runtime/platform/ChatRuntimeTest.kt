@@ -312,6 +312,30 @@ class ChatRuntimeTest {
     }
 
     @Test
+    fun anApprovedRouteRepairIsRetriedByMaintenanceAfterARestart() = runBlocking {
+        val (alice, bob) = connected()
+        // The harness lists their one link from each side; the relay reports it once.
+        val links = network.links.links.distinctBy { it.id }
+        network.links.links.clear()
+        network.links.links += links
+        for (node in listOf(alice, bob)) {
+            node.routeOnlyEnabled = true
+            node.restart()
+        }
+        val offering = alice.runtime.pairing()
+        val start = offering.startPairing(PairingMode.RouteOnly, alice.contactId(bob)).ok()
+        val offered = offering.prepareRouteOffer(start.id).ok()
+        val bytes = (offering.exportPairing(offered.id) as Admission.Accepted<PairingBytes>).value
+        val answering = bob.runtime.pairing()
+        val review = answering.importPairing(bytes, PairingSource.Camera).ok()
+        answering.approvePairing(review.id, review.review!!, Verification.InPerson, null, null).ok()
+
+        bob.restart()
+        assertEquals(1, bob.runtime.maintain()!!.routesEstablished)
+        assertTrue(bob.runtime.pairing().exportPairing(review.id) is Admission.Accepted)
+    }
+
+    @Test
     fun aRefusedLinkCodeIsNotRedeemedAgain() = runBlocking {
         val alice = node()
         val bob = node()

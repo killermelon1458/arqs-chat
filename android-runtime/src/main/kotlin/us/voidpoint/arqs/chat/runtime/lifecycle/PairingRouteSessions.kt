@@ -14,8 +14,8 @@ import us.voidpoint.arqs.e2ee.store.RelationshipState
 /**
  * [RouteSessions] over the public pairing API. An unreadable session row may belong to any scope,
  * so it keeps the work outstanding until it can be read or the user quarantines it; a quarantined
- * row cannot publish or route, and links it may own are left in place. Route-only repairs are left to pairing's own snapshot of the
- * contact and route, which every disable changes.
+ * row cannot publish or route, and links it may own are left in place. Route-only repairs in the
+ * scope are cancelled, which also releases any link their offer or redemption may have created.
  *
  * [coordinatorFor] returns the coordinator whose relay client belongs to that origin, so that a
  * retired server's links are revoked with its own credential; a null origin means the current one.
@@ -27,6 +27,7 @@ class PairingRouteSessions(
         val coordinator = coordinatorFor(null) ?: return false
         val recovery = coordinator.recoverPending()
         var done = recovery.unreadable.isEmpty()
+        if (!coordinator.abandonRepairSessions { matches(it, scope) }) done = false
         for (session in recovery.routePending.filter { it.mode != PairingMode.RouteOnly && matches(it, scope) }) {
             if (coordinator.keepIdentityOnly(session.id) !is PairingResult.Ok) done = false
         }

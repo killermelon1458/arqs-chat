@@ -16,6 +16,9 @@ internal class FakeRelay {
     private val codes = mutableMapOf<String, UUID>()
     private var issued = 0
 
+    /** Lifetime of an issued code, the server's default. */
+    var codeExpiresAt: () -> Long? = { System.currentTimeMillis() / 1000 + 600 }
+
     inner class Client(val endpoint: UUID = UUID.randomUUID()) : TransportPort {
         var redeemCalls = 0
         var revokeCalls = 0
@@ -33,7 +36,7 @@ internal class FakeRelay {
             requestFailure?.let { return TransportResult.Failed(it) }
             val code = "CODE${++issued}"
             codes[code] = endpoint
-            return TransportResult.Ok(LinkOffer(code, 4_000_000_000L))
+            return TransportResult.Ok(LinkOffer(code, codeExpiresAt()))
         }
 
         override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
@@ -49,7 +52,10 @@ internal class FakeRelay {
         }
 
         private fun link(code: String, endpoint: UUID): RouteLink? {
-            val source = codes.remove(code) ?: return null
+            val source = codes[code] ?: return null
+            // The relay keeps one active link per endpoint pair and leaves the code unused.
+            if (links.any { setOf(it.from, it.to) == setOf(source, endpoint) }) return null
+            codes.remove(code)
             return RouteLink(UUID.randomUUID(), source, endpoint, true).also { links += it }
         }
 

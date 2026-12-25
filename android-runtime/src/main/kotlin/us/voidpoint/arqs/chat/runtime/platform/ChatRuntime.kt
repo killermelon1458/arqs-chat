@@ -18,7 +18,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
 import us.voidpoint.arqs.chat.core.inbound.PollReport
 import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
@@ -85,7 +84,10 @@ class RuntimeDependencies(
     val pairingClock: PairingClock = SystemPairingClock(),
     val io: CoroutineDispatcher = Dispatchers.IO,
     val timing: RuntimeTiming = RuntimeTiming(),
-)
+) {
+    /** Route-only repair stays off until its release gate passes; only tests may set this. */
+    internal var routeOnlyEnabled: Boolean = false
+}
 
 private const val ROUTE_KEY = "route:"
 private const val CLEANUP_KEY = "cleanup:"
@@ -197,7 +199,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         } else {
             null
         }
-        val coordinator = PairingCoordinator(chat, deps.e2ee, deps.keyProtector, deps.pairingClock, origin, routes)
+        val coordinator = PairingCoordinator(
+            chat, deps.e2ee, deps.keyProtector, deps.pairingClock, origin, routes, deps.routeOnlyEnabled,
+        )
         return Binding(server?.id, origin, endpoint, transport, acceptor, dispatcher, coordinator, observed)
             .also { cached = it }
     }
@@ -526,7 +530,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         val observed = current.observed ?: return 0
         val coordinator = current.coordinator
         val pending = coordinator.recoverPending().routePending
-            .filter { it.mode != PairingMode.RouteOnly && it.origin == current.origin }
+            .filter { it.origin == current.origin }
         forget(ROUTE_KEY, pending.map { it.id.value.toString() })
         var established = 0
         for (session in pending) {

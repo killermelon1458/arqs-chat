@@ -7,6 +7,8 @@ import us.voidpoint.arqs.chat.core.inbound.PacketRoute
 import us.voidpoint.arqs.chat.core.inbound.ProfileDecision
 import us.voidpoint.arqs.chat.core.inbound.RetainReason
 import us.voidpoint.arqs.chat.core.inbound.decideProfile
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import us.voidpoint.arqs.chat.core.ports.ChatCodec
 import us.voidpoint.arqs.chat.core.ports.ChatContent
 import us.voidpoint.arqs.chat.core.ports.ChatEvent
@@ -14,6 +16,7 @@ import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
+import us.voidpoint.arqs.chat.runtime.pairing.isRoutePayload
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
@@ -329,6 +332,9 @@ class InboundAcceptor(
         digest: String,
         hold: (() -> InboundDisposition)?,
     ): InboundDisposition {
+        // A route offer or response belongs to pairing. Over the carrier it is refused before the
+        // engine records anything, so the same bytes can still be imported.
+        if (isRoutePayload(message.payload())) return rejected()
         val result = e2ee.acceptVerified(message) { _, verified ->
             applyMessage(verified, route)
             held.accepted(digest)
@@ -465,7 +471,24 @@ class InboundAcceptor(
         if (dao.conversation(contact.conversationId)?.contactId != contact.id) {
             return Admission.Refused(ContactNotAuthorizedException())
         }
-        return routeFailure(contact, route)?.let { Admission.Refused(it) } ?: Admission.Authorized(contact)
+        val failure = routeFailure(contact, route) ?: return Admission.Authorized(contact)
+        // The peer may use a repaired route before this side has imported its response. Such a
+        // packet waits on the server while the repair window is open.
+        if (failure is PermanentRejectException && repairWindowOpen(contact, route)) {
+            return Admission.Refused(RouteUnavailableException())
+        }
+        return Admission.Refused(failure)
+    }
+
+    /** Only packets addressed to the endpoint of an outstanding repair offer are kept. */
+    private fun repairWindowOpen(contact: ContactEntity, route: PacketRoute?): Boolean {
+        if (route == null) return false
+        val prefix = CleanupJob.storageId(CleanupKind.RepairWindow, contact.id, "")
+        val now = nowMs()
+        return store.transportDao().dueCleanup(Long.MAX_VALUE, Int.MAX_VALUE).any {
+            it.id.startsWith(prefix) && it.targetId.substringAfter('|') == route.to.toString() &&
+                (it.nextAttemptAtMs ?: 0) > now
+        }
     }
 
     /**
@@ -565,7 +588,8 @@ class InboundAcceptor(
         )
         if (decision != ProfileDecision.Apply) return
         store.installationDao().updateContact(
-            contact.copy(peerName = content.displayName, sharedNameRevision = content.revision, updatedAtMs = nowMs()),
+            // updatedAtMs guards route and relationship binding; a shared name changes neither.
+            contact.copy(peerName = content.displayName, sharedNameRevision = content.revision),
         )
     }
 

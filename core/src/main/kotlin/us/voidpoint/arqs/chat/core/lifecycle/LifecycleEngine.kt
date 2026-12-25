@@ -13,6 +13,9 @@ import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 
+/** A window deadline further ahead than its length means the clock was set back. */
+private const val REPAIR_WINDOW_MAX_MS = 7L * 24 * 3600 * 1000
+
 private val CLEANUP_DELAYS_MS = listOf(30_000L, 120_000L, 600_000L, 3_600_000L, 21_600_000L)
 
 /**
@@ -195,6 +198,13 @@ class LifecycleEngine(
     suspend fun runCleanup(): Int = cleaning.withLock {
         recover()
         val now = clock()
+        store.transaction {
+            for (job in store.jobs()) {
+                if (job.kind == CleanupKind.RepairWindow && (job.nextAttemptAtMs ?: 0) > now + REPAIR_WINDOW_MAX_MS) {
+                    store.updateJob(job.copy(nextAttemptAtMs = now + REPAIR_WINDOW_MAX_MS), now)
+                }
+            }
+        }
         val due = store.transaction { store.jobs() }
             .filter { (it.nextAttemptAtMs ?: 0) <= now }
             .sortedBy { it.kind }
@@ -231,18 +241,18 @@ class LifecycleEngine(
                 }
             }
         }
-        store.transaction { store.jobs().size }
+        store.transaction { cleanupJobs().size }
     }
 
     /** Outstanding remote or engine cleanup for a contact; nothing here is confirmed remotely. */
     fun pendingCleanup(contactId: String): List<CleanupJob> =
-        store.transaction { store.jobs().filter { it.contactId == contactId } }
+        store.transaction { cleanupJobs().filter { it.contactId == contactId } }
 
     /** Explicit user retry, including parked jobs. */
     suspend fun retryCleanup(contactId: String): Admission<OperationId> {
         store.transaction {
             val now = clock()
-            store.jobs().filter { it.contactId == contactId }
+            cleanupJobs().filter { it.contactId == contactId }
                 .forEach { store.updateJob(it.copy(nextAttemptAtMs = null), now) }
         }
         runCleanup()
@@ -278,6 +288,7 @@ class LifecycleEngine(
             Outcome.Done
         }
         CleanupKind.Link -> revokeLink(job)
+        CleanupKind.RepairWindow -> Outcome.Done // due means its deadline passed
     }
 
     private suspend fun revokeLink(job: CleanupJob): Outcome {
@@ -299,6 +310,9 @@ class LifecycleEngine(
         store.transaction { store.markLinkRevoked(route.id, clock()) }
         return Outcome.Done
     }
+
+    /** Call inside a transaction. */
+    private fun cleanupJobs() = store.jobs().filter { it.kind != CleanupKind.RepairWindow }
 
     /** Null for jobs that are not about sessions, or whose block has been lifted. */
     private fun sessionScope(job: CleanupJob): RouteScope? = when (job.kind) {
@@ -333,6 +347,9 @@ class LifecycleEngine(
             if (revokeTrust) store.schedule(CleanupJob(CleanupKind.Relationship, contact.id, it), now)
         }
         if (revokeTrust) store.revokeTrust(contact.id, now)
+        // Later and retained packets then follow the disconnect rules.
+        store.jobs().filter { it.kind == CleanupKind.RepairWindow && it.contactId == contact.id }
+            .forEach { store.completeJob(it, now) }
         store.haltMessages(contact.identity, reason, now)
         store.advanceContact(contact.id, now)
     }

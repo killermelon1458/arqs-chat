@@ -125,6 +125,17 @@ data class PairingSession(
     val trustCleanupPending: Boolean = false,
     /** Route given up, but a link this session may have created still has to be revoked. */
     val linkCleanupPending: Boolean = false,
+    /** Route-only: the sealed envelope this side exports (the offer, or the responder's response). */
+    val sealedEnvelope: String? = null,
+    /** Route-only: SHA-256 of the offer payload, which the response must name. */
+    val offerDigest: String? = null,
+    /** Route-only: the offer's authenticated expiry, which bounds the response's. */
+    val offerExpiresAtEpochSeconds: Long? = null,
+    /** Route-only: message ID and content digest of the sealed artifact the user approved. */
+    val approvalMessageId: String? = null,
+    val approvalDigest: String? = null,
+    /** Route-only offerer: the link the authenticated response names. */
+    val expectedLinkId: String? = null,
 ) {
 
     /** Contract-facing view of this session. */

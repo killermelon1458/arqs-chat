@@ -417,6 +417,12 @@ class ChatStorePairingSessionStore(
             put("link_owned", JsonPrimitive(session.linkOwned))
             put("retained_link_ids", JsonArray(session.retainedLinkIds.map { JsonPrimitive(it) }))
             put("stray_link_ids", JsonArray(session.strayLinkIds.map { JsonPrimitive(it) }))
+            session.sealedEnvelope?.let { put("sealed_envelope", JsonPrimitive(it)) }
+            session.offerDigest?.let { put("offer_digest", JsonPrimitive(it)) }
+            session.offerExpiresAtEpochSeconds?.let { put("offer_expires_at", JsonPrimitive(it)) }
+            session.approvalMessageId?.let { put("approval_message_id", JsonPrimitive(it)) }
+            session.approvalDigest?.let { put("approval_digest", JsonPrimitive(it)) }
+            session.expectedLinkId?.let { put("expected_link_id", JsonPrimitive(it)) }
             session.approval?.let { intent ->
                 put("approval", buildJsonObject {
                     intent.replaceContactId?.let { put("replace_contact", JsonPrimitive(it)) }
@@ -500,6 +506,12 @@ class ChatStorePairingSessionStore(
             linkOwned = obj["link_owned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             strayLinkIds = obj.strings("stray_link_ids"),
             retainedLinkIds = obj.strings("retained_link_ids"),
+            sealedEnvelope = obj["sealed_envelope"]?.jsonPrimitive?.content,
+            offerDigest = obj["offer_digest"]?.jsonPrimitive?.content,
+            offerExpiresAtEpochSeconds = obj["offer_expires_at"]?.jsonPrimitive?.content?.toLongOrNull(),
+            approvalMessageId = obj["approval_message_id"]?.jsonPrimitive?.content,
+            approvalDigest = obj["approval_digest"]?.jsonPrimitive?.content,
+            expectedLinkId = obj["expected_link_id"]?.jsonPrimitive?.content,
             approval = obj["approval"]?.jsonObject?.let { intent ->
                 ApprovalIntent(
                     replaceContactId = intent["replace_contact"]?.jsonPrimitive?.content,
