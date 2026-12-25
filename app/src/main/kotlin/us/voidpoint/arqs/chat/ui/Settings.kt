@@ -109,6 +109,9 @@ fun SettingsScreen(model: AppViewModel) {
             Text("Server connection: " + enrollmentText(diagnostics.enrollment))
             Text("Last activity: " + (diagnostics.lastActivity?.toString() ?: "none"))
             diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
+            if (diagnostics.waitingMessages > 0) {
+                Text("Received data waiting for a pairing to finish: " + diagnostics.waitingMessages)
+            }
             val version = remember {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
             }

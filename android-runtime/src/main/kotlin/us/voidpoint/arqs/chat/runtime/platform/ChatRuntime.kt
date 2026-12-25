@@ -272,6 +272,22 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         }
     }
 
+    /** Runs [block] while no maintenance pass runs, so a user's route attempt cannot race one. */
+    suspend fun <T> exclusively(block: suspend () -> T): T = maintaining.withLock { block() }
+
+    /** Clears the user's reported losses; see [deferredStatus]. */
+    fun acknowledgeDeferredLosses() {
+        binding().acceptor?.acknowledgeDeferredLosses()
+    }
+
+    /** Call after an identity reset: everything cached for the old identity is rebuilt. */
+    fun identityChanged() {
+        synchronized(this) {
+            cachedIdentity = null
+            cached = null
+        }
+    }
+
     /**
      * Call after a pairing approval or publication: publishes what is missing, releases deferred
      * input and queues follow-ups.

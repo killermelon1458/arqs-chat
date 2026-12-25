@@ -3,6 +3,8 @@ package us.voidpoint.arqs.chat.runtime.storage
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.util.UUID
 import java.util.concurrent.Callable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import us.voidpoint.arqs.e2ee.android.TransactionRunner
 
 object StorageLimits {
@@ -61,6 +63,10 @@ class ChatStore(private val database: ChatDatabase) {
     fun <T> inTransaction(block: () -> T): T = database.runInTransaction(Callable(block))
 
     fun <T> inTransactionCallable(body: Callable<T>): T = database.runInTransaction(body)
+
+    /** Emits once when collected and again after any committed write to one of [tables]. */
+    fun changes(vararg tables: String): Flow<Unit> =
+        database.invalidationTracker.createFlow(*tables, emitInitialState = true).map { }
 
     fun supportDatabase(): SupportSQLiteDatabase = database.openHelper.writableDatabase
 

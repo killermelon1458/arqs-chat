@@ -33,21 +33,41 @@ class ChatE2ee(
     private val context: ApplicationContext = ApplicationContext.of(APPLICATION_CONTEXT),
     private val config: E2eeConfig = E2eeConfig.defaults(),
     private val clock: E2eeClock = E2eeClock.system(),
+    /** Platform identity operations; the plain engine calls when null. */
+    private val identities: IdentityLifecycle? = null,
 ) {
     private var engine: E2ee? = null
 
     /** Called only by explicit first-run setup. The library refuses an existing identity. */
     @Synchronized
     fun initializeIdentity(): String {
-        val created = E2ee.initialize(store, protector, context, config, clock)
+        val created = identities?.initialize(context, config) ?: E2ee.initialize(store, protector, context, config, clock)
         engine = created
         return created.identityId.toHex()
     }
 
     @Synchronized
-    private fun engine(): E2ee = engine ?: E2ee.load(store, protector, config, clock).also { loaded ->
+    private fun engine(): E2ee = engine ?: (identities?.load(config) ?: E2ee.load(store, protector, config, clock)).also { loaded ->
         check(loaded.context.value == context.value) { "Stored identity belongs to another application context" }
         engine = loaded
+    }
+
+    /**
+     * The user's explicit reset after identity loss: every relationship is removed and a new
+     * identity installed. The caller disables the application state that referred to the old one.
+     */
+    @Synchronized
+    fun resetIdentity(): String {
+        engine = null
+        val created = identities?.reset(context, config) ?: E2ee.reset(store, protector, context, config, clock).engine
+        engine = created
+        return created.identityId.toHex()
+    }
+
+    /** Drops the loaded engine, so that the next operation loads and checks the stored identity. */
+    @Synchronized
+    fun unload() {
+        engine = null
     }
 
     /** Full 32-byte local identity fingerprint (lowercase hex). */

@@ -1,0 +1,808 @@
+package us.voidpoint.arqs.chat.runtime.engine
+
+import java.net.URI
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.core.lifecycle.MAX_NAME_BYTES
+import us.voidpoint.arqs.chat.runtime.pairing.LostKeyConsequence
+import us.voidpoint.arqs.chat.runtime.pairing.PairingCoordinator
+import us.voidpoint.arqs.chat.runtime.pairing.PairingRecovery
+import us.voidpoint.arqs.chat.runtime.pairing.PairingResult
+import us.voidpoint.arqs.chat.runtime.pairing.PairingSession
+import us.voidpoint.arqs.chat.runtime.pairing.PairingSessionUnreadableException
+import us.voidpoint.arqs.chat.runtime.pairing.PublicationResult
+import us.voidpoint.arqs.chat.runtime.pairing.UnreadableSession
+import us.voidpoint.arqs.chat.runtime.platform.ChatRuntime
+import us.voidpoint.arqs.chat.runtime.platform.RuntimeDependencies
+import us.voidpoint.arqs.chat.runtime.storage.Appearance as StoredAppearance
+import us.voidpoint.arqs.chat.runtime.storage.Direction as StoredDirection
+import us.voidpoint.arqs.chat.runtime.storage.EnrollmentStatus as StoredEnrollment
+import us.voidpoint.arqs.chat.runtime.storage.Evidence as StoredEvidence
+import us.voidpoint.arqs.chat.runtime.storage.IdentityStatus as StoredIdentity
+import us.voidpoint.arqs.chat.runtime.storage.InstallationEntity
+import us.voidpoint.arqs.chat.runtime.storage.ReceiptKind
+import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
+import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
+import us.voidpoint.arqs.chat.runtime.storage.ServerState
+import us.voidpoint.arqs.chat.runtime.transport.EnrollmentResult
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.e2ee.E2eeException
+import us.voidpoint.arqs.e2ee.ErrorCategory
+
+const val DEFAULT_SERVER_ORIGIN = "https://arqs.voidpoint.us"
+
+/** Public enrollment of this installation at an origin. */
+fun interface Enroller {
+    suspend fun enroll(origin: String): EnrollmentResult
+}
+
+private val SNAPSHOT_TABLES = arrayOf(
+    "installation", "contact", "conversation", "message", "server", "route", "cleanup_task",
+)
+
+/** State that is not in the database. */
+private data class Local(
+    val loaded: Boolean = false,
+    val fingerprint: String? = null,
+    /** Why a stored identity cannot be used right now. */
+    val identityProblem: IdentityStatus? = null,
+    val enrollmentError: ChatError? = null,
+    val awaitingRoute: Set<String> = emptySet(),
+    val recovery: PairingRecovery? = null,
+    val lost: Int = 0,
+    val waiting: Int = 0,
+)
+
+/**
+ * The production [ChatEngine] over [ChatRuntime] and its database. Construct one per process and
+ * call [start] once. Construction does no I/O. Nothing here logs.
+ */
+class RoomChatEngine(
+    private val deps: RuntimeDependencies,
+    val runtime: ChatRuntime,
+    private val credentials: CredentialVault,
+    private val enroller: Enroller,
+    private val scope: CoroutineScope,
+) : ChatEngine {
+    private val chat = deps.chat
+    private val io = deps.io
+    private val clock = deps.clock
+    private val views = EngineViews(chat)
+    private val local = MutableStateFlow(Local())
+
+    private val identityLock = Mutex()
+    private val enrolling = Mutex()
+    private val foregroundLock = Mutex()
+    private val foregroundWanted = MutableStateFlow(false)
+    private val snapshotLock = Any()
+
+    private val installationState = MutableStateFlow(
+        Installation(IdentityStatus.Uninitialized, EnrollmentStatus.Unconfigured, null, null, null, null),
+    )
+    private val preferencesState = MutableStateFlow(defaultPreferences())
+    private val conversationState = MutableStateFlow<List<ConversationSummary>>(emptyList())
+    private val diagnosticsState = MutableStateFlow(Diagnostics(EnrollmentStatus.Unconfigured, null, null))
+    private val pendingState = MutableStateFlow<List<SessionId>>(emptyList())
+    private val loadedState = MutableStateFlow(false)
+
+    override val installation: StateFlow<Installation> = installationState.asStateFlow()
+    override val preferences: StateFlow<Preferences> = preferencesState.asStateFlow()
+    override val conversations: StateFlow<List<ConversationSummary>> = conversationState.asStateFlow()
+    override val diagnostics: StateFlow<Diagnostics> = diagnosticsState.asStateFlow()
+    override val pendingPairings: StateFlow<List<SessionId>> = pendingState.asStateFlow()
+
+    /** False until the stored state has been read; [installation] means nothing before that. */
+    val loaded: StateFlow<Boolean> = loadedState.asStateFlow()
+
+    fun start() {
+        scope.launch {
+            isolated { loadIdentity() }
+            isolated { refreshPairings() }
+            local.update { it.copy(loaded = true) }
+            isolated { refresh() }
+            loadedState.value = true
+            launch { foregroundWanted.collect { isolated { applyForeground(it) } } }
+            launch {
+                combine(chat.changes(*SNAPSHOT_TABLES), local) { _, _ -> }.conflate().collect { isolated { refresh() } }
+            }
+            launch { chat.changes("pairing_session").conflate().collect { isolated { refreshPairings() } } }
+            launch { chat.changes("quarantine").conflate().collect { isolated { refreshLosses() } } }
+            isolated { refreshDisclosures() }
+            isolated { enrollIfNeeded(explicit = false) }
+        }
+    }
+
+    /** Stops observation and the runtime. The database stays open. */
+    suspend fun close() {
+        scope.coroutineContext.job.cancel()
+        scope.coroutineContext.job.join()
+        runtime.shutdown()
+    }
+
+    /**
+     * Foreground polling and draining while the app is visible; scheduled jobs otherwise. May be
+     * called from the main thread; a stop directly followed by a start may be coalesced.
+     */
+    fun setForeground(active: Boolean) {
+        foregroundWanted.value = active
+    }
+
+    private suspend fun applyForeground(active: Boolean) {
+        foregroundLock.withLock {
+            if (active) runtime.start() else runtime.stop()
+        }
+        if (active) {
+            isolated { loadIdentity() }
+            isolated { enrollIfNeeded(explicit = false) }
+            isolated { refreshDisclosures() }
+        }
+    }
+
+    /** The conversation on screen, which is not announced by a notification. */
+    fun setVisibleConversation(id: ConversationId?) {
+        scope.launch { isolated { runtime.notifications.visibleConversationId = id?.value?.toString() } }
+    }
+
+    // Observation
+
+    override fun contact(id: ContactId): Flow<Load<ContactView>> = observe(
+        combine(chat.changes("contact", "route", "server", "cleanup_task"), awaitingRoute()) { _, peers -> peers },
+    ) { views.contact(id, it) }
+
+    override fun history(id: ConversationId, window: HistoryWindow): Flow<Load<MessagePage>> =
+        observe(chat.changes("message", "message_tombstone")) { Load.Data(views.history(id, window)) }
+
+    override fun search(query: SearchQuery): Flow<Load<SearchPage>> =
+        observe(chat.changes("message", "contact")) { Load.Data(views.search(query)) }
+
+    override fun pairing(id: SessionId): Flow<Load<PairingView>> = observe(chat.changes("pairing_session")) {
+        val view = try {
+            runtime.pairing().view(id)
+        } catch (_: PairingSessionUnreadableException) {
+            return@observe Load.Failed(ChatError(ErrorCode.StorageUnavailable, true, NextAction.Retry))
+        }
+        view?.let { Load.Data(it) } ?: Load.Failed(ChatError(ErrorCode.Invalid, false, NextAction.None))
+    }
+
+    private fun awaitingRoute() = local.map { it.awaitingRoute }.distinctUntilChanged()
+
+    private fun <S, T> observe(source: Flow<S>, read: (S) -> Load<T>): Flow<Load<T>> =
+        source.map(read).distinctUntilChanged()
+            .catch { emit(Load.Failed(ChatError(ErrorCode.StorageUnavailable, true, NextAction.Retry))) }
+            .flowOn(io)
+
+    // Actions
+
+    override suspend fun send(action: SendText): Admission<MessageId> = guarded {
+        identityError()?.let { return@guarded it }
+        runtime.outbound.send(action).also {
+            if (it is Admission.Accepted) runtime.onLocalChange()
+        }
+    }
+
+    override suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId> = guarded {
+        identityError()?.let { return@guarded it }
+        when (val result = runtime.pairing().importPairing(input, source)) {
+            is PairingResult.Ok -> Admission.Accepted(result.session.id)
+            is PairingResult.Rejected -> Admission.Rejected(result.error)
+        }.also { refreshPairings() }
+    }
+
+    override suspend fun exportPairing(id: SessionId): Admission<PairingBytes> = guarded {
+        identityError()?.let { return@guarded it }
+        val session = runtime.pairing().session(id) ?: return@guarded rejected(ErrorCode.Invalid)
+        if (session.mode == PairingMode.Combined && session.role == PairingRole.Initiator &&
+            session.stage == PairingStage.Invitation
+        ) {
+            // A combined invitation without its link offer is never exported.
+            if (!enrolled()) return@guarded noLink()
+            if (session.linkOfferCode == null) {
+                val offer = runtime.pairing().prepareRouteOffer(id)
+                if (offer is PairingResult.Rejected) return@guarded Admission.Rejected(offer.error)
+            }
+        }
+        runtime.pairing().exportPairing(id)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    override suspend fun <T> submit(command: Command<T>): Admission<T> = guarded { execute(command) } as Admission<T>
+
+    private suspend fun execute(command: Command<*>): Admission<Any> {
+        when (command) {
+            is Command.Initialize -> return initialize(command.displayName)
+            is Command.SetServer -> return setServer(command.httpsOrigin, switch = false)
+            is Command.ConfirmServerSwitch -> return setServer(command.httpsOrigin, switch = true)
+            Command.ConfirmReset -> return reset()
+            else -> Unit
+        }
+        identityError()?.let { return it }
+        return when (command) {
+            is Command.Initialize, is Command.SetServer, is Command.ConfirmServerSwitch, Command.ConfirmReset ->
+                error("handled above")
+            Command.RetryEnrollment -> {
+                scope.launch { isolated { enrollIfNeeded(explicit = true) } }
+                operation()
+            }
+            is Command.SetOwnName -> runtime.lifecycle.setOwnName(command.name).also { if (it is Admission.Accepted) kick() }
+            is Command.SetOwnAvatar -> runtime.pictures.setOwn(command.avatar)
+            is Command.SetContactAvatar ->
+                runtime.pictures.setContact(command.contact.value.toString(), command.avatar)
+            is Command.UpdatePreferences -> updatePreferences(command.preferences)
+            is Command.SaveDraft -> saveDraft(command)
+            is Command.MarkShown -> markShown(command)
+            is Command.RetryMessage -> runtime.outbound
+                .retry(command.conversation.value, command.message.value).also { runtime.onLocalChange() }
+            is Command.ConfirmDelete -> runtime.lifecycle
+                .deleteHistory(command.conversation.value.toString(), command.message?.value?.toString())
+                .also {
+                    runtime.notifications.cancel(command.conversation.value.toString())
+                    runtime.onLocalChange()
+                }
+            is Command.StartPairing -> startPairing(command)
+            is Command.ResumePairing ->
+                if (runtime.pairing().session(command.session) == null) rejected(ErrorCode.Invalid) else done()
+            is Command.ClosePairing -> done()
+            is Command.CancelPairing -> withdraw(command.session) { cancelPairing(it) }
+            is Command.DeclinePairing -> withdraw(command.session) { declinePairing(it) }
+            is Command.DiscardPending -> withdraw(command.session) { discardPending(it) }
+            is Command.KeepIdentityOnly -> withdraw(command.session) { keepIdentityOnly(it) }
+            is Command.ApprovePairing -> approve(command)
+            is Command.RetryPairingRoute -> retryRoute(command.session)
+            is Command.SetNickname ->
+                runtime.lifecycle.setNickname(command.contact.value.toString(), command.name)
+            is Command.SetMute -> runtime.lifecycle.setMuted(command.contact.value.toString(), command.muted)
+                .also { runtime.notifications.publish() }
+            is Command.Disconnect -> runtime.lifecycle.disconnect(command.contact.value.toString()).also { kick() }
+            is Command.RepairRoute -> rejected(ErrorCode.Unsupported)
+            is Command.SetBlocked ->
+                runtime.lifecycle.setBlocked(command.contact.value.toString(), command.blocked).also { kick() }
+            is Command.ConfirmRemove -> runtime.lifecycle
+                .remove(command.contact.value.toString(), command.deleteHistory).also { kick() }
+            is Command.RetryCleanup -> runtime.lifecycle.retryCleanup(command.contact.value.toString())
+            Command.AcknowledgeLostMessages -> {
+                runtime.acknowledgeDeferredLosses()
+                refreshLosses()
+                done()
+            }
+            is Command.SetAsidePairing -> setAside(command)
+        }.let { it as Admission<Any> }
+    }
+
+    // Setup
+
+    private suspend fun initialize(displayName: String): Admission<Any> {
+        val name = displayName.trim()
+        if (name.isEmpty()) return rejected(ErrorCode.Invalid)
+        if (name.toByteArray().size > MAX_NAME_BYTES) return rejected(ErrorCode.Oversize)
+        identityLock.withLock {
+            val row = installationRow()
+            when (row.identityStatus) {
+                StoredIdentity.Lost -> return rejected(ErrorCode.IdentityLost, NextAction.ConfirmReset)
+                StoredIdentity.Uninitialized -> {
+                    // An interrupted setup may have left the identity already stored.
+                    val fingerprint = try {
+                        deps.e2ee.fingerprintHex()
+                    } catch (e: E2eeException) {
+                        if (e.category != ErrorCategory.IDENTITY_NOT_INITIALIZED) throw e
+                        deps.e2ee.initializeIdentity()
+                    }
+                    updateInstallation {
+                        it.copy(identityStatus = StoredIdentity.Available, displayName = name)
+                    }
+                    local.update { it.copy(fingerprint = fingerprint, identityProblem = null) }
+                }
+                else -> {
+                    loadIdentity()
+                    identityError()?.let { return it }
+                    runtime.lifecycle.setOwnName(name)
+                }
+            }
+            ensureServer(DEFAULT_SERVER_ORIGIN)
+        }
+        refresh()
+        runtime.onLocalChange()
+        scope.launch { isolated { enrollIfNeeded(explicit = true) } }
+        return operation()
+    }
+
+    private suspend fun setServer(value: String, switch: Boolean): Admission<Any> {
+        val origin = canonicalOrigin(value) ?: return rejected(ErrorCode.Invalid)
+        val transport = chat.transportDao()
+        val server = transport.activeServer()
+        when {
+            server == null -> ensureServer(origin)
+            server.origin == origin -> Unit
+            // Nothing exists at a server that was never enrolled with.
+            server.defaultEndpoint == null -> transport.updateServer(
+                server.copy(
+                    origin = origin, enrollmentState = ServerState.Unconfigured,
+                    credentialRef = newCredentialRef(), updatedAtMs = clock(),
+                ),
+            )
+            !switch -> return rejected(ErrorCode.WrongOrigin, NextAction.ConfirmReset)
+            else -> {
+                identityError()?.let { return it }
+                val retired = runtime.lifecycle.switchServer(origin)
+                if (retired is Admission.Rejected) return retired
+                ensureServer(origin)
+                kick()
+            }
+        }
+        local.update { it.copy(enrollmentError = null) }
+        refresh()
+        scope.launch { isolated { enrollIfNeeded(explicit = true) } }
+        return operation()
+    }
+
+    /** After identity loss only: a new identity, with every old contact removed and history kept. */
+    private suspend fun reset(): Admission<Any> {
+        identityLock.withLock {
+            val row = chat.installation()
+            if (row?.identityStatus != StoredIdentity.Lost) return rejected(ErrorCode.Invalid)
+            val fingerprint = deps.e2ee.resetIdentity()
+            runtime.identityChanged()
+            updateInstallation { it.copy(identityStatus = StoredIdentity.Available) }
+            local.update { it.copy(fingerprint = fingerprint, identityProblem = null) }
+            for (contact in chat.installationDao().activeContacts()) {
+                runtime.lifecycle.remove(contact.id, deleteHistory = false)
+            }
+        }
+        // Polling stopped when the loss was found.
+        foregroundLock.withLock {
+            if (foregroundWanted.value) {
+                runtime.stop()
+                runtime.start()
+            }
+        }
+        refresh()
+        kick()
+        return operation()
+    }
+
+    /** Loads the stored identity and records permanent loss. Never creates or replaces one. */
+    private fun loadIdentity() {
+        val row = chat.installation() ?: return
+        if (row.identityStatus == StoredIdentity.Uninitialized || row.identityStatus == StoredIdentity.Lost) return
+        try {
+            val fingerprint = deps.e2ee.fingerprintHex()
+            if (row.identityStatus != StoredIdentity.Available) {
+                updateInstallation { it.copy(identityStatus = StoredIdentity.Available) }
+            }
+            local.update { it.copy(fingerprint = fingerprint, identityProblem = null) }
+        } catch (e: E2eeException) {
+            if (e.category == ErrorCategory.IDENTITY_UNAVAILABLE) {
+                updateInstallation { it.copy(identityStatus = StoredIdentity.Lost) }
+                local.update { it.copy(identityProblem = IdentityStatus.Lost) }
+            } else {
+                local.update { it.copy(identityProblem = IdentityStatus.TemporarilyUnavailable) }
+            }
+        } catch (_: Exception) {
+            local.update { it.copy(identityProblem = IdentityStatus.TemporarilyUnavailable) }
+        }
+    }
+
+    private fun identityError(): Admission.Rejected? = when {
+        chat.installation()?.identityStatus == StoredIdentity.Lost ->
+            rejected(ErrorCode.IdentityLost, NextAction.ConfirmReset)
+        chat.installation().let { it == null || it.identityStatus == StoredIdentity.Uninitialized } ->
+            rejected(ErrorCode.SetupRequired)
+        local.value.identityProblem != null -> {
+            loadIdentity()
+            if (local.value.identityProblem == null) null else rejected(ErrorCode.KeyUnavailable, NextAction.Retry)
+        }
+        else -> null
+    }
+
+    private fun installationRow(): InstallationEntity = chat.inTransaction {
+        chat.installation() ?: InstallationEntity(
+            id = 1, identityStatus = StoredIdentity.Uninitialized, enrollmentStatus = StoredEnrollment.Unconfigured,
+            displayName = null, avatarRef = null, displayNameRevision = 1, appearance = StoredAppearance.System,
+            accent = null, sendReadReceipts = true, notificationPreviews = true,
+            activeServerId = chat.transportDao().activeServer()?.id, updatedAtMs = clock(),
+        ).also { chat.installationDao().insertInstallation(it) }
+    }
+
+    private fun updateInstallation(change: (InstallationEntity) -> InstallationEntity) {
+        chat.inTransaction {
+            chat.installation()?.let {
+                chat.installationDao().updateInstallation(change(it).copy(updatedAtMs = clock()))
+            }
+        }
+    }
+
+    // Enrollment
+
+    private fun ensureServer(origin: String) {
+        chat.inTransaction {
+            val transport = chat.transportDao()
+            if (transport.activeServer() == null) {
+                val now = clock()
+                transport.insertServer(
+                    ServerEntity(
+                        origin = origin, enrollmentMode = ServerEnrollmentMode.Public,
+                        enrollmentState = ServerState.Unconfigured, credentialRef = newCredentialRef(),
+                        nodeEndpoint = null, defaultEndpoint = null, activeKey = "active", createdAtMs = now,
+                        updatedAtMs = now, retiredAtMs = null,
+                    ),
+                )
+            }
+            val id = transport.activeServer()?.id
+            updateInstallation { it.copy(activeServerId = id) }
+        }
+    }
+
+    private fun newCredentialRef() = "server-" + UUID.randomUUID()
+
+    /** True while this installation has a usable client at its server. */
+    private fun enrolled(): Boolean {
+        val server = chat.transportDao().activeServer() ?: return false
+        return server.enrollmentState == ServerState.Active && credentials.apiKey(server.credentialRef) != null
+    }
+
+    /** An attempt whose outcome is unknown is only repeated on request: it may have registered. */
+    private suspend fun enrollIfNeeded(explicit: Boolean) = enrolling.withLock {
+        if (chat.installation()?.identityStatus != StoredIdentity.Available) return@withLock
+        val server = chat.transportDao().activeServer() ?: return@withLock
+        if (server.enrollmentState == ServerState.Active) {
+            val readable = credentials.apiKey(server.credentialRef) != null
+            local.update {
+                it.copy(
+                    enrollmentError =
+                        if (readable) null else ChatError(ErrorCode.KeyUnavailable, true, NextAction.Retry),
+                )
+            }
+            return@withLock
+        }
+        if (server.enrollmentState == ServerState.Uncertain && !explicit) return@withLock
+        recordEnrollment(server.id, ServerState.Pending, StoredEnrollment.Pending, null)
+        local.update { it.copy(enrollmentError = null) }
+        val result = try {
+            enroller.enroll(server.origin)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            EnrollmentResult.Failed(TransportFailure.Uncertain, null)
+        }
+        // The server may have been changed while the request was in flight.
+        val current = chat.transportDao().activeServer()
+        if (current?.id != server.id || current.origin != server.origin) return@withLock
+        when (result) {
+            is EnrollmentResult.Success -> {
+                val stored = try {
+                    credentials.put(current.credentialRef, result.outcome.config.apiKey)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                if (stored) {
+                    recordEnrollment(
+                        server.id, ServerState.Active, StoredEnrollment.Active,
+                        result.outcome.identity.defaultEndpointId.toString(),
+                    )
+                    runtime.onLocalChange()
+                } else {
+                    recordEnrollment(server.id, ServerState.Unreachable, StoredEnrollment.Unreachable, null)
+                    local.update {
+                        it.copy(enrollmentError = ChatError(ErrorCode.StorageUnavailable, true, NextAction.Retry))
+                    }
+                }
+            }
+            is EnrollmentResult.Failed -> {
+                val uncertain = result.failure == TransportFailure.Uncertain
+                recordEnrollment(
+                    server.id,
+                    if (uncertain) ServerState.Uncertain else ServerState.Unreachable,
+                    if (uncertain) StoredEnrollment.Uncertain else StoredEnrollment.Unreachable,
+                    null,
+                )
+                val code = when (result.failure) {
+                    TransportFailure.RateLimited -> ErrorCode.RateLimited
+                    TransportFailure.Uncertain -> ErrorCode.Uncertain
+                    else -> ErrorCode.Temporary
+                }
+                local.update { it.copy(enrollmentError = ChatError(code, true, NextAction.Retry)) }
+            }
+        }
+        refresh()
+    }
+
+    private fun recordEnrollment(serverId: Int, state: ServerState, status: StoredEnrollment, endpoint: String?) {
+        chat.inTransaction {
+            val transport = chat.transportDao()
+            val server = transport.server(serverId) ?: return@inTransaction
+            transport.updateServer(
+                server.copy(
+                    enrollmentState = state, nodeEndpoint = endpoint ?: server.nodeEndpoint,
+                    defaultEndpoint = endpoint ?: server.defaultEndpoint, updatedAtMs = clock(),
+                ),
+            )
+            updateInstallation { it.copy(enrollmentStatus = status, activeServerId = serverId) }
+        }
+    }
+
+    // Conversations and preferences
+
+    private fun updatePreferences(preferences: Preferences): Admission<Unit> {
+        updateInstallation {
+            it.copy(
+                appearance = StoredAppearance.valueOf(preferences.appearance.name), accent = preferences.accent,
+                sendReadReceipts = preferences.sendReadReceipts,
+                notificationPreviews = preferences.notificationPreviews,
+            )
+        }
+        refresh()
+        return Admission.Accepted(Unit)
+    }
+
+    private fun saveDraft(command: Command.SaveDraft): Admission<Unit> {
+        val draft = command.draft
+        val saved = chat.installationDao().saveDraft(
+            command.conversation.value.toString(), draft?.text, draft?.replyTo?.value?.toString(), clock(),
+        )
+        if (saved == 0) return rejected(ErrorCode.Invalid)
+        refresh()
+        return Admission.Accepted(Unit)
+    }
+
+    /**
+     * Marks exactly the received messages that were shown. Read evidence of an incoming row is
+     * local: it keeps the unread count and arms a read receipt once.
+     */
+    private fun markShown(command: Command.MarkShown): Admission<Unit> {
+        val conversationId = command.conversation.value.toString()
+        val send = chat.installation()?.sendReadReceipts == true
+        var armed = false
+        chat.inTransaction {
+            val dao = chat.installationDao()
+            val conversation = dao.conversation(conversationId) ?: return@inTransaction
+            val shown = command.messages.mapTo(HashSet()) { it.value.toString() }
+            val unread = chat.messageDao().history(conversationId).filter {
+                it.direction == StoredDirection.Incoming && it.evidence != StoredEvidence.Read
+            }
+            var read = 0
+            for (row in unread) {
+                if (row.messageId !in shown) continue
+                val now = maxOf(clock(), row.updatedAtMs)
+                chat.recordEvidence(row.localOrder, StoredEvidence.Read, now)
+                read++
+                if (send) {
+                    chat.recordReceiptIntentIfAbsent(
+                        chat.newId(), row.senderIdentityId, ReceiptKind.Read, row.messageId, conversationId, now,
+                    )
+                    armed = true
+                }
+            }
+            if (read > 0) dao.setUnread(conversation.id, unread.size - read, clock())
+        }
+        refresh()
+        runtime.notifications.publish()
+        if (armed) runtime.onLocalChange()
+        return Admission.Accepted(Unit)
+    }
+
+    // Pairing
+
+    private suspend fun startPairing(command: Command.StartPairing): Admission<SessionId> {
+        if (command.mode == PairingMode.RouteOnly) return rejected(ErrorCode.Unsupported)
+        val session = when (val result = runtime.pairing().startPairing(command.mode, null)) {
+            is PairingResult.Ok -> result.session
+            is PairingResult.Rejected -> return Admission.Rejected(result.error)
+        }
+        // A failure here is reported by the export, which also retries it.
+        if (session.mode == PairingMode.Combined && enrolled()) runtime.pairing().prepareRouteOffer(session.id)
+        refreshPairings()
+        return Admission.Accepted(session.id)
+    }
+
+    private fun approve(command: Command.ApprovePairing): Admission<OperationId> {
+        val coordinator = runtime.pairing()
+        val before = coordinator.session(command.session) ?: return rejected(ErrorCode.Invalid)
+        // Without an own endpoint a combined pairing could never be linked.
+        if (before.mode == PairingMode.Combined && !enrolled()) return noLink()
+        val result = coordinator.approvePairing(
+            command.session, command.review, command.verification, command.matchedFingerprint, command.replace,
+        )
+        if (result is PairingResult.Rejected) return Admission.Rejected(result.error)
+        // The contact and conversation exist before any route work.
+        val publication = coordinator.publishContact(command.session)
+        refreshPairings()
+        refresh()
+        // For a combined pairing the route attempt that follows releases held input and announces.
+        if (before.mode == PairingMode.IdentityOnly) kick()
+        return if (publication is PublicationResult.Rejected) Admission.Rejected(publication.error) else operation()
+    }
+
+    private suspend fun retryRoute(id: SessionId): Admission<OperationId> {
+        val result = runtime.exclusively {
+            val coordinator = runtime.pairing()
+            coordinator.publishContact(id)
+            coordinator.retryPairingRoute(id)
+        }
+        refreshPairings()
+        refresh()
+        kick()
+        return when (result) {
+            is PairingResult.Ok -> operation()
+            is PairingResult.Rejected -> Admission.Rejected(result.error)
+        }
+    }
+
+    private fun withdraw(
+        id: SessionId,
+        action: PairingCoordinator.(SessionId) -> PairingResult,
+    ): Admission<Unit> {
+        val result = runtime.pairing().action(id)
+        refreshPairings()
+        kick()
+        return when (result) {
+            is PairingResult.Ok -> Admission.Accepted(Unit)
+            is PairingResult.Rejected -> Admission.Rejected(result.error)
+        }
+    }
+
+    private fun setAside(command: Command.SetAsidePairing): Admission<Unit> {
+        val coordinator = runtime.pairing()
+        val result = if (command.acceptKeyLoss) {
+            coordinator.quarantineLostKeySession(
+                command.rowId, LostKeyConsequence.PairingUnrecoverableAndRelayLinkMayRemain,
+            )
+        } else {
+            coordinator.quarantineSession(command.rowId)
+        }
+        refreshDisclosures()
+        return when (result) {
+            is Admission.Accepted -> Admission.Accepted(Unit)
+            is Admission.Rejected -> result
+        }
+    }
+
+    /** Publication, cleanup and held input, without making the user's action wait for them. */
+    private fun kick() {
+        scope.launch {
+            isolated { runtime.onPublished() }
+            isolated { refreshPairings() }
+            isolated { refreshDisclosures() }
+        }
+    }
+
+    /** Readable sessions that are unfinished or still wait for their link. Changes nothing. */
+    private fun sessions(): List<PairingSession> {
+        if (chat.installation()?.identityStatus != StoredIdentity.Available) return emptyList()
+        val coordinator = runtime.pairing()
+        val now = deps.pairingClock.nowMillis()
+        return chat.pairingSessionDao().sessions().mapNotNull { row ->
+            val id = uuidOrNull(row.id) ?: return@mapNotNull null
+            try {
+                coordinator.session(SessionId(id))
+            } catch (_: PairingSessionUnreadableException) {
+                null // disclosed by [refreshDisclosures]
+            }
+        }.filter { it.needsRoute() || it.isPending() && !it.isExpired(now) }
+    }
+
+    private fun refreshPairings() {
+        val sessions = sessions()
+        pendingState.value = sessions.sortedBy { it.startedAtMs }.map { it.id }
+        val awaiting = sessions.filter { it.needsRoute() }.mapNotNullTo(HashSet()) { it.expectedPeerIdentityId }
+        local.update { it.copy(awaitingRoute = awaiting) }
+    }
+
+    private fun refreshDisclosures() {
+        if (chat.installation()?.identityStatus != StoredIdentity.Available) return
+        val recovery = runtime.pairing().recoverPending()
+        local.update { it.copy(recovery = recovery) }
+        refreshLosses()
+        refresh()
+    }
+
+    private fun refreshLosses() {
+        if (chat.installation()?.identityStatus != StoredIdentity.Available) return
+        val status = runtime.deferredStatus() ?: return
+        local.update { it.copy(lost = status.expired + status.refused, waiting = status.pending) }
+    }
+
+    // Snapshots
+
+    private fun refresh() = synchronized(snapshotLock) {
+        val row = chat.installation()
+        val server = chat.transportDao().activeServer()
+        val state = local.value
+        val identity = state.identityProblem
+            ?: row?.let { IdentityStatus.valueOf(it.identityStatus.name) } ?: IdentityStatus.Uninitialized
+        val enrollment = row?.let { EnrollmentStatus.valueOf(it.enrollmentStatus.name) }
+            ?: EnrollmentStatus.Unconfigured
+        val summaries = views.conversations(state.awaitingRoute)
+        installationState.value = Installation(
+            identity = identity,
+            enrollment = enrollment,
+            displayName = row?.displayName,
+            fingerprint = state.fingerprint.takeIf { identity == IdentityStatus.Available },
+            avatar = row?.avatarRef?.let(::AvatarRef),
+            serverOrigin = server?.origin,
+            error = state.enrollmentError,
+        )
+        preferencesState.value = row?.let {
+            Preferences(
+                Appearance.valueOf(it.appearance.name), it.accent, it.sendReadReceipts, it.notificationPreviews,
+            )
+        } ?: defaultPreferences()
+        conversationState.value = summaries
+        diagnosticsState.value = Diagnostics(
+            enrollment = enrollment,
+            lastActivity = summaries.mapNotNull { it.updatedAt }.maxOrNull(),
+            error = state.enrollmentError,
+            lostMessages = state.lost,
+            waitingMessages = state.waiting,
+            unreadablePairings = state.recovery?.unreadable.orEmpty().map {
+                UnreadablePairing(
+                    rowId = it.rowId,
+                    keyLost = it.keyMissingConfirmed,
+                    canSetAside = it.reason != UnreadableSession.Unavailable || it.keyMissingConfirmed,
+                )
+            },
+            linksLeftBehind = state.recovery?.let { it.retainedLinkIds.size + it.linkMayRemain.size } ?: 0,
+        )
+    }
+
+    private fun defaultPreferences() = Preferences(Appearance.System, null, true, true)
+
+    // Results
+
+    private suspend fun <T> guarded(block: suspend () -> Admission<T>): Admission<T> = withContext(io) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Admission.Rejected(ChatError(ErrorCode.StorageUnavailable, true, NextAction.Retry))
+        }
+    }
+
+    private suspend fun isolated(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Durable state is unchanged or partly advanced; the next change or start repeats this.
+        }
+    }
+
+    private fun rejected(code: ErrorCode, next: NextAction = NextAction.None) =
+        Admission.Rejected(ChatError(code, next == NextAction.Retry, next))
+
+    private fun noLink() = rejected(ErrorCode.RouteUnavailable, NextAction.Retry)
+
+    private fun operation(): Admission<OperationId> = Admission.Accepted(OperationId(UUID.randomUUID()))
+
+    private fun done(): Admission<Unit> = Admission.Accepted(Unit)
+}
+
+/** A bare HTTPS origin in canonical form, or null. */
+internal fun canonicalOrigin(value: String): String? {
+    val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return null
+    val host = uri.host ?: return null
+    if (!"https".equals(uri.scheme, ignoreCase = true) || uri.userInfo != null || uri.query != null ||
+        uri.fragment != null || uri.path.orEmpty() !in setOf("", "/")
+    ) return null
+    return "https://" + host.lowercase() + if (uri.port == -1) "" else ":${uri.port}"
+}

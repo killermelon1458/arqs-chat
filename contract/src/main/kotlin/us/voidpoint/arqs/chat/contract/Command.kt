@@ -40,4 +40,11 @@ sealed interface Command<T> {
     data class SetBlocked(val contact: ContactId, val blocked: Boolean) : Command<Unit>
     data class ConfirmRemove(val contact: ContactId, val deleteHistory: Boolean) : Command<OperationId>
     data class RetryCleanup(val contact: ContactId) : Command<OperationId>
+    /** The user has seen [Diagnostics.lostMessages]. */
+    data object AcknowledgeLostMessages : Command<Unit>
+    /**
+     * Sets aside an unreadable pairing. For [UnreadablePairing.keyLost] the user must first accept
+     * that the pairing is given up and a server link it made may remain.
+     */
+    data class SetAsidePairing(val rowId: String, val acceptKeyLoss: Boolean) : Command<Unit>
 }

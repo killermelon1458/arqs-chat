@@ -1,0 +1,404 @@
+package us.voidpoint.arqs.chat.runtime.engine
+
+import android.app.Application
+import android.content.Context
+import java.nio.file.Files
+import java.time.Instant
+import java.util.UUID
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import us.voidpoint.arqs.NodeIdentity
+import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.core.ports.CarrierPacket
+import us.voidpoint.arqs.chat.core.ports.Delivery
+import us.voidpoint.arqs.chat.core.ports.Submission
+import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.chat.core.ports.TransportPort
+import us.voidpoint.arqs.chat.core.ports.TransportResult
+import us.voidpoint.arqs.chat.runtime.acceptance.CHAT_E2EE_CONFIG
+import us.voidpoint.arqs.chat.runtime.pairing.FakePairingClock
+import us.voidpoint.arqs.chat.runtime.pairing.GcmTestProtector
+import us.voidpoint.arqs.chat.runtime.platform.ChatRuntime
+import us.voidpoint.arqs.chat.runtime.platform.Deferral
+import us.voidpoint.arqs.chat.runtime.platform.NotificationMarks
+import us.voidpoint.arqs.chat.runtime.platform.RetryLedger
+import us.voidpoint.arqs.chat.runtime.platform.RuntimeDependencies
+import us.voidpoint.arqs.chat.runtime.platform.RuntimeTiming
+import us.voidpoint.arqs.chat.runtime.platform.harness.FakeScheduler
+import us.voidpoint.arqs.chat.runtime.platform.harness.FakeSink
+import us.voidpoint.arqs.chat.runtime.platform.harness.Network
+import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
+import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
+import us.voidpoint.arqs.chat.runtime.storage.StorageTestFixture
+import us.voidpoint.arqs.chat.runtime.transport.EnrollmentOutcome
+import us.voidpoint.arqs.chat.runtime.transport.EnrollmentResult
+import us.voidpoint.arqs.chat.runtime.transport.TransportConfig
+import us.voidpoint.arqs.e2ee.ApplicationContext
+import us.voidpoint.arqs.e2ee.E2eeClock
+
+private const val API_KEY = "secret-api-key"
+
+/** One installation running the production engine over a real database and E2EE engine. */
+private class Device(private val network: Network) : AutoCloseable {
+    private val client = network.links.Client()
+    private val endpoint = client.endpoint
+    private val fixture = StorageTestFixture()
+    private val protector = GcmTestProtector()
+    private val pairingClock = FakePairingClock(System.currentTimeMillis())
+    private val pictures = Files.createTempDirectory("engine-pictures").toFile()
+    private val preferences = RuntimeEnvironment.getApplication()
+        .getSharedPreferences("credentials-${UUID.randomUUID()}", Context.MODE_PRIVATE)
+    private val vaultKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+    private val marks = object : NotificationMarks { override var lastOrder = 0L }
+    private val retries = object : RetryLedger {
+        val entries = HashMap<String, Deferral>()
+        override fun get(key: String) = entries[key]
+        override fun put(key: String, value: Deferral) { entries[key] = value }
+        override fun remove(key: String) { entries -= key }
+        override fun keys() = entries.keys.toSet()
+    }
+    val sink = FakeSink()
+    var enrollFailure: TransportFailure? = null
+    var enrollments = 0
+
+    private val transport: TransportPort = object : TransportPort by client {
+        override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
+            synchronized(network) {
+                network.inboxes.getOrPut(packet.to) { mutableListOf() } += Delivery(UUID.randomUUID(), packet)
+            }
+            return TransportResult.Ok(
+                SubmissionReceipt(Submission.Accepted, Instant.now().plusSeconds(packet.ttlSeconds!!.toLong())),
+            )
+        }
+
+        override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> =
+            TransportResult.Ok(synchronized(network) { network.inboxes[endpoint]?.take(limit).orEmpty() })
+
+        override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> {
+            synchronized(network) { network.inboxes[endpoint]?.removeAll { it.id == deliveryId } }
+            return TransportResult.Ok(Unit)
+        }
+    }
+
+    lateinit var engine: RoomChatEngine
+
+    init {
+        boot(fixture.open())
+    }
+
+    private fun boot(chat: us.voidpoint.arqs.chat.runtime.storage.ChatStore) {
+        val vault = CredentialVault(preferences) { vaultKey }
+        val e2ee = ChatE2ee(
+            ChatE2eeSecurityStore(chat), protector,
+            ApplicationContext.of("us.voidpoint.arqs.chat.test"), CHAT_E2EE_CONFIG, E2eeClock.system(),
+        )
+        val dependencies = RuntimeDependencies(
+            chat = chat, e2ee = e2ee, keyProtector = protector, credentials = vault, notifications = sink,
+            notificationMarks = marks, retries = retries, scheduler = FakeScheduler(),
+            picturesDirectory = pictures, transports = { transport }, pairingClock = pairingClock,
+            io = Dispatchers.Default,
+            timing = RuntimeTiming(pollFloorMs = 20, pollBackoffMaxMs = 100, drainFloorMs = 20),
+        )
+        engine = RoomChatEngine(
+            dependencies, ChatRuntime(dependencies), vault,
+            { origin ->
+                enrollments++
+                enrollFailure?.let { EnrollmentResult.Failed(it, null) } ?: EnrollmentResult.Success(
+                    EnrollmentOutcome(
+                        NodeIdentity(UUID.randomUUID(), API_KEY, endpoint),
+                        TransportConfig(origin, API_KEY, endpoint),
+                    ),
+                )
+            },
+            CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        ).also { it.start() }
+    }
+
+    /** Process death: the database is reopened under a new engine. */
+    suspend fun restart() {
+        engine.close()
+        boot(fixture.reopen())
+        ready()
+    }
+
+    suspend fun ready() = await { engine.loaded.value }
+
+    fun storedCredentials(): String = preferences.all.values.joinToString()
+
+    override fun close() {
+        runBlocking { engine.close() }
+        fixture.close()
+        pictures.deleteRecursively()
+    }
+}
+
+private suspend fun await(condition: suspend () -> Boolean) = withTimeout(20_000) {
+    while (!condition()) delay(10)
+}
+
+private fun <T> Admission<T>.ok(): T = when (this) {
+    is Admission.Accepted -> value
+    is Admission.Rejected -> throw AssertionError("rejected: $error")
+}
+
+private fun Admission<*>.code(): ErrorCode = (this as Admission.Rejected).error.code
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26], application = Application::class)
+class RoomChatEngineTest {
+    private val network = Network()
+    private val devices = mutableListOf<Device>()
+
+    private fun device() = Device(network).also { devices += it }
+
+    @After fun tearDown() = devices.forEach { it.close() }
+
+    private suspend fun Device.setUp(name: String) {
+        ready()
+        engine.submit(Command.Initialize(name)).ok()
+        await { engine.installation.value.enrollment == EnrollmentStatus.Active }
+    }
+
+    private suspend fun Device.pairing(id: SessionId): PairingView =
+        (engine.pairing(id).first { it !is Load.Loading } as Load.Data).value
+
+    private suspend fun Device.approve(id: SessionId) {
+        val view = pairing(id)
+        engine.submit(
+            Command.ApprovePairing(id, view.review!!, Verification.InPerson, null, null),
+        ).ok()
+    }
+
+    private suspend fun Device.contact(): ContactView =
+        (engine.contact(engine.conversations.value.single().contact).first { it !is Load.Loading } as Load.Data).value
+
+    private suspend fun Device.messages(): List<Message> = (
+        engine.history(engine.conversations.value.single().id, HistoryWindow(null, 50))
+            .first { it !is Load.Loading } as Load.Data
+        ).value.messages
+
+    private suspend fun Device.send(text: String, replyTo: MessageId? = null): MessageId =
+        engine.send(SendText(UUID.randomUUID(), engine.conversations.value.single().id, text, replyTo)).ok()
+
+    private suspend fun Device.received(text: String) =
+        await { engine.conversations.value.singleOrNull()?.preview == text }
+
+    /** The screens' sequence for a combined pairing. */
+    private suspend fun pair(inviter: Device, responder: Device) {
+        val invitation = inviter.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val offered = inviter.engine.exportPairing(invitation).ok()
+        val scanned = responder.engine.importPairing(offered, PairingSource.Camera).ok()
+        assertEquals("import establishes nothing", 0, responder.engine.conversations.value.size)
+        responder.approve(scanned)
+        val response = responder.engine.exportPairing(scanned).ok()
+        responder.engine.submit(Command.RetryPairingRoute(scanned)).ok()
+        assertEquals(invitation, inviter.engine.importPairing(response, PairingSource.Camera).ok())
+        inviter.approve(invitation)
+        inviter.engine.submit(Command.RetryPairingRoute(invitation)).ok()
+        await { inviter.engine.conversations.value.singleOrNull()?.route == Route.Active }
+        await { responder.engine.conversations.value.singleOrNull()?.route == Route.Active }
+    }
+
+    private suspend fun connected(): Pair<Device, Device> {
+        val alice = device()
+        val bob = device()
+        alice.setUp("Alice")
+        bob.setUp("Bob")
+        pair(alice, bob)
+        alice.engine.setForeground(true)
+        bob.engine.setForeground(true)
+        return alice to bob
+    }
+
+    @Test fun setupCreatesIdentityAndEnrollsWithoutStoringTheKeyInClearText() = runBlocking<Unit> {
+        val alice = device()
+        alice.ready()
+        assertEquals(IdentityStatus.Uninitialized, alice.engine.installation.value.identity)
+        val conversation = ConversationId(UUID.randomUUID())
+        assertEquals(
+            ErrorCode.SetupRequired,
+            alice.engine.send(SendText(UUID.randomUUID(), conversation, "early", null)).code(),
+        )
+        alice.setUp("Alice")
+        val installation = alice.engine.installation.value
+        assertEquals(IdentityStatus.Available, installation.identity)
+        assertEquals("Alice", installation.displayName)
+        assertEquals(DEFAULT_SERVER_ORIGIN, installation.serverOrigin)
+        assertNotNull(installation.fingerprint)
+        assertFalse(alice.storedCredentials().contains(API_KEY))
+        assertFalse(alice.storedCredentials().isEmpty())
+
+        alice.restart()
+        assertEquals(installation.fingerprint, alice.engine.installation.value.fingerprint)
+        assertEquals(EnrollmentStatus.Active, alice.engine.installation.value.enrollment)
+        assertEquals("an enrolled installation does not enroll again", 1, alice.enrollments)
+    }
+
+    @Test fun failedEnrollmentIsRetryableAndAnUncertainOneWaitsForTheUser() = runBlocking<Unit> {
+        val alice = device()
+        alice.ready()
+        alice.enrollFailure = TransportFailure.Uncertain
+        alice.engine.submit(Command.Initialize("Alice")).ok()
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Uncertain }
+        assertEquals(ErrorCode.Uncertain, alice.engine.installation.value.error?.code)
+        alice.restart()
+        delay(200)
+        assertEquals("never repeated on its own", 1, alice.enrollments)
+
+        alice.enrollFailure = TransportFailure.Temporary
+        alice.engine.submit(Command.RetryEnrollment).ok()
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Unreachable }
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        assertEquals(ErrorCode.RouteUnavailable, alice.engine.exportPairing(invitation).code())
+
+        alice.enrollFailure = null
+        alice.engine.submit(Command.RetryEnrollment).ok()
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Active }
+        alice.engine.exportPairing(invitation).ok()
+        assertNull(alice.engine.installation.value.error)
+    }
+
+    @Test fun twoInstallationsPairAndExchangeMessagesWithDeliveryStates() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        assertEquals("Bob-side peer", 1, bob.engine.conversations.value.size)
+        assertEquals(alice.engine.installation.value.fingerprint, bob.contact().fingerprint)
+        assertEquals(bob.engine.installation.value.fingerprint, alice.contact().fingerprint)
+        // The display names cross the link.
+        await { bob.engine.conversations.value.single().title == "Alice" }
+        await { alice.engine.conversations.value.single().title == "Bob" }
+
+        val sent = alice.send("hello bob")
+        bob.received("hello bob")
+        assertEquals(1, bob.engine.conversations.value.single().unread)
+        await { alice.messages().first().evidence == Evidence.PeerAccepted }
+        assertTrue(bob.sink.posted.isNotEmpty())
+
+        val incoming = bob.messages().first()
+        assertEquals(sent, incoming.id)
+        assertEquals(Direction.Incoming, incoming.direction)
+        val token = ForegroundToken(UUID.randomUUID())
+        val bobConversation = bob.engine.conversations.value.single().id
+        bob.engine.submit(Command.MarkShown(bobConversation, setOf(incoming.id), token)).ok()
+        assertEquals(0, bob.engine.conversations.value.single().unread)
+        await { alice.messages().first().evidence == Evidence.Read }
+
+        bob.send("hello alice", incoming.id)
+        alice.received("hello alice")
+        val reply = alice.messages().first().reply
+        assertEquals(ReplyAvailability.Available, reply?.availability)
+        assertEquals("hello bob", reply?.preview)
+
+        val hits = (alice.engine.search(SearchQuery("BOB", null, 10)).first { it !is Load.Loading } as Load.Data).value
+        assertEquals(1, hits.hits.size)
+    }
+
+    @Test fun historyAndDraftsSurviveProcessDeathAndMessagingContinues() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        alice.send("before")
+        bob.received("before")
+        val conversation = alice.engine.conversations.value.single().id
+        alice.engine.submit(Command.SaveDraft(conversation, Draft("half typed", null))).ok()
+
+        alice.restart()
+        assertEquals("half typed", alice.engine.conversations.value.single().draft?.text)
+        assertEquals("before", alice.messages().single().text)
+        alice.engine.setForeground(true)
+        alice.send("after")
+        bob.received("after")
+    }
+
+    @Test fun blockingAndDisconnectingStopSendingAndRemovalHidesTheContact() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        val contact = alice.engine.conversations.value.single().contact
+        alice.engine.submit(Command.SetNickname(contact, "Robert")).ok()
+        await { alice.engine.conversations.value.single().title == "Robert" }
+
+        alice.engine.submit(Command.SetBlocked(contact, true)).ok()
+        await { alice.contact().blocked }
+        val conversation = alice.engine.conversations.value.single().id
+        val blocked = alice.engine.send(SendText(UUID.randomUUID(), conversation, "no", null))
+        assertTrue(blocked is Admission.Rejected)
+        await { network.links.links.isEmpty() }
+
+        alice.engine.submit(Command.SetBlocked(contact, false)).ok()
+        assertTrue(
+            "unblocking restores no link",
+            alice.engine.send(SendText(UUID.randomUUID(), conversation, "no", null)) is Admission.Rejected,
+        )
+        alice.engine.submit(Command.ConfirmRemove(contact, deleteHistory = true)).ok()
+        await { alice.engine.conversations.value.isEmpty() }
+        assertEquals(1, bob.engine.conversations.value.size)
+    }
+
+    @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {
+        val (alice, _) = connected()
+        val contact = alice.engine.conversations.value.single().contact
+        assertEquals(ErrorCode.Unsupported, alice.engine.submit(Command.RepairRoute(contact)).code())
+        assertEquals(
+            ErrorCode.Unsupported,
+            alice.engine.submit(Command.StartPairing(PairingMode.RouteOnly, contact)).code(),
+        )
+    }
+
+    @Test fun identityOnlyPairingPublishesAContactWithoutALink() = runBlocking<Unit> {
+        val alice = device()
+        val bob = device()
+        alice.setUp("Alice")
+        bob.setUp("Bob")
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.IdentityOnly, null)).ok()
+        val scanned = bob.engine.importPairing(alice.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
+        bob.approve(scanned)
+        alice.engine.importPairing(bob.engine.exportPairing(scanned).ok(), PairingSource.Camera).ok()
+        alice.approve(invitation)
+        await { alice.engine.conversations.value.size == 1 && bob.engine.conversations.value.size == 1 }
+        assertEquals(Route.Missing, alice.engine.conversations.value.single().route)
+        assertTrue(network.links.links.isEmpty())
+    }
+
+    @Test fun anUnfinishedPairingIsOfferedAgainAfterARestart() = runBlocking<Unit> {
+        val alice = device()
+        alice.setUp("Alice")
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val first = alice.engine.exportPairing(invitation).ok()
+        alice.restart()
+        assertEquals(listOf(invitation), alice.engine.pendingPairings.value)
+        assertTrue(first.copyBytes().contentEquals(alice.engine.exportPairing(invitation).ok().copyBytes()))
+        alice.engine.submit(Command.CancelPairing(invitation)).ok()
+        await { alice.engine.pendingPairings.value.isEmpty() }
+    }
+
+    @Test fun serverAddressesAreValidatedAndAnEnrolledServerChangesOnlyOnConfirmation() = runBlocking<Unit> {
+        val alice = device()
+        alice.ready()
+        assertEquals(ErrorCode.Invalid, alice.engine.submit(Command.SetServer("http://x.example")).code())
+        alice.engine.submit(Command.SetServer("https://first.example")).ok()
+        alice.setUp("Alice")
+        assertEquals("https://first.example", alice.engine.installation.value.serverOrigin)
+        assertEquals(ErrorCode.WrongOrigin, alice.engine.submit(Command.SetServer("https://second.example")).code())
+        alice.engine.submit(Command.ConfirmServerSwitch("https://second.example/")).ok()
+        await {
+            alice.engine.installation.value.let {
+                it.serverOrigin == "https://second.example" && it.enrollment == EnrollmentStatus.Active
+            }
+        }
+        assertEquals(2, alice.enrollments)
+    }
+}

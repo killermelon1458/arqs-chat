@@ -1,11 +1,14 @@
 package us.voidpoint.arqs.chat
 
 import android.app.Application
-import us.voidpoint.arqs.chat.contract.ChatEngine
-import us.voidpoint.arqs.chat.fake.DemoEngine
+import us.voidpoint.arqs.chat.runtime.engine.AndroidChatEngine
+import us.voidpoint.arqs.chat.runtime.engine.RoomChatEngine
+import us.voidpoint.arqs.chat.runtime.platform.ChatRuntime
+import us.voidpoint.arqs.chat.runtime.platform.ChatRuntimeOwner
 
-/** WIREUP replaces [engine] with the production engine and sets [isFake] to false. */
-class ChatApplication : Application() {
-    val isFake: Boolean = true
-    val engine: ChatEngine by lazy { DemoEngine() }
+/** Holds the one engine and runtime of the process, shared by the UI and scheduled jobs. */
+class ChatApplication : Application(), ChatRuntimeOwner {
+    val engine: RoomChatEngine by lazy { AndroidChatEngine.create(this) }
+
+    override fun chatRuntime(): ChatRuntime = engine.runtime
 }

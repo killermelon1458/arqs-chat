@@ -1,0 +1,53 @@
+package us.voidpoint.arqs.chat.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import us.voidpoint.arqs.chat.contract.Command
+import us.voidpoint.arqs.chat.contract.UnreadablePairing
+
+/** Losses and stored state the user must be told about. */
+@Composable
+fun Notices(model: AppViewModel) {
+    val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
+    var confirm by remember { mutableStateOf<UnreadablePairing?>(null) }
+    if (diagnostics.lostMessages > 0) {
+        Notice(
+            "Some received data could not be delivered and was lost (${diagnostics.lostMessages}). " +
+                "Ask your contacts to send again if something is missing.",
+            "Dismiss",
+        ) { model.submit(Command.AcknowledgeLostMessages) }
+    }
+    diagnostics.unreadablePairings.forEach { pairing ->
+        val action = if (pairing.canSetAside) "Set aside" else null
+        Notice(
+            if (pairing.keyLost) "A saved pairing can no longer be read because its key is lost."
+            else "A saved pairing cannot be read right now.",
+            action,
+        ) { confirm = pairing }
+    }
+    if (diagnostics.linksLeftBehind > 0) {
+        Notice("A server link from an earlier pairing may remain (${diagnostics.linksLeftBehind}).", null) {}
+    }
+    confirm?.let { pairing ->
+        Confirm(
+            "Set aside this pairing?",
+            if (pairing.keyLost) "The pairing is given up and must be started again. A server link it made may remain."
+            else "The stored pairing is moved aside and will not be used.",
+            "Set aside", { model.submit(Command.SetAsidePairing(pairing.rowId, pairing.keyLost)) }, { confirm = null },
+        )
+    }
+}
+
+@Composable
+private fun Notice(text: String, action: String?, onAction: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.errorContainer) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(text)
+            action?.let { TextButton(onClick = onAction) { Text(it) } }
+        }
+    }
+}

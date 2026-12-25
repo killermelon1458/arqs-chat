@@ -3,6 +3,7 @@ package us.voidpoint.arqs.chat.contract
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 const val CONTRACT_VERSION = 1
@@ -116,7 +117,21 @@ data class MessagePage(val messages: List<Message>, val nextBeforeOrder: Long?)
 data class SearchQuery(val text: String, val after: String?, val limit: Int)
 data class SearchHit(val conversation: ConversationId, val message: MessageId?, val preview: String)
 data class SearchPage(val hits: List<SearchHit>, val next: String?)
-data class Diagnostics(val enrollment: EnrollmentStatus, val lastActivity: Instant?, val error: ChatError?)
+/** A stored pairing that cannot be read. [canSetAside] is false while it may still become readable. */
+data class UnreadablePairing(val rowId: String, val keyLost: Boolean, val canSetAside: Boolean)
+
+data class Diagnostics(
+    val enrollment: EnrollmentStatus,
+    val lastActivity: Instant?,
+    val error: ChatError?,
+    /** Received data that was dropped unread and not yet acknowledged. It names no sender. */
+    val lostMessages: Int = 0,
+    /** Received data kept until its pairing or contact is complete. */
+    val waitingMessages: Int = 0,
+    val unreadablePairings: List<UnreadablePairing> = emptyList(),
+    /** Server links that could not or must not be removed and may remain. */
+    val linksLeftBehind: Int = 0,
+)
 
 enum class PairingMode { IdentityOnly, Combined, RouteOnly }
 enum class PairingRole { Initiator, Responder }
@@ -153,6 +168,8 @@ class AvatarInput(bytes: ByteArray) {
 
 data class SendText(val requestId: UUID, val conversation: ConversationId, val text: String, val replyTo: MessageId?)
 
+private val NO_PENDING_PAIRINGS: StateFlow<List<SessionId>> = MutableStateFlow(emptyList())
+
 interface ChatEngine {
     val installation: StateFlow<Installation>
     val preferences: StateFlow<Preferences>
@@ -162,6 +179,8 @@ interface ChatEngine {
     fun history(id: ConversationId, window: HistoryWindow): Flow<Load<MessagePage>>
     fun search(query: SearchQuery): Flow<Load<SearchPage>>
     fun pairing(id: SessionId): Flow<Load<PairingView>>
+    /** Unfinished pairings that survived a restart and can be resumed. */
+    val pendingPairings: StateFlow<List<SessionId>> get() = NO_PENDING_PAIRINGS
     suspend fun send(action: SendText): Admission<MessageId>
     suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
     suspend fun exportPairing(id: SessionId): Admission<PairingBytes>
