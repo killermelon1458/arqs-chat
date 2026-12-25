@@ -80,7 +80,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
             }
         }
     }
-    FollowNewest(list, shown.messages.firstOrNull()?.id)
+    FollowNewest(list, shown.messages)
     MarkVisible(model, screen.id, list, shown.messages)
 
     val gate = if (view == null) SendGate(false, null) else sendGate(view.trust, view.route, view.blocked)
@@ -194,10 +194,14 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
 
 /** Follows new messages only while the user is already at the newest one. */
 @Composable
-private fun FollowNewest(list: LazyListState, newest: MessageId?) {
-    var previous by remember { mutableStateOf<MessageId?>(null) }
+private fun FollowNewest(list: LazyListState, messages: List<Message>) {
+    var previous by remember { mutableStateOf<String?>(null) }
+    val newest = messages.firstOrNull()?.let(::messageKey)
     LaunchedEffect(newest) {
-        if (previous != null && previous != newest && list.firstVisibleItemIndex <= 1) list.animateScrollToItem(0)
+        val before = previous
+        if (before != null && before != newest &&
+            wasAtNewest(messages.map(::messageKey), before, list.firstVisibleItemIndex)
+        ) list.animateScrollToItem(0)
         previous = newest
     }
 }
