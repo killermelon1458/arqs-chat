@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -191,7 +192,7 @@ class Api:
         except urllib.error.HTTPError as error:
             error.close()
             return error.code, None  # the body may echo input; only the status is used
-        except (OSError, ValueError) as error:  # connection, timeout, TLS, malformed JSON
+        except (OSError, ValueError, http.client.HTTPException) as error:  # connection, TLS, framing, JSON
             return 0, {"error": type(error).__name__}
 
     def healthy(self):
@@ -280,8 +281,8 @@ def cleanup_server(api, inventory, log=print, pause=2.0):
             identity.pop("api_key")
             inventory.save()
             continue
-        live.append(identity)
         if status != 200:
+            # What cannot be inspected is not deleted; the identity stays outstanding.
             log(f"cleanup: listing links of {identity['label']} failed with status {status}")
             continue
         for link in listed:
@@ -289,9 +290,12 @@ def cleanup_server(api, inventory, log=print, pause=2.0):
             inventory.add("links", link["link_id"])
             links[link["link_id"]] = key
         status, inbox = call("GET", "/inbox?wait=0&limit=100", key)
-        if status != 200:
+        if status not in (200, 401):
             log(f"cleanup: polling {identity['label']} failed with status {status}")
             continue
+        live.append(identity)
+        if status == 401:
+            continue  # gone since the listing; the deletion below confirms it
         for delivery in inbox["deliveries"]:
             packet = delivery["packet"]
             mine(packet["from_endpoint_id"], packet["to_endpoint_id"])
@@ -351,6 +355,35 @@ def cleanup_server(api, inventory, log=print, pause=2.0):
 
 
 # Phones
+
+
+def safe(out):
+    """A closed terminal or pipe must not stop a run before it has cleaned up."""
+
+    def write(line):
+        with contextlib.suppress(OSError, ValueError):
+            out(line)
+
+    return write
+
+
+def console(line):
+    print(line, flush=True)
+
+
+def console_error(line):
+    print(line, file=sys.stderr, flush=True)
+
+
+def apk_package(apk):
+    sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Android/Sdk"))
+    tools = sorted(sdk.glob("build-tools/*/aapt2"))
+    if not tools:
+        raise Failure("aapt2 is needed to identify the APK")
+    done = subprocess.run([str(tools[-1]), "dump", "packagename", str(apk)], capture_output=True, timeout=60)
+    if done.returncode != 0:
+        raise Failure(f"could not read the package of {apk}")
+    return done.stdout.decode(errors="replace").strip()
 
 
 def redact(text, known=()):
@@ -438,18 +471,18 @@ class Device:
             raise Failure(f"could not read private storage on {self.serial} (run-as)")
         return output
 
-    def _instrumentation(self, step, texts, fault):
+    def _instrumentation(self, step, texts, fault, packet=""):
         command = f"am instrument --user 0 -w -r -e class {TEST_CLASS}#step -e intLive {step}"
-        for name, value in (("intText", ",".join(texts)), ("intFault", fault)):
+        for name, value in (("intText", ",".join(texts)), ("intFault", fault), ("intPacket", packet)):
             if value:
                 if not re.fullmatch(r"[a-z0-9,A-Z-]+", value):
                     raise Failure("unexpected instrumentation argument")
                 command += f" -e {name} {value}"
         return f"{command} {RUNNER}"
 
-    def instrument(self, step, texts=(), fault=""):
+    def instrument(self, step, texts=(), fault="", packet=""):
         self.wake()
-        _, output = self.call("shell", self._instrumentation(step, texts, fault), timeout=240)
+        _, output = self.call("shell", self._instrumentation(step, texts, fault, packet), timeout=240)
         return Result(output.decode(errors="replace").replace("\r", ""))
 
     def hold_and_stop(self, step, texts, output_file):
@@ -545,7 +578,7 @@ ROUNDS = [
 
 
 class Run:
-    def __init__(self, api, devices, inventory, logs, out=print):
+    def __init__(self, api, devices, inventory, logs, out=console):
         self.api = api
         self.devices = devices
         self.inventory = inventory
@@ -553,6 +586,7 @@ class Run:
         self.out = out
         self.results = {}
         self.sequence = 0
+        self.message_packet = ""  # of the latest message sent or replayed
 
     def note(self, line):
         self.out(line)
@@ -577,10 +611,14 @@ class Run:
             raw = self.logs / f"{name}.txt"
             result = device.hold_and_stop(action, texts, raw)
         else:
-            result = device.instrument(action, texts, fault)
+            # These steps must see that packet itself, not just some delivery with the right outcome.
+            about = self.message_packet if action in ("redelivered", "block") else ""
+            result = device.instrument(action, texts, fault, about)
         self.keep(f"{name}.txt", result.output)
         for value in result.values("packet"):
             self.inventory.add("packets", value)
+        for value in result.values("message_packet"):
+            self.message_packet = value
         for value in result.values("delivery"):
             self.inventory.add("deliveries", value)
         for pid in result.values("pid")[:1]:
@@ -668,8 +706,9 @@ def remove_packages(inventory, devices, log):
     return ok
 
 
-def run_live(api, devices, apk, home, out=print, pause=2.0):
+def run_live(api, devices, apk, home, out=console, pause=2.0, package_of=apk_package):
     """devices maps "a" and "b" to Device objects. Returns the exit status."""
+    out = safe(out)
     home = private_directory(home)
     directory = home / "inventory"
     pending = outstanding_inventories(directory)
@@ -677,6 +716,8 @@ def run_live(api, devices, apk, home, out=print, pause=2.0):
         raise Failure(f"run cleanup first; unfinished inventory: {pending[0]}")
     if not Path(apk).is_file():
         raise Failure(f"no test APK at {apk}")
+    if package_of(apk) != PACKAGE:
+        raise Failure(f"{apk} is not the test package {PACKAGE}")
     for device in devices.values():
         device.preflight()
     if not api.healthy():
@@ -716,7 +757,8 @@ def run_live(api, devices, apk, home, out=print, pause=2.0):
     return status if clean else 3
 
 
-def run_cleanup(home, path, make_api, make_device, skip_devices, acknowledge_orphan, out=print, pause=2.0):
+def run_cleanup(home, path, make_api, make_device, skip_devices, acknowledge_orphan, out=console, pause=2.0):
+    out = safe(out)
     directory = Path(home) / "inventory"
     paths = [Path(path)] if path else outstanding_inventories(directory)
     if not paths:
@@ -782,10 +824,10 @@ def main(arguments=None):
                 options.acknowledge_orphan,
             )
     except Failure as failure:
-        print(f"int-live: {failure}", file=sys.stderr)
+        safe(console_error)(f"int-live: {failure}")
         return 2
     except Interrupted:
-        print("int-live: interrupted; run the cleanup command", file=sys.stderr)
+        safe(console_error)("int-live: interrupted; run the cleanup command")
         return 130
 
 

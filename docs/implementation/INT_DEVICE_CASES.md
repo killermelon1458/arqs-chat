@@ -84,7 +84,7 @@ Exit status: 0 all cases passed and cleanup verified, 1 a case failed or the run
 - Phones: the test package, installed with `--user 0`, cleared once between rounds, force-stopped and uninstalled. The screen is woken. No network, settings or power changes, no reboot.
 - Credentials and pairing artifacts travel on adb's stdin and stdout to and from files in the test package's `no_backup` directory through `run-as`. They are never arguments, status values or log lines. Both phones must pass a `run-as` round trip before anything is created on the server.
 
-Cleanup runs after success, failure, `SIGINT`, `SIGTERM` or `SIGHUP`: uninstall, then check that every visible link and queued delivery is between the two recorded endpoints (otherwise stop with state `escalate` and change nothing), ACK those deliveries, revoke those links, delete both identities and require HTTP 401 from both keys. Server deletion counts above what the inventory recorded end as `complete-with-mismatch`. A registration with no response may leave a node that nothing can delete: state `uncertain`, never retried; `cleanup --acknowledge-orphan` records that it was reported. `SIGKILL` or power loss leaves an unfinished inventory for `cleanup`.
+Cleanup runs after success, failure, `SIGINT`, `SIGTERM` or `SIGHUP`: uninstall, refuse to delete an identity whose links or inbox cannot be read (it stays outstanding), check that every visible link and queued delivery is between the two recorded endpoints (otherwise stop with state `escalate` and change nothing), ACK those deliveries, revoke those links, delete both identities and require HTTP 401 from both keys. Server deletion counts above what the inventory recorded end as `complete-with-mismatch`. A registration with no response may leave a node that nothing can delete: state `uncertain`, never retried; `cleanup --acknowledge-orphan` records that it was reported. `SIGKILL` or power loss leaves an unfinished inventory for `cleanup`.
 
 ### Cases
 
@@ -99,7 +99,7 @@ The S7 (`a`) invites in round 1 and the S21 (`b`) in round 2. A failed step skip
 | `1:replay-new-packet-id` | The stored envelope under a new packet ID is released as duplicate | PASS |
 | `1:offline-catch-up` | Receiver's process stopped while three messages are sent; all arrive once. The order is printed, not asserted | PASS |
 | `1:process-death-before-ack` | `am force-stop` after the commit and before the ACK; redelivery is a duplicate, one row, receipt sent | PASS |
-| `1:block` | A queued message is rejected after block, link revoked, sends refused locally; the peer's next send is refused by the server and two listings a minute apart (runtime clock advanced) retire its route | PASS |
+| `1:block` | A queued message is rejected after block, link revoked, sends refused locally; the peer's next send is refused by the server (`Unauthorized`, not a network failure) and two listings a minute apart (runtime clock advanced) retire its route | PASS |
 | `2:pairing`, `2:roles-swapped-message-and-receipt` | As round 1 with the roles exchanged | PASS |
 | `2:disconnect` | Link revoked, identity still Verified, both sides end up refusing sends | PASS |
 

@@ -119,6 +119,8 @@ class IntLiveTest {
         var loseAck = false
         var holdAck = false
         val submissions = mutableListOf<Pair<CarrierPacket, TransportResult<SubmissionReceipt>>>()
+        /** Packet ID by delivery ID, of everything polled. */
+        val delivered = HashMap<UUID, UUID>()
 
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
             IntFixture.report("packet", packet.id)
@@ -136,7 +138,12 @@ class IntLiveTest {
 
         override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> =
             inner.poll(waitSeconds, limit).also { result ->
-                if (result is TransportResult.Ok) result.value.forEach { IntFixture.report("delivery", it.id) }
+                if (result is TransportResult.Ok) {
+                    result.value.forEach {
+                        delivered[it.id] = it.packet.id
+                        IntFixture.report("delivery", it.id)
+                    }
+                }
             }
 
         override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> {
@@ -281,6 +288,29 @@ class IntLiveTest {
             SendText(UUID.randomUUID(), ConversationId(UUID.fromString(conversation())), text, null),
         )
 
+        /** The latest packet of the outgoing message [text]. */
+        private fun packetOf(text: String): UUID {
+            val row = outgoing(text)
+            val item = chat.outboxDao().outboxFor(row.recipientIdentityId, "Message")
+                .single { it.dedupeKey == row.messageId }
+            return UUID.fromString(chat.outboxDao().attempts(item.id).last().packetId)
+        }
+
+        /** The packet the host says this step is about, sent by the other phone. */
+        private fun expectedPacket() = UUID.fromString(requireNotNull(IntFixture.argument("intPacket")))
+
+        /** Polls until the expected packet itself was released as [reason] and acknowledged. */
+        private suspend fun awaitRelease(reason: AckReason) {
+            val transport = transport()
+            val packet = expectedPacket()
+            val disposition = InboundDisposition.Release(reason)
+            poll { seen ->
+                seen.any {
+                    transport.delivered[it.deliveryId] == packet && it.disposition == disposition && it.acknowledged
+                }
+            }
+        }
+
         private fun queue(text: String) {
             val admitted = admit(text)
             assertTrue("send: ${(admitted as? Admission.Rejected)?.error?.code}", admitted is Admission.Accepted)
@@ -306,6 +336,7 @@ class IntLiveTest {
                 )
             }
             texts.forEach { assertEquals(Evidence.ServerAccepted, outgoing(it).evidence) }
+            texts.forEach { IntFixture.report("message_packet", packetOf(it)) }
             if (keep) save(transport.submissions.first().first)
         }
 
@@ -353,8 +384,7 @@ class IntLiveTest {
         /** A packet for an already stored message arrives: released as duplicate, no second row. */
         suspend fun redelivered(texts: List<String>) {
             texts.forEach { assertEquals("stored before the redelivery", 1, incoming(it)) }
-            val duplicate = InboundDisposition.Release(AckReason.Duplicate)
-            poll { seen -> seen.any { it.disposition == duplicate && it.acknowledged } }
+            awaitRelease(AckReason.Duplicate)
             texts.forEach { assertEquals(1, incoming(it)) }
             runtime.drain()
         }
@@ -381,9 +411,11 @@ class IntLiveTest {
         suspend fun replay() {
             val packet = loadState().getJSONObject("packet")
             val headers = packet.getJSONObject("headers")
+            val id = UUID.randomUUID()
+            IntFixture.report("message_packet", id)
             val result = transport().submit(
                 CarrierPacket(
-                    UUID.randomUUID(), UUID.fromString(packet.getString("from")),
+                    id, UUID.fromString(packet.getString("from")),
                     UUID.fromString(packet.getString("to")), packet.getInt("version"), packet.getString("body"),
                     headers.keys().asSequence().associateWith(headers::getString), packet.getInt("ttl"),
                 ),
@@ -398,8 +430,7 @@ class IntLiveTest {
             val contact = contact()
             val blocked = runtime.lifecycle.setBlocked(contact.id, true)
             assertTrue("$blocked", blocked is Admission.Accepted)
-            val rejected = InboundDisposition.Release(AckReason.Rejected)
-            poll { seen -> seen.any { it.disposition == rejected && it.acknowledged } }
+            awaitRelease(AckReason.Rejected)
             assertEquals(0, incoming(text))
             IntFixture.report("cleanup_outstanding", runtime.lifecycle.runCleanup())
             assertEquals("the link is still listed", 0, activeLinks())
@@ -409,10 +440,15 @@ class IntLiveTest {
 
         /** The peer ended the route and this phone has not noticed: the server must refuse. */
         suspend fun refused(text: String) {
+            val transport = transport()
             queue(text)
             runtime.drain()
             val row = outgoing(text)
             IntFixture.report("send_status", "${row.sendStatus}/${row.failureReason}")
+            val packet = packetOf(text)
+            val result = transport.submissions.single { it.first.id == packet }.second
+            // The server answers 403 without a route. A network failure would prove nothing.
+            assertEquals(TransportFailure.Unauthorized, (result as? TransportResult.Failed)?.kind)
             assertEquals(Evidence.Queued, row.evidence)
         }
 

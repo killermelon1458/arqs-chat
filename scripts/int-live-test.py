@@ -45,6 +45,13 @@ class FakeServer:
                 fake.requests.append((self.command, path, key))
                 queue = fake.fail.get((self.command, path))
                 status, apply = queue.pop(0) if queue else (None, True)
+                if status == "truncated":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b"{")
+                    self.close_connection = True
+                    return
                 result = fake.handle(self.command, path, key, body) if apply else (500, None)
                 if status is not None:
                     result = (status, {"detail": "injected"})
@@ -118,6 +125,7 @@ class FakeDevice:
         self.fail_step = None
         self.raise_at = {}
         self.installed = False
+        self.about = []
 
     def act(self, what):
         self.journal.append((self.serial, what))
@@ -151,13 +159,18 @@ class FakeDevice:
         self.act("read " + name)
         return b"arqschat1:" + b"c2VjcmV0" if name == live.PAIRING_OUT else self.files[name]
 
-    def instrument(self, step, texts=(), fault=""):
+    def instrument(self, step, texts=(), fault="", packet=""):
         self.act(step)
+        if packet:
+            self.about.append((step, texts, packet))
+        sent = ""
+        if step in ("send", "replay"):
+            sent = f"INSTRUMENTATION_STATUS: int.message_packet={self.serial}-{step}-{'-'.join(texts)}\n"
         ok = "" if step == self.fail_step else "OK (1 test)\n"
         key = json.loads(self.files[live.CREDENTIAL_FILE])["apiKey"]
         return live.Result(
             f"INSTRUMENTATION_STATUS: int.pid=42\nINSTRUMENTATION_STATUS: int.packet={uuid.uuid4()}\n"
-            f"leak {key} arqschat1:AAAA\n{ok}"
+            f"{sent}leak {key} arqschat1:AAAA\n{ok}"
         )
 
     def hold_and_stop(self, step, texts, output_file):
@@ -186,7 +199,10 @@ class Base(unittest.TestCase):
         return live.Api(self.server.origin, allow_loopback_http=True, timeout=5, **options)
 
     def run_live(self):
-        return live.run_live(self.api(), self.devices, self.apk, self.home, self.lines.append, pause=0)
+        return live.run_live(
+            self.api(), self.devices, self.apk, self.home, self.lines.append, pause=0,
+            package_of=lambda apk: live.PACKAGE,
+        )
 
     def inventory(self):
         (path,) = (self.home / "inventory").glob("*.json")
@@ -226,6 +242,10 @@ class InventoryTest(Base):
                 live.Api(origin)
         self.server.fail[("GET", "/health")] = [(302, True)]
         self.assertEqual(302, self.api().call("GET", "/health")[0])
+
+    def test_truncated_response_is_an_unknown_outcome(self):
+        self.server.fail[("GET", "/health")] = [("truncated", False)]
+        self.assertEqual(0, self.api().call("GET", "/health")[0])
 
     def test_request_budget(self):
         api = self.api(budget=1)
@@ -267,6 +287,22 @@ class CleanupTest(Base):
             self.run_live()
         self.assertEqual(0, self.cleanup())
         self.assertEqual({}, self.server.nodes)
+
+    def test_an_identity_that_cannot_be_inspected_is_not_deleted(self):
+        for path, status in (("/links", 500), ("/links", 403), ("/inbox", 500)):
+            with self.subTest(path=path, status=status):
+                self.server.nodes.clear()
+                directory = self.home / f"inventory-{path[1:]}-{status}"
+                inventory = live.Inventory.create(directory, "r1", {}, self.server.origin)
+                for suffix in "ab":
+                    live.register(self.api(), inventory, "arqs-chat-netq-r1-" + suffix)
+                first = inventory.secrets()[0]
+                self.server.fail[("GET", path)] = [(status, False)] * (3 if status >= 500 else 1)
+                self.assertFalse(live.cleanup_server(self.api(), inventory, self.lines.append, pause=0))
+                self.assertEqual([first], list(self.server.nodes))
+                self.assertEqual("outstanding", live.Inventory.load(inventory.path).data["state"])
+                self.assertTrue(live.cleanup_server(self.api(), inventory, self.lines.append, pause=0))
+                self.assertEqual({}, self.server.nodes)
 
     def test_lost_deletion_response_is_verified_by_the_rejected_key(self):
         inventory = self.registered()
@@ -314,6 +350,34 @@ class RunTest(Base):
         self.assertEqual(2, self.inventory().data["link_codes_requested"])
         self.assertEqual(1, self.journal.count(("A", "clear")))
 
+    def test_redelivery_and_block_name_the_packet_they_are_about(self):
+        self.assertEqual(0, self.run_live(), "\n".join(self.lines))
+        self.assertEqual(
+            [
+                ("redelivered", ("m3",), "A-send-m3"), ("redelivered", ("m1",), "A-replay-"),
+                ("redelivered", ("k1",), "A-send-k1"), ("block", ("x1",), "A-send-x1"),
+            ],
+            self.devices["b"].about,
+        )
+
+    def test_another_apk_is_refused_before_anything(self):
+        with self.assertRaisesRegex(live.Failure, "not the test package"):
+            live.run_live(
+                self.api(), self.devices, self.apk, self.home, self.lines.append,
+                package_of=lambda apk: "us.voidpoint.arqs.chat",
+            )
+        self.assertEqual(([], []), (self.journal, self.server.requests))
+
+    def test_dead_output_does_not_stop_the_cleanup(self):
+        def dead(line):
+            raise BrokenPipeError()
+
+        status = live.run_live(
+            self.api(), self.devices, self.apk, self.home, dead, pause=0, package_of=lambda apk: live.PACKAGE,
+        )
+        self.assertEqual(0, status)
+        self.assert_cleaned()
+
     def test_run_as_failure_creates_nothing_on_the_server(self):
         self.devices["a"].raise_at["write int-live-probe"] = live.Failure("run-as")
         self.assertEqual(1, self.run_live())
@@ -328,11 +392,11 @@ class RunTest(Base):
         self.assert_cleaned()
 
     def test_link_left_by_a_failed_round_is_revoked_before_the_next(self):
-        def instrument(step, texts=(), fault="", original=self.devices["b"].instrument):
+        def instrument(step, texts=(), fault="", packet="", original=self.devices["b"].instrument):
             if step == "respond" and not self.server.links:
                 self.server.link(*self.server.endpoints())
                 self.devices["b"].fail_step = "block"
-            return original(step, texts, fault)
+            return original(step, texts, fault, packet)
 
         self.devices["b"].instrument = instrument
         self.assertEqual(1, self.run_live())
