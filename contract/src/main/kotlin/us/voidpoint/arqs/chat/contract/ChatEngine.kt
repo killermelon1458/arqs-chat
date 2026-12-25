@@ -80,6 +80,8 @@ data class ConversationSummary(
     val route: Route,
     val draft: Draft?,
     val outgoingEvidence: Evidence?,
+    /** The contact's build has said that it can receive files. */
+    val acceptsFiles: Boolean = false,
 )
 
 data class ContactView(
@@ -109,6 +111,37 @@ data class Message(
     val sendStatus: SendStatus?,
     val retryable: Boolean = false,
     val error: ChatError? = null,
+    /** Set for a file; [text] is then its name. */
+    val attachment: Attachment? = null,
+)
+
+/** Why a file was not kept, or why its recipient refused it. */
+enum class FileRefusal { NoSpace, Quota }
+
+/**
+ * A file of a message. [name] and [mediaType] are sanitized but untrusted. [available] is true when
+ * the bytes are stored here.
+ */
+data class Attachment(
+    val name: String,
+    val mediaType: String,
+    val size: Long,
+    val available: Boolean,
+    val refusal: FileRefusal? = null,
+)
+
+/** Which input set the largest file that can be sent. */
+enum class FileLimitCause { PacketLimit, Memory, Storage }
+
+data class FileAllowance(val maxBytes: Long, val cause: FileLimitCause)
+
+/** [bytes] are sent unchanged. */
+class SendFile(
+    val requestId: UUID,
+    val conversation: ConversationId,
+    val name: String,
+    val mediaType: String,
+    val bytes: ByteArray,
 )
 
 data class Draft(val text: String, val replyTo: MessageId?)
@@ -195,7 +228,15 @@ interface ChatEngine {
     /** The bytes of a stored local picture, or null when it cannot be read. */
     suspend fun avatar(ref: AvatarRef): ByteArray? = null
     suspend fun send(action: SendText): Admission<MessageId>
+    /** The largest file of this name and type that can be sent now. */
+    suspend fun fileAllowance(conversation: ConversationId, name: String, mediaType: String): Admission<FileAllowance> =
+        unsupported()
+    suspend fun sendFile(action: SendFile): Admission<MessageId> = unsupported()
+    /** The stored bytes of a file message, or null when there are none. */
+    suspend fun fileBytes(conversation: ConversationId, message: MessageId): ByteArray? = null
     suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
     suspend fun exportPairing(id: SessionId): Admission<PairingBytes>
     suspend fun <T> submit(command: Command<T>): Admission<T>
 }
+
+private fun unsupported() = Admission.Rejected(ChatError(ErrorCode.Unsupported, false, NextAction.None))

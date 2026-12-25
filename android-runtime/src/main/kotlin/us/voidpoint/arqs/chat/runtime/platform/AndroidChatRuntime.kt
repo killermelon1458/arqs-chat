@@ -11,6 +11,8 @@ import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.storage.ChatDatabase
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_1_2
+import us.voidpoint.arqs.chat.runtime.files.AndroidStorageSpace
 import us.voidpoint.arqs.e2ee.android.AndroidE2eeClock
 import us.voidpoint.arqs.e2ee.android.AndroidKeystoreKeyProtector
 
@@ -27,7 +29,8 @@ object AndroidChatRuntime {
         transports: TransportFactory = TransportFactory.Arqs,
     ): RuntimeDependencies {
         val app = context.applicationContext
-        val chat = ChatStore(Room.databaseBuilder(app, ChatDatabase::class.java, ChatDatabase.DATABASE_NAME).build())
+        val chat = ChatStore(Room.databaseBuilder(app, ChatDatabase::class.java, ChatDatabase.DATABASE_NAME)
+            .addMigrations(MIGRATION_1_2).build())
         val protector = AndroidKeystoreKeyProtector.create(app)
         val store = ChatE2eeSecurityStore(chat)
         val clock = AndroidE2eeClock.create(app)
@@ -46,6 +49,8 @@ object AndroidChatRuntime {
             retries = PreferenceRetryLedger(app),
             scheduler = AndroidWorkScheduler(app),
             picturesDirectory = File(app.noBackupFilesDir, "pictures"),
+            filesDirectory = File(app.noBackupFilesDir, "files"),
+            storageSpace = AndroidStorageSpace(app),
             transports = transports,
         )
     }

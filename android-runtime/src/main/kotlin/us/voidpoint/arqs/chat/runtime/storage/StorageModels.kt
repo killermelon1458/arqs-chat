@@ -97,9 +97,12 @@ enum class OutboxState {
     Terminal,
 }
 
+/** The refusal kinds reuse this durable intent for a file cancel reply. */
 enum class ReceiptKind {
     Delivered,
     Read,
+    RefusedNoSpace,
+    RefusedQuota,
 }
 
 enum class ReceiptState {
@@ -182,6 +185,10 @@ data class ContactEntity(
     val createdAtMs: Long,
     val updatedAtMs: Long,
     val retiredAtMs: Long?,
+    /** Comma-separated features the peer advertised; null until it advertised any. */
+    val features: String? = null,
+    /** A picture received from the peer; the user's own choice in [avatarRef] wins over it. */
+    val receivedAvatarRef: String? = null,
 )
 
 @Entity(
@@ -427,4 +434,27 @@ data class HeldQuarantineEntity(
 data class QuarantineStatsEntity(
     val count: Int,
     val bytes: Int,
+)
+/**
+ * The file of a `file.v1` message, keyed like the message. [localName] is a random name in app
+ * storage, null when the file was not kept; [refusal] is then why.
+ */
+@Entity(
+    tableName = "file_transfer",
+    primaryKeys = ["recipientIdentityId", "senderIdentityId", "messageId"],
+    indices = [Index(value = ["conversationId"])],
+)
+data class FileTransferEntity(
+    val recipientIdentityId: String,
+    val senderIdentityId: String,
+    val messageId: String,
+    val conversationId: String,
+    val relationshipId: String,
+    val name: String,
+    val mediaType: String,
+    val size: Long,
+    val sha256: String,
+    val localName: String?,
+    val refusal: String?,
+    val createdAtMs: Long,
 )

@@ -32,6 +32,7 @@ android {
 
 dependencies {
     api(project(":core"))
+    api(project(":files"))
     testImplementation("junit:junit:4.13.2")
     if (withLibraries) {
         implementation("us.voidpoint.arqs:arqs-kotlin:0.1.1")

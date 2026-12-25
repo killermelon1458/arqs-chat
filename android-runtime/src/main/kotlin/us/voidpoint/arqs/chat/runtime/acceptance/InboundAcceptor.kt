@@ -14,6 +14,13 @@ import us.voidpoint.arqs.chat.core.ports.ChatContent
 import us.voidpoint.arqs.chat.core.ports.ChatEvent
 import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
+import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
+import us.voidpoint.arqs.chat.core.ports.isFileFrame
+import us.voidpoint.arqs.chat.files.FileFrame
+import us.voidpoint.arqs.chat.files.FileLimits
+import us.voidpoint.arqs.chat.runtime.files.LocalFiles
+import us.voidpoint.arqs.chat.runtime.files.StorageSpace
+import us.voidpoint.arqs.chat.runtime.files.isNoSpace
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.runtime.pairing.isRoutePayload
@@ -22,6 +29,7 @@ import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.FileTransferEntity
 import us.voidpoint.arqs.chat.runtime.storage.IdentityStatus
 import us.voidpoint.arqs.chat.runtime.storage.IncomingMessage
 import us.voidpoint.arqs.chat.runtime.storage.MessageInsertion
@@ -38,7 +46,9 @@ import us.voidpoint.arqs.e2ee.ErrorCategory
 import us.voidpoint.arqs.e2ee.OpenResult
 import us.voidpoint.arqs.e2ee.ReceiveOutcome
 import us.voidpoint.arqs.e2ee.VerifiedMessage
+import java.io.IOException
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.UUID
 
 /** The owner requires deferred ciphertext to outlive the seven-day packet TTL. */
@@ -96,7 +106,17 @@ class InboundAcceptor(
     private val nowMs: () -> Long = System::currentTimeMillis,
     /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
     private val onPeerTraffic: (relationshipId: String) -> Unit = {},
+    /** Where received files are kept; without it a file has no app effect. */
+    private val files: LocalFiles? = null,
+    private val storageSpace: StorageSpace = StorageSpace.Volume,
+    private val limits: FileLimits = FileLimits(),
+    /** A peer refused a file of ours. Called inside the acceptance transaction. */
+    private val onFileRefused: (peer: String, messageId: UUID, reason: ChatContent.FileCancel.Reason) -> Unit =
+        { _, _, _ -> },
 ) : InboundAcceptance {
+
+    /** Recent refusal replies per peer, for their rate limit. */
+    private val refusals = HashMap<String, ArrayDeque<Long>>()
 
     private var identityLost = false
     private val ledger = DeferredLedger(store, nowMs)
@@ -468,12 +488,18 @@ class InboundAcceptor(
             is Admission.Refused -> throw admission.failure
         }
         val payload = message.payload()
+        if (isFileFrame(payload)) {
+            applyFile(local, contact, message.relationshipId.toHex(), payload)
+            return
+        }
         // Unsupported or invalid content has no app effect; the replay record is its disposition.
         val event = decode(payload) ?: return
         when (val content = event.content) {
             is ChatContent.Text -> applyText(local, contact, event, content, hex(payload))
             is ChatContent.Receipt -> applyReceipt(local, contact, content)
-            is ChatContent.Profile -> applyProfile(contact, content)
+            is ChatContent.Profile -> applyProfile(learnFeatures(contact, content.features), content)
+            is ChatContent.Features -> learnFeatures(contact, content.features)
+            is ChatContent.FileCancel -> onFileRefused(sender, content.transferId, content.reason)
         }
     }
 
@@ -575,13 +601,7 @@ class InboundAcceptor(
         )
         when (insertion) {
             is MessageInsertion.Inserted -> {
-                val dao = store.installationDao()
-                val conversation = checkNotNull(dao.conversation(contact.conversationId))
-                dao.updateConversation(
-                    conversation.copy(
-                        unreadCount = conversation.unreadCount + 1, lastMessageAtMs = now, updatedAtMs = now,
-                    ),
-                )
+                countUnread(contact, now)
                 armDeliveryReceipt(sender, id, contact.conversationId)
             }
             // Same logical message under a new envelope (e.g. resealed after repair).
@@ -589,6 +609,119 @@ class InboundAcceptor(
             // A deleted message stays deleted; conflicting content never replaces the original.
             is MessageInsertion.Tombstoned, is MessageInsertion.Conflict -> Unit
         }
+    }
+
+    private fun countUnread(contact: ContactEntity, now: Long) {
+        val dao = store.installationDao()
+        val conversation = checkNotNull(dao.conversation(contact.conversationId))
+        dao.updateConversation(
+            conversation.copy(
+                unreadCount = conversation.unreadCount + 1, lastMessageAtMs = now, updatedAtMs = now,
+            ),
+        )
+    }
+
+    /**
+     * A single-packet file. Deduplication is decided first, so a duplicate never counts against
+     * space or quota. A file that cannot be kept is a final answer: a failed history row, a cancel
+     * reply and no delivery receipt. Only a row refused earlier is ever filled by a later copy.
+     */
+    private fun applyFile(local: String, contact: ContactEntity, relationshipId: String, payload: ByteArray) {
+        val files = files ?: return
+        val file = FileFrame.decode(payload) ?: return
+        val sender = contact.identityOrThrow()
+        val id = file.transferId.toString()
+        val digest = hex(payload)
+        val messages = store.messageDao()
+        if (messages.tombstone(local, sender, id) != null) return
+        val existing = messages.dedup(local, sender, id)
+        // Conflicting content never replaces the original.
+        if (existing != null && existing.contentDigest != digest) return
+        if (existing != null && store.fileDao().file(local, sender, id)?.refusal == null) {
+            armDeliveryReceipt(sender, id, contact.conversationId)
+            return
+        }
+        var localName: String? = null
+        var refusal = refusalFor(local, sender, file.content.size.toLong())
+        if (refusal == null) {
+            try {
+                localName = files.write(file.content)
+            } catch (e: IOException) {
+                if (!e.isNoSpace()) throw e // transient: the transaction rolls back and the packet stays
+                refusal = ReceiptKind.RefusedNoSpace
+            }
+        }
+        val now = nowMs()
+        if (existing == null) {
+            val insertion = store.insertMessageIfAbsent(
+                local,
+                IncomingMessage(
+                    messageId = id, conversationId = contact.conversationId, senderIdentityId = sender,
+                    direction = Direction.Incoming, contentType = FILE_CONTENT, content = file.name,
+                    contentDigest = digest, replyToId = null,
+                    senderTimestampMs = epochMillis(file.createdAt), evidence = Evidence.PeerAccepted,
+                    sendStatus = null, retryable = false, failureReason = refusal?.name,
+                    acceptedAtMs = now, updatedAtMs = now,
+                ),
+            )
+            check(insertion is MessageInsertion.Inserted)
+            countUnread(contact, now)
+        } else if (refusal == null) {
+            messages.message(local, sender, id)?.let {
+                messages.updateMessage(it.copy(failureReason = null, updatedAtMs = now))
+            }
+        }
+        store.fileDao().save(
+            FileTransferEntity(
+                local, sender, id, contact.conversationId, relationshipId, file.name, file.mediaType,
+                file.content.size.toLong(), file.sha256, localName, refusal?.name, now,
+            ),
+        )
+        if (refusal == null) {
+            armDeliveryReceipt(sender, id, contact.conversationId)
+        } else {
+            armRefusal(refusal, sender, id, contact.conversationId)
+        }
+    }
+
+    private fun refusalFor(local: String, sender: String, size: Long): ReceiptKind? {
+        val dao = store.fileDao()
+        return when {
+            size > storageSpace.availableForFiles(checkNotNull(files).directory) -> ReceiptKind.RefusedNoSpace
+            dao.storedFrom(local, sender) + size > FileLimits.AUTO_ACCEPT_BYTES_PER_CONTACT ||
+                dao.storedIncoming(local) + size > FileLimits.AUTO_ACCEPT_BYTES_TOTAL -> ReceiptKind.RefusedQuota
+            else -> null
+        }
+    }
+
+    /** A cancel reply, at most [FileLimits.REFUSALS_PER_MINUTE] a minute to one peer. */
+    private fun armRefusal(kind: ReceiptKind, peer: String, messageId: String, conversationId: String) {
+        val now = nowMs()
+        val times = refusals.getOrPut(peer) { ArrayDeque() }
+        while (times.isNotEmpty() && times.first() <= now - MINUTE_MS) times.removeFirst()
+        if (times.size >= FileLimits.REFUSALS_PER_MINUTE) return
+        times.addLast(now)
+        armReply(kind, peer, messageId, conversationId)
+    }
+
+    /**
+     * Features are kept from any authenticated profile, whatever happens to its name. When first
+     * learned, the own revision is bumped: a contact that was on an older build then ignored what
+     * our profile advertised, so it is sent again. Returns the contact as it is now.
+     */
+    private fun learnFeatures(contact: ContactEntity, features: List<String>): ContactEntity {
+        if (features.isEmpty()) return contact
+        val joined = features.distinct().sorted().joinToString(",")
+        if (contact.features == joined) return contact
+        val dao = store.installationDao()
+        val updated = contact.copy(features = joined)
+        dao.updateContact(updated)
+        if (contact.features == null) {
+            dao.installation()?.let {
+                dao.updateInstallation(it.copy(displayNameRevision = it.displayNameRevision + 1))
+            }
+        }
+        return updated
     }
 
     /**
@@ -646,8 +779,22 @@ class InboundAcceptor(
             } else {
                 val contact = admission.contact
                 val payload = message.payload()
-                val event = decode(payload)
-                if (event != null && event.content is ChatContent.Text) {
+                val file = if (isFileFrame(payload)) FileFrame.decode(payload) else null
+                val event = if (file == null) decode(payload) else null
+                if (file != null) {
+                    val id = file.transferId.toString()
+                    val messages = store.messageDao()
+                    if (messages.tombstone(local, sender, id) == null &&
+                        messages.dedup(local, sender, id)?.contentDigest == hex(payload)
+                    ) {
+                        val refused = store.fileDao().file(local, sender, id)?.refusal
+                        if (refused == null) {
+                            armDeliveryReceipt(sender, id, contact.conversationId)
+                        } else {
+                            armRefusal(ReceiptKind.valueOf(refused), sender, id, contact.conversationId)
+                        }
+                    }
+                } else if (event != null && event.content is ChatContent.Text) {
                     val id = event.id.toString()
                     val messages = store.messageDao()
                     if (messages.tombstone(local, sender, id) == null &&
@@ -664,11 +811,12 @@ class InboundAcceptor(
      * One delivery intent per (peer the receipt goes to, message). A finished intent is re-armed at
      * most once per suppression window; pending, sending and terminal intents are left alone.
      */
-    private fun armDeliveryReceipt(peer: String, messageId: String, conversationId: String) {
+    private fun armDeliveryReceipt(peer: String, messageId: String, conversationId: String) =
+        armReply(ReceiptKind.Delivered, peer, messageId, conversationId)
+
+    private fun armReply(kind: ReceiptKind, peer: String, messageId: String, conversationId: String) {
         val now = nowMs()
-        val intent = store.recordReceiptIntentIfAbsent(
-            store.newId(), peer, ReceiptKind.Delivered, messageId, conversationId, now,
-        )
+        val intent = store.recordReceiptIntentIfAbsent(store.newId(), peer, kind, messageId, conversationId, now)
         val finished = intent.state == ReceiptState.Sent || intent.state == ReceiptState.Failed
         if (finished && now - intent.updatedAtMs >= RECEIPT_REARM_SUPPRESSION_MS) {
             store.outboxDao().updateReceiptIntent(
@@ -718,14 +866,16 @@ class InboundAcceptor(
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     /** Remote time is advisory and may be far outside the millisecond range; clamp instead of failing. */
-    private fun epochMillis(event: ChatEvent): Long =
-        event.createdAt.epochSecond.coerceIn(-MAX_EPOCH_SECONDS, MAX_EPOCH_SECONDS) * 1000 +
-            event.createdAt.nano / 1_000_000
+    private fun epochMillis(event: ChatEvent): Long = epochMillis(event.createdAt)
+
+    private fun epochMillis(time: Instant): Long =
+        time.epochSecond.coerceIn(-MAX_EPOCH_SECONDS, MAX_EPOCH_SECONDS) * 1000 + time.nano / 1_000_000
 
     companion object {
         const val RECEIPT_REARM_SUPPRESSION_MS: Long = 60_000
 
         private const val TEXT_TYPE = "text.v1"
+        private const val MINUTE_MS = 60_000L
         private const val MAX_EPOCH_SECONDS = Long.MAX_VALUE / 1000 - 1
         private val CODEC_LIMITS = CodecLimits(maxBytes = 262_144, maxDepth = 8)
     }

@@ -8,7 +8,16 @@ sealed interface ChatContent {
     data class Receipt(val forMessageId: UUID, val kind: Kind) : ChatContent {
         enum class Kind { Delivered, Read }
     }
-    data class Profile(val revision: Long, val displayName: String) : ChatContent
+    data class Profile(val revision: Long, val displayName: String, val features: List<String> = emptyList()) :
+        ChatContent
+
+    /** The features of a sender that has no name to publish. */
+    data class Features(val features: List<String>) : ChatContent
+
+    /** The recipient of a file says it will not keep it. */
+    data class FileCancel(val transferId: UUID, val reason: Reason) : ChatContent {
+        enum class Reason(val wire: String) { NoSpace("no_space"), Quota("quota"), Cancelled("cancelled") }
+    }
 }
 
 data class ChatEvent(val id: UUID, val createdAt: Instant, val content: ChatContent)
@@ -27,3 +36,12 @@ interface ChatCodec {
     fun encode(event: ChatEvent, limits: CodecLimits): CodecResult<ByteArray>
     fun decode(bytes: ByteArray, limits: CodecLimits): CodecResult<ChatEvent>
 }
+
+/** Features this build advertises to its contacts. */
+val CHAT_FEATURES: List<String> = listOf("file1")
+
+/** Start of every binary application payload; JSON events start with `{`. */
+private val FILE_FRAME_MAGIC = byteArrayOf(0, 'A'.code.toByte(), 'C'.code.toByte(), 'F'.code.toByte())
+
+fun isFileFrame(payload: ByteArray): Boolean =
+    payload.size >= FILE_FRAME_MAGIC.size && FILE_FRAME_MAGIC.indices.all { payload[it] == FILE_FRAME_MAGIC[it] }

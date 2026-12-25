@@ -15,6 +15,9 @@ import us.voidpoint.arqs.chat.core.outbound.PacketOrigin
 import us.voidpoint.arqs.chat.core.outbound.PathResult
 import us.voidpoint.arqs.chat.core.outbound.ReceiptProgress
 import us.voidpoint.arqs.chat.core.outbound.ReceiptRequest
+import us.voidpoint.arqs.chat.core.outbound.ReplyIntent
+import us.voidpoint.arqs.chat.core.ports.isFileFrame
+import us.voidpoint.arqs.chat.runtime.files.LocalFiles
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence as StoredEvidence
@@ -32,8 +35,6 @@ import us.voidpoint.arqs.chat.runtime.storage.SendStatus as StoredStatus
 import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import us.voidpoint.arqs.chat.runtime.storage.Trust
 
-private const val TEXT_TYPE = "text.v1"
-
 /**
  * [OutboundStore] over the shared Room database. [localIdentity] is the local full identity in
  * hex, the sender scope of every outgoing message. Calls block; keep them off the main thread.
@@ -41,6 +42,8 @@ private const val TEXT_TYPE = "text.v1"
 class RoomOutboundStore(
     private val chat: ChatStore,
     private val localIdentity: () -> String,
+    /** Keeps file payloads and their envelopes out of rows; rows hold references instead. */
+    private val files: LocalFiles? = null,
 ) : OutboundStore {
     private val app get() = chat.installationDao()
     private val messages get() = chat.messageDao()
@@ -86,6 +89,7 @@ class RoomOutboundStore(
                 failure = it.failureReason,
                 createdAtMs = it.acceptedAtMs,
                 updatedAtMs = it.updatedAtMs,
+                contentType = it.contentType,
             )
         }
 
@@ -100,7 +104,7 @@ class RoomOutboundStore(
                 conversationId = message.conversationId.toString(),
                 senderIdentityId = localIdentity(),
                 direction = Direction.Outgoing,
-                contentType = TEXT_TYPE,
+                contentType = message.contentType,
                 content = message.text,
                 contentDigest = message.digest,
                 replyToId = message.replyTo?.toString(),
@@ -141,10 +145,23 @@ class RoomOutboundStore(
     override fun items(recipient: String, kind: OutboundKind): List<OutboundItem> =
         outbox.outboxFor(recipient, kind.name).map { it.toItem() }
 
-    override fun insertItem(item: OutboundItem) = outbox.insertOutbox(item.toEntity())
+    override fun insertItem(item: OutboundItem) {
+        val row = item.toEntity()
+        val payload = item.payload
+        outbox.insertOutbox(
+            if (files != null && payload != null && isFileFrame(payload)) {
+                row.copy(payload = files.reference(payload))
+            } else {
+                row
+            },
+        )
+    }
 
+    /** A payload never changes, so a row keeps its stored form until the payload is dropped. */
     override fun updateItem(item: OutboundItem) {
-        check(outbox.updateOutbox(item.toEntity()) == 1)
+        val row = item.toEntity()
+        val stored = outbox.outbox(item.id)?.payload
+        check(outbox.updateOutbox(if (row.payload == null) row else row.copy(payload = stored)) == 1)
     }
 
     override fun runnable(nowMs: Long, limit: Int): List<String> =
@@ -163,7 +180,7 @@ class RoomOutboundStore(
             itemId = it.outboxId,
             number = it.attemptNumber,
             packetId = UUID.fromString(it.packetId),
-            envelope = it.envelope,
+            envelope = resolve(it.envelope),
             request = it.serializedSubmission,
             origin = PacketOrigin.valueOf(it.origin),
             requestedTtlSeconds = it.requestedTtlSeconds,
@@ -180,10 +197,21 @@ class RoomOutboundStore(
         )
     }
 
-    override fun insertPacket(packet: OutboundPacket) = outbox.insertAttempt(packet.toEntity())
+    override fun insertPacket(packet: OutboundPacket) {
+        val row = packet.toEntity()
+        val payload = outbox.outbox(packet.itemId)?.payload
+        outbox.insertAttempt(
+            if (files != null && payload != null && files.isReference(payload)) {
+                row.copy(envelope = files.reference(packet.envelope))
+            } else {
+                row
+            },
+        )
+    }
 
     override fun updatePacket(packet: OutboundPacket) {
-        check(outbox.updateAttempt(packet.toEntity()) == 1)
+        val stored = checkNotNull(outbox.attempt(packet.itemId, packet.number))
+        check(outbox.updateAttempt(packet.toEntity().copy(envelope = stored.envelope)) == 1)
     }
 
     override fun rateTimesSince(sinceMs: Long): List<Long> =
@@ -202,7 +230,7 @@ class RoomOutboundStore(
                 recipient = it.recipientIdentityId,
                 conversationId = conversationId,
                 targetMessageId = target,
-                read = it.kind == ReceiptKind.Read,
+                intent = ReplyIntent.valueOf(it.kind.name),
                 createdAtMs = it.createdAtMs,
             )
         }
@@ -218,11 +246,17 @@ class RoomOutboundStore(
         )
     }
 
-    override fun settleReceipt(recipient: String, read: Boolean, targetMessageId: UUID, progress: ReceiptProgress) {
-        val kind = if (read) ReceiptKind.Read else ReceiptKind.Delivered
-        val intent = outbox.receiptIntentFor(recipient, kind.name, targetMessageId.toString()) ?: return
-        if (intent.state == ReceiptState.Sending) setReceipt(intent.id, progress, null, null)
+    override fun settleReceipt(
+        recipient: String, intent: ReplyIntent, targetMessageId: UUID, progress: ReceiptProgress,
+    ) {
+        val kind = ReceiptKind.valueOf(intent.name)
+        val row = outbox.receiptIntentFor(recipient, kind.name, targetMessageId.toString()) ?: return
+        if (row.state == ReceiptState.Sending) setReceipt(row.id, progress, null, null)
     }
+
+    /** Empty for a swept file of a finished item, whose bytes nothing reads. */
+    private fun resolve(value: ByteArray): ByteArray =
+        if (files == null) value else files.resolve(value) ?: ByteArray(0)
 
     private fun entity(recipient: String, id: UUID): MessageEntity? =
         messages.message(recipient, localIdentity(), id.toString())
@@ -244,7 +278,7 @@ class RoomOutboundStore(
         relationshipId = checkNotNull(relationshipId),
         generation = generation,
         key = dedupeKey,
-        payload = payload,
+        payload = payload?.let(::resolve),
         state = OutboundState.valueOf(state.name),
         submissions = attemptCount,
         nextAttemptAtMs = nextAttemptAtMs,

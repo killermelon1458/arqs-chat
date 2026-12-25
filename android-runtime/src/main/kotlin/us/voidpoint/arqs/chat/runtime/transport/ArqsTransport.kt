@@ -288,7 +288,9 @@ private fun ARQSError.toTransportFailure(): TransportFailure = when (this) {
         }
         401, 403 -> TransportFailure.Unauthorized
         404 -> TransportFailure.NotFound
-        409 -> TransportFailure.Conflict
+        // A queue or storage cap clears; a packet ID conflict does not.
+        409 -> if (detail?.toString()?.contains("cap reached") == true) TransportFailure.RateLimited
+        else TransportFailure.Conflict
         413 -> TransportFailure.Oversize
         429 -> TransportFailure.RateLimited
         in 500..599 -> TransportFailure.Temporary

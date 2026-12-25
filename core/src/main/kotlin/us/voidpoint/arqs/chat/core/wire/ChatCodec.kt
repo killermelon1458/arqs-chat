@@ -21,6 +21,8 @@ private val UTF8 = StandardCharsets.UTF_8
 private val JSON_WHITESPACE = setOf(' ', '\t', '\n', '\r')
 private val HEX = "0123456789abcdef"
 private const val MAX_NESTING = 64
+private const val MAX_FEATURES = 16
+private val FEATURE = Regex("[a-z0-9]{1,32}")
 
 class ChatCodecImpl : ChatCodec {
     override fun encode(event: ChatEvent, limits: CodecLimits): CodecResult<ByteArray> {
@@ -102,6 +104,20 @@ class ChatCodecImpl : ChatCodec {
                 writeField(sb, "display_name")
                 sb.append(':')
                 writeString(sb, content.displayName)
+                if (content.features.isNotEmpty()) {
+                    sb.append(',')
+                    writeFeatures(sb, content.features)
+                }
+            }
+            is ChatContent.Features -> writeFeatures(sb, content.features)
+            is ChatContent.FileCancel -> {
+                writeField(sb, "transfer_id")
+                sb.append(':')
+                writeString(sb, content.transferId.toString())
+                sb.append(',')
+                writeField(sb, "reason")
+                sb.append(':')
+                writeString(sb, content.reason.wire)
             }
         }
         sb.append('}')
@@ -113,6 +129,25 @@ class ChatCodecImpl : ChatCodec {
         is ChatContent.Text -> "text.v1"
         is ChatContent.Receipt -> if (content.kind == ChatContent.Receipt.Kind.Delivered) "receipt.delivered.v1" else "receipt.read.v1"
         is ChatContent.Profile -> "profile.v1"
+        is ChatContent.Features -> "features.v1"
+        is ChatContent.FileCancel -> "file.cancel.v1"
+    }
+
+    private fun writeFeatures(sb: StringBuilder, features: List<String>) {
+        writeField(sb, "features")
+        sb.append(":[")
+        features.forEachIndexed { index, feature ->
+            if (index > 0) sb.append(',')
+            writeString(sb, feature)
+        }
+        sb.append(']')
+    }
+
+    /** Ignorable: anything that is not a short list of short tokens is treated as absent. */
+    private fun features(value: Json?): List<String> {
+        val list = (value as? Json.Arr)?.list ?: return emptyList()
+        if (list.size > MAX_FEATURES) return emptyList()
+        return list.mapNotNull { (it as? Json.Str)?.value?.takeIf(FEATURE::matches) }
     }
 
     private fun validateContent(content: ChatContent) {
@@ -123,7 +158,11 @@ class ChatCodecImpl : ChatCodec {
                 if (content.displayName.length !in 1..256) throw CodecFailure(CodecError.Invalid)
                 if (utf8ByteCount(content.displayName) > 256) throw CodecFailure(CodecError.Invalid)
             }
-            is ChatContent.Receipt -> Unit
+            is ChatContent.Receipt, is ChatContent.FileCancel -> Unit
+            is ChatContent.Features ->
+                if (content.features.size !in 1..MAX_FEATURES || !content.features.all(FEATURE::matches)) {
+                    throw CodecFailure(CodecError.Invalid)
+                }
         }
     }
 
@@ -165,7 +204,19 @@ class ChatCodecImpl : ChatCodec {
                 val displayName = stringMember(content.entries, "display_name") ?: throw CodecFailure(CodecError.Invalid)
                 if (displayName.isEmpty()) throw CodecFailure(CodecError.Invalid)
                 if (utf8ByteCount(displayName) > 256) throw CodecFailure(CodecError.Invalid)
-                ChatEvent(id, createdAt, ChatContent.Profile(revision, displayName))
+                ChatEvent(id, createdAt, ChatContent.Profile(revision, displayName, features(content.entries["features"])))
+            }
+            "features.v1" -> {
+                val list = features(content.entries["features"])
+                if (list.isEmpty()) throw CodecFailure(CodecError.Invalid)
+                ChatEvent(id, createdAt, ChatContent.Features(list))
+            }
+            "file.cancel.v1" -> {
+                val transfer = uuidMember(content.entries, "transfer_id") ?: throw CodecFailure(CodecError.Invalid)
+                val wire = stringMember(content.entries, "reason")
+                val reason = ChatContent.FileCancel.Reason.entries.firstOrNull { it.wire == wire }
+                    ?: throw CodecFailure(CodecError.Invalid)
+                ChatEvent(id, createdAt, ChatContent.FileCancel(transfer, reason))
             }
             else -> throw CodecFailure(CodecError.Unsupported)
         }
@@ -445,3 +496,42 @@ private class Parser(private val source: String, private val maxDepth: Int) {
 }
 
 fun createChatCodec(): ChatCodec = ChatCodecImpl()
+
+/** A compact UTF-8 JSON object of string members, escaped as the event codec does. */
+fun encodeFlatObject(members: Map<String, String>): ByteArray {
+    val sb = StringBuilder("{")
+    members.entries.forEachIndexed { index, (key, value) ->
+        if (index > 0) sb.append(',')
+        appendString(sb, key)
+        sb.append(':')
+        appendString(sb, value)
+    }
+    return sb.append('}').toString().toByteArray(UTF8)
+}
+
+/** Strict parse of an object whose members are all strings; null for anything else. */
+fun parseFlatObject(bytes: ByteArray): Map<String, String>? = try {
+    val text = UTF8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes)).toString()
+    (Parser(text, 2).parse() as? Json.Obj)?.entries
+        ?.let { entries -> entries.mapValues { (it.value as? Json.Str)?.value ?: return null } }
+} catch (_: CodecFailure) {
+    null
+} catch (_: CharacterCodingException) {
+    null
+}
+
+private fun appendString(sb: StringBuilder, value: String) {
+    sb.append('"')
+    for (ch in value) {
+        when {
+            ch == '"' -> sb.append("\\\"")
+            ch == '\\' -> sb.append("\\\\")
+            ch.code <= 0x1F -> sb.append("\\u00").append(HEX[ch.code shr 4]).append(HEX[ch.code and 0xF])
+            else -> sb.append(ch)
+        }
+    }
+    sb.append('"')
+}

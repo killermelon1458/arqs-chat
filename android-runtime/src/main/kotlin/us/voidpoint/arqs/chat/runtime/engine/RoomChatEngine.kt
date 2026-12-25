@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
 import java.net.URI
+import java.time.Instant
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +24,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.core.lifecycle.MAX_NAME_BYTES
+import us.voidpoint.arqs.chat.files.FileFrame
+import us.voidpoint.arqs.chat.files.FileNames
+import us.voidpoint.arqs.chat.files.LimitCause
+import us.voidpoint.arqs.chat.files.SingleFile
+import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
+import us.voidpoint.arqs.chat.runtime.storage.FileTransferEntity
 import us.voidpoint.arqs.chat.runtime.pairing.LostKeyConsequence
 import us.voidpoint.arqs.chat.runtime.pairing.PairingCoordinator
 import us.voidpoint.arqs.chat.runtime.pairing.PairingRecovery
@@ -58,7 +65,7 @@ fun interface Enroller {
 }
 
 private val SNAPSHOT_TABLES = arrayOf(
-    "installation", "contact", "conversation", "message", "server", "route", "cleanup_task",
+    "installation", "contact", "conversation", "message", "file_transfer", "server", "route", "cleanup_task",
 )
 
 /** State that is not in the database. */
@@ -207,7 +214,7 @@ class RoomChatEngine(
     ) { views.contact(id, it) }
 
     override fun history(id: ConversationId, window: HistoryWindow): Flow<Load<MessagePage>> =
-        observe(chat.changes("message", "message_tombstone")) { Load.Data(views.history(id, window)) }
+        observe(chat.changes("message", "message_tombstone", "file_transfer")) { Load.Data(views.history(id, window)) }
 
     override fun search(query: SearchQuery): Flow<Load<SearchPage>> =
         observe(chat.changes("message", "contact")) { Load.Data(views.search(query)) }
@@ -234,6 +241,92 @@ class RoomChatEngine(
         identityError()?.let { return@guarded it }
         runtime.outbound.send(action).also {
             if (it is Admission.Accepted) runtime.onLocalChange()
+        }
+    }
+
+    override suspend fun fileAllowance(
+        conversation: ConversationId,
+        name: String,
+        mediaType: String,
+    ): Admission<FileAllowance> = guarded {
+        identityError()?.let { return@guarded it }
+        fileRecipient(conversation) ?: return@guarded rejected(ErrorCode.Unsupported)
+        val limit = fileLimit(FileNames.sanitize(name), FileNames.mediaType(mediaType))
+        Admission.Accepted(FileAllowance(limit.bytes, FileLimitCause.valueOf(limit.cause.name)))
+    }
+
+    override suspend fun sendFile(action: SendFile): Admission<MessageId> = guarded {
+        identityError()?.let { return@guarded it }
+        val contact = fileRecipient(action.conversation) ?: return@guarded rejected(ErrorCode.Unsupported)
+        val name = FileNames.sanitize(action.name)
+        val type = FileNames.mediaType(action.mediaType)
+        val limit = fileLimit(name, type)
+        if (action.bytes.size > limit.bytes) {
+            return@guarded rejected(
+                if (limit.cause == LimitCause.Storage) ErrorCode.StorageUnavailable else ErrorCode.Oversize,
+            )
+        }
+        val outbound = runtime.outbound
+        val file = SingleFile(action.requestId, name, type, Instant.ofEpochMilli(clock()), action.bytes)
+        val admitted: Admission<MessageId> = chat.inTransaction {
+            val peer = contact.activeIdentityId ?: return@inTransaction rejected(ErrorCode.RouteUnavailable)
+            val local = deps.e2ee.fingerprintHex()
+            val id = action.requestId.toString()
+            val existing = chat.fileDao().file(peer, local, id)
+            if (existing != null) {
+                // A repeated request; the frame first admitted stays the one sent.
+                return@inTransaction if (existing.sha256 == file.sha256 && existing.name == name) {
+                    Admission.Accepted(MessageId(action.requestId))
+                } else {
+                    rejected(ErrorCode.Invalid)
+                }
+            }
+            val result = outbound.sendFile(action.conversation.value, action.requestId, name, FileFrame.encode(file))
+            if (result is Admission.Accepted) {
+                // Our own copy, for display and saving; a failure here admits nothing.
+                chat.fileDao().save(
+                    FileTransferEntity(
+                        peer, local, id, contact.conversationId, checkNotNull(contact.relationshipId), name, type,
+                        action.bytes.size.toLong(), file.sha256, runtime.files.write(action.bytes), null, clock(),
+                    ),
+                )
+            }
+            result
+        }
+        if (admitted is Admission.Accepted) runtime.onLocalChange()
+        admitted
+    }
+
+    override suspend fun fileBytes(conversation: ConversationId, message: MessageId): ByteArray? = withContext(io) {
+        try {
+            chat.fileDao().inConversation(conversation.value.toString(), message.value.toString())
+                ?.localName?.let { runtime.files.read(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** The contact of a conversation that can receive files. */
+    private fun fileRecipient(conversation: ConversationId): ContactEntity? {
+        val dao = chat.installationDao()
+        val row = dao.conversation(conversation.value.toString()) ?: return null
+        return dao.contact(row.contactId)?.takeIf { it.acceptsFiles() }
+    }
+
+    private fun fileLimit(name: String, mediaType: String) = deps.fileLimits.singlePacket(
+        FileFrame.maxMetadataBytes(name, mediaType),
+        deps.storageSpace.availableForFiles(deps.filesDirectory),
+    )
+
+    private fun cancelFile(command: Command.CancelFile): Admission<Unit> {
+        val dao = chat.installationDao()
+        val contact = dao.conversation(command.conversation.value.toString())?.let { dao.contact(it.contactId) }
+        val peer = contact?.activeIdentityId ?: return rejected(ErrorCode.Invalid)
+        return if (runtime.outbound.abandon(peer, command.message.value)) {
+            runtime.onLocalChange()
+            Admission.Accepted(Unit)
+        } else {
+            rejected(ErrorCode.Invalid)
         }
     }
 
@@ -289,6 +382,7 @@ class RoomChatEngine(
             is Command.MarkShown -> markShown(command)
             is Command.RetryMessage -> runtime.outbound
                 .retry(command.conversation.value, command.message.value).also { runtime.onLocalChange() }
+            is Command.CancelFile -> cancelFile(command)
             is Command.ConfirmDelete -> runtime.lifecycle
                 .deleteHistory(command.conversation.value.toString(), command.message?.value?.toString())
                 .also {
@@ -640,7 +734,8 @@ class RoomChatEngine(
                 val now = maxOf(clock(), row.updatedAtMs)
                 chat.recordEvidence(row.localOrder, StoredEvidence.Read, now)
                 read++
-                if (send) {
+                // A file that was not kept was not read.
+                if (send && row.failureReason == null) {
                     chat.recordReceiptIntentIfAbsent(
                         chat.newId(), row.senderIdentityId, ReceiptKind.Read, row.messageId, conversationId, now,
                     )

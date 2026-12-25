@@ -25,6 +25,7 @@ import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
+import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import java.security.MessageDigest
 import java.time.Instant
 
@@ -32,6 +33,8 @@ private const val MINUTE_MS = 60_000L
 private const val DELIVERED = "delivered"
 private const val EXHAUSTED = "retries-exhausted"
 private const val INTERNAL_ERROR = "internal-error"
+/** Prefix of the terminal reason of a file its recipient refused. */
+private const val REFUSED = "refused:"
 private val RUNNABLE = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
 
 /**
@@ -48,9 +51,14 @@ class OutboundEngine(
     private val clock: () -> Long,
     private val policy: OutboundPolicy = OutboundPolicy(),
     private val random: Random = Random.Default,
+    /** What the own profile advertises. */
+    private val features: List<String> = emptyList(),
+    private val fileSendsPerMinute: Int = 480,
+    private val filesInFlight: Int = 4,
 ) {
     private val sending = Mutex()
     private val limits = CodecLimits(policy.maxPayloadBytes, 4)
+    private val fileSends = ArrayDeque<Long>()
 
     private class Reservation(val packet: CarrierPacket, val number: Int, val manual: Boolean)
 
@@ -95,12 +103,83 @@ class OutboundEngine(
     }
 
     /**
+     * Admits a single-packet file: [payload] is its complete encoded frame, fixed from here on, and
+     * [name] the history text. The caller bounds its size and records the file in the same
+     * transaction. At most [filesInFlight] unreceipted files per contact are admitted.
+     */
+    fun sendFile(conversationId: UUID, id: UUID, name: String, payload: ByteArray): Admission<MessageId> =
+        store.transaction {
+            val path = when (val found = store.path(conversationId)) {
+                is PathResult.Ready -> found.path
+                is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+            }
+            if (!isFileFrame(payload)) return@transaction rejected(ErrorCode.Invalid)
+            val existing = store.message(path.recipient, id)
+            if (existing != null) {
+                val same = existing.conversationId == conversationId && existing.contentType == FILE_CONTENT &&
+                    existing.text == name
+                return@transaction if (same) Admission.Accepted(MessageId(id)) else rejected(ErrorCode.Invalid)
+            }
+            if (store.isDeleted(path.recipient, id)) return@transaction rejected(ErrorCode.Invalid)
+            val unreceipted = store.items(path.recipient, OutboundKind.Message).count {
+                it.state != OutboundState.Terminal && it.state != OutboundState.Failed && isFile(it)
+            }
+            if (unreceipted >= filesInFlight) return@transaction rejected(ErrorCode.RateLimited, NextAction.Retry)
+            val now = clock()
+            store.insertMessage(
+                OutboundMessage(
+                    id, conversationId, path.recipient, name, null, sha256Hex(payload), Evidence.Queued,
+                    SendStatus.Queued, false, null, now, now, FILE_CONTENT,
+                ),
+            )
+            store.insertItem(newItem(OutboundKind.Message, conversationId, path, id.toString(), payload, now))
+            Admission.Accepted(MessageId(id))
+        }
+
+    /**
+     * The recipient refused a file. Automatic work stops and the file is kept; only a manual retry
+     * sends it again, sealed anew under a new packet ID. Safe inside the acceptance transaction.
+     */
+    fun refuseFile(sender: String, messageId: UUID, reason: ChatContent.FileCancel.Reason): Boolean =
+        store.transaction {
+            val message = store.message(sender, messageId) ?: return@transaction false
+            val item = store.itemByKey(sender, OutboundKind.Message, messageId.toString())
+                ?: return@transaction false
+            if (message.contentType != FILE_CONTENT || item.state == OutboundState.Terminal || delivered(message)) {
+                return@transaction false
+            }
+            val failure = REFUSED + reason.wire
+            val now = clock()
+            val updated = item.copy(
+                state = OutboundState.Failed, nextAttemptAtMs = null, lastError = failure,
+                terminalReason = failure, updatedAtMs = now,
+            )
+            store.updateItem(updated)
+            mark(updated, SendStatus.Failed, failure)
+            true
+        }
+
+    /**
+     * Marks an unreceipted file Failed once its binding can no longer carry it, without waiting
+     * for it to fall due: after block, disconnect, removal or replacement.
+     */
+    fun failStaleFile(recipient: String, messageId: UUID) = store.transaction {
+        val item = store.itemByKey(recipient, OutboundKind.Message, messageId.toString()) ?: return@transaction
+        if (item.state == OutboundState.Terminal || item.state == OutboundState.Failed) return@transaction
+        val reason = when (val found = store.path(item.conversationId)) {
+            is PathResult.Ready -> ErrorCode.RouteUnavailable.takeIf { !pinned(item, found.path) }
+            is PathResult.Unavailable -> found.code.takeIf { found.permanent }
+        } ?: return@transaction
+        stop(item, reason.name, clock())
+    }
+
+    /**
      * Queues the latest own display name for one contact; older revisions are superseded. Safe to
      * repeat: a queued revision gets a new packet, and with it a new retry budget, only when the
      * contact's route binding is newer than the one stored with the item. A failed or exhausted
      * send of the same revision on the same route stays as it is.
      */
-    suspend fun queueProfile(conversationId: UUID, revision: Long, displayName: String): Admission<Unit> =
+    suspend fun queueProfile(conversationId: UUID, revision: Long, displayName: String?): Admission<Unit> =
         sending.withLock {
             var resend: Pair<String, OutboundPath>? = null
             val result: Admission<Unit> = store.transaction {
@@ -116,9 +195,13 @@ class OutboundEngine(
                 }
                 val current = profiles.find { it.key.toLong() == revision }
                 if (current == null) {
-                    val event = ChatEvent(
-                        UUID.randomUUID(), Instant.ofEpochMilli(now), ChatContent.Profile(revision, displayName),
-                    )
+                    // Without a name, the features travel alone; no placeholder is invented.
+                    val content = when {
+                        displayName != null -> ChatContent.Profile(revision, displayName, features)
+                        features.isNotEmpty() -> ChatContent.Features(features)
+                        else -> return@transaction rejected(ErrorCode.Invalid)
+                    }
+                    val event = ChatEvent(UUID.randomUUID(), Instant.ofEpochMilli(now), content)
                     val bytes = (codec.encode(event, limits) as? CodecResult.Value)?.value
                         ?: return@transaction rejected(ErrorCode.Invalid)
                     store.insertItem(
@@ -156,6 +239,7 @@ class OutboundEngine(
         var path: OutboundPath? = null
         var newPacket = false
         var exact = false
+        var reseal = false
         val refusal: Admission.Rejected? = store.transaction {
             val ready = when (val found = store.path(conversationId)) {
                 is PathResult.Ready -> found.path
@@ -172,7 +256,9 @@ class OutboundEngine(
             val packet = store.packets(item.id).lastOrNull()
             itemId = item.id
             path = ready
-            newPacket = packet != null && (!pinned(item, ready) || expired(packet, now))
+            // Repeating a refused envelope would only be a replay duplicate, delivering nothing.
+            reseal = item.terminalReason?.startsWith(REFUSED) == true
+            newPacket = packet != null && (reseal || !pinned(item, ready) || expired(packet, now))
             exact = packet != null && !newPacket && packet.lastSubmittedAtMs != null
             if (!exact && !newPacket) {
                 val repinned = pin(item, ready).copy(
@@ -185,7 +271,14 @@ class OutboundEngine(
             null
         }
         if (refusal != null) return@withLock refusal
-        if (newPacket && !requeue(itemId, checkNotNull(path), PacketOrigin.Manual)) {
+        if (newPacket && !requeue(
+                itemId, checkNotNull(path), PacketOrigin.Manual, reseal,
+                // A refused file stays refused until a new packet exists.
+                onSealFailure = { permanent ->
+                    if (!reseal) store.item(itemId)?.let { sealFailed(it, permanent) }
+                },
+            )
+        ) {
             val stopped = store.transaction { store.item(itemId)?.state == OutboundState.Failed }
             return@withLock rejected(if (stopped) ErrorCode.TerminalSend else ErrorCode.Temporary, NextAction.Retry)
         }
@@ -298,6 +391,7 @@ class OutboundEngine(
     /** An intent becomes Sending only in the transaction that makes its item or packet durable. */
     private fun handOff(request: ReceiptRequest) {
         var rearm: Pair<String, OutboundPath>? = null
+        var reseal = false
         store.transaction {
             val now = clock()
             val path = when (val found = store.path(request.conversationId)) {
@@ -315,14 +409,18 @@ class OutboundEngine(
                 store.setReceipt(request.id, ReceiptProgress.Failed, null, ErrorCode.PairingMismatch.name)
                 return@transaction
             }
-            val key = receiptKey(request.read, request.targetMessageId)
+            val key = receiptKey(request.intent, request.targetMessageId)
             val item = store.itemByKey(request.recipient, OutboundKind.Receipt, key)
             if (item == null) {
-                val kind = if (request.read) ChatContent.Receipt.Kind.Read else ChatContent.Receipt.Kind.Delivered
-                val event = ChatEvent(
-                    UUID.randomUUID(), Instant.ofEpochMilli(request.createdAtMs),
-                    ChatContent.Receipt(request.targetMessageId, kind),
-                )
+                val target = request.targetMessageId
+                val content = when (request.intent) {
+                    ReplyIntent.Delivered -> ChatContent.Receipt(target, ChatContent.Receipt.Kind.Delivered)
+                    ReplyIntent.Read -> ChatContent.Receipt(target, ChatContent.Receipt.Kind.Read)
+                    ReplyIntent.RefusedNoSpace ->
+                        ChatContent.FileCancel(target, ChatContent.FileCancel.Reason.NoSpace)
+                    ReplyIntent.RefusedQuota -> ChatContent.FileCancel(target, ChatContent.FileCancel.Reason.Quota)
+                }
+                val event = ChatEvent(UUID.randomUUID(), Instant.ofEpochMilli(request.createdAtMs), content)
                 val bytes = (codec.encode(event, limits) as? CodecResult.Value)?.value
                 if (bytes == null) {
                     store.setReceipt(request.id, ReceiptProgress.Failed, null, ErrorCode.Invalid.name)
@@ -335,8 +433,11 @@ class OutboundEngine(
             } else {
                 // A duplicate re-receive re-armed the intent. Suppress rapid repeats.
                 val last = store.packets(item.id).lastOrNull()?.lastSubmittedAtMs
-                if (last != null && now - last < policy.receiptRearmIntervalMs) {
-                    store.setReceipt(request.id, ReceiptProgress.Pending, last + policy.receiptRearmIntervalMs, null)
+                // The peer drops a repeated envelope as a replay, so a refusal is sealed again.
+                reseal = request.intent == ReplyIntent.RefusedNoSpace || request.intent == ReplyIntent.RefusedQuota
+                val interval = if (reseal) policy.earlyResendMinAgeMs else policy.receiptRearmIntervalMs
+                if (last != null && now - last < interval) {
+                    store.setReceipt(request.id, ReceiptProgress.Pending, last + interval, null)
                 } else {
                     rearm = item.id to path
                 }
@@ -344,7 +445,7 @@ class OutboundEngine(
         }
         rearm?.let { (id, path) ->
             requeue(
-                id, path, PacketOrigin.Rearm,
+                id, path, PacketOrigin.Rearm, reseal,
                 onSealFailure = { permanent ->
                     if (permanent) {
                         store.setReceipt(request.id, ReceiptProgress.Failed, null, ErrorCode.TerminalSend.name)
@@ -368,6 +469,7 @@ class OutboundEngine(
         itemId: String,
         path: OutboundPath,
         origin: PacketOrigin,
+        reseal: Boolean = false,
         onSealFailure: (permanent: Boolean) -> Unit = { permanent ->
             store.item(itemId)?.let { sealFailed(it, permanent) }
         },
@@ -378,7 +480,7 @@ class OutboundEngine(
         val count = store.transaction {
             val item = store.item(itemId) ?: return@transaction null
             val packets = store.packets(itemId)
-            if (item.relationshipId == path.relationshipId) reuse = packets.lastOrNull()?.envelope
+            if (!reseal && item.relationshipId == path.relationshipId) reuse = packets.lastOrNull()?.envelope
             payload = item.payload
             packets.size
         } ?: return false
@@ -473,6 +575,21 @@ class OutboundEngine(
                 return Step.Done
             }
         }
+        if (item.kind == OutboundKind.Message && isFile(item)) {
+            while (fileSends.isNotEmpty() && fileSends.first() <= now - MINUTE_MS) fileSends.removeFirst()
+            if (fileSends.size >= fileSendsPerMinute) {
+                if (!manual) {
+                    store.updateItem(
+                        item.copy(
+                            state = OutboundState.Waiting, nextAttemptAtMs = fileSends.first() + MINUTE_MS,
+                            updatedAtMs = now,
+                        ),
+                    )
+                }
+                return Step.Limited
+            }
+            fileSends.addLast(now)
+        }
         val counted = isRetry || packet.origin != PacketOrigin.Initial
         if (counted) {
             val window = store.rateTimesSince(now - MINUTE_MS)
@@ -516,7 +633,10 @@ class OutboundEngine(
         val packets = store.packets(itemId)
         val packet = packets.find { it.number == reservation.number } ?: return
         val latest = packets.last().number == packet.number
-        val current = latest && item.state != OutboundState.Terminal
+        // A send result arriving after a refusal, or after a file was stopped, changes no status.
+        val stopped = item.terminalReason?.startsWith(REFUSED) == true ||
+            (item.state == OutboundState.Failed && item.kind == OutboundKind.Message && isFile(item))
+        val current = latest && item.state != OutboundState.Terminal && !stopped
         val now = clock()
         if (result is TransportResult.Ok) {
             store.updatePacket(
@@ -639,6 +759,7 @@ class OutboundEngine(
         if (item.kind != OutboundKind.Message) return
         val message = store.message(item.recipient, UUID.fromString(item.key)) ?: return
         if (delivered(message)) return
+        if (item.terminalReason?.startsWith(REFUSED) == true && failure != item.terminalReason) return
         val retryable = status != SendStatus.Queued && status != SendStatus.Sending
         store.updateMessage(
             message.copy(
@@ -651,14 +772,17 @@ class OutboundEngine(
     private fun settle(item: OutboundItem, progress: ReceiptProgress) {
         if (item.kind != OutboundKind.Receipt) return
         store.settleReceipt(
-            item.recipient, item.key.startsWith("Read:"), UUID.fromString(item.key.substringAfter(':')), progress,
+            item.recipient, ReplyIntent.valueOf(item.key.substringBefore(':')),
+            UUID.fromString(item.key.substringAfter(':')), progress,
         )
     }
 
     private fun sha256Hex(bytes: ByteArray) =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    private fun receiptKey(read: Boolean, target: UUID) = "${if (read) "Read" else "Delivered"}:$target"
+    private fun receiptKey(intent: ReplyIntent, target: UUID) = "${intent.name}:$target"
+
+    private fun isFile(item: OutboundItem) = item.payload?.let(::isFileFrame) == true
 
     private fun delivered(message: OutboundMessage) = message.evidence >= Evidence.PeerAccepted
 

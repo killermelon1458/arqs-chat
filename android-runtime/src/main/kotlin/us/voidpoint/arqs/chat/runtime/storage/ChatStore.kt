@@ -6,6 +6,7 @@ import java.util.concurrent.Callable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import us.voidpoint.arqs.e2ee.android.TransactionRunner
+import us.voidpoint.arqs.chat.files.FileLimits
 
 object StorageLimits {
     const val MAX_QUARANTINE_ENTRIES: Int = 64
@@ -20,7 +21,8 @@ object StorageLimits {
     const val MAX_HELD_ENTRIES: Int = 256
     const val MAX_HELD_BYTES: Int = 8 * 1024 * 1024
     const val MAX_HELD_ENTRIES_PER_RELATIONSHIP: Int = 32
-    const val MAX_HELD_BYTES_PER_RELATIONSHIP: Int = 1024 * 1024
+    /** At least the in-flight cap of files, at the default packet limit. */
+    val MAX_HELD_BYTES_PER_RELATIONSHIP: Int = FileLimits().heldBytesPerRelationship(1024L * 1024).toInt()
 }
 
 class QuarantineCapacityException(message: String) : IllegalStateException(message)
@@ -83,6 +85,8 @@ class ChatStore(private val database: ChatDatabase) {
     fun outboxDao(): OutboxDao = outbox
 
     fun transportDao(): TransportDao = transport
+
+    fun fileDao(): FileDao = database.fileDao()
 
     fun pairingSessionDao(): PairingSessionDao = pairingSessions
 
