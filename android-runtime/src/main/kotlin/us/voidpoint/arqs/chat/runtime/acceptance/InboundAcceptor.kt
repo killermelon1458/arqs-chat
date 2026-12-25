@@ -58,7 +58,10 @@ data class DeferredReport(
 private class ContactNotAuthorizedException : Exception("sender is not a published, verified contact")
 private class UnpublishedPeerException : Exception("the paired sender has no published contact yet")
 private class RouteUnavailableException : Exception("contact route is missing or pending")
-private class PermanentRejectException : Exception("contact or route permanently refuses this packet")
+private open class PermanentRejectException : Exception("contact or route permanently refuses this packet")
+
+/** From a verified, unblocked contact on a route since replaced: refused, and reported as a loss. */
+private class ReplacedRouteException : PermanentRejectException()
 
 private sealed interface Admission {
     data class Authorized(val contact: ContactEntity) : Admission
@@ -70,7 +73,8 @@ private sealed interface Admission {
  * transaction, so they commit or roll back together with the replay record. Every message needs a
  * published, verified, unblocked contact bound to the same relationship, arriving on that contact's
  * active route, checked in that transaction. Blocked and retired contacts, relationships the user
- * disconnected and mismatched or unusable active routes are permanent rejects; an unverified
+ * disconnected and mismatched or unusable active routes are permanent rejects; a new packet refused
+ * because its route was replaced is also recorded as a loss. An unverified
  * contact or an absent or pending route leaves the packet unaccepted and retained on the server.
  *
  * An authenticated packet of a paired peer with no published contact is taken into [HeldCustody] and
@@ -346,7 +350,13 @@ class InboundAcceptor(
             ReceiveOutcome.DUPLICATE -> recoverDuplicate(message, route, inCustody = hold == null)
             ReceiveOutcome.PERMANENT_REJECT -> rejected()
             ReceiveOutcome.IDENTITY_UNAVAILABLE -> lose()
-            ReceiveOutcome.TRANSIENT, ReceiveOutcome.PAIRING_DEFERRED -> refusal(result.failureCause, hold)
+            ReceiveOutcome.TRANSIENT, ReceiveOutcome.PAIRING_DEFERRED ->
+                if (result.failureCause is ReplacedRouteException) {
+                    // Released only once the loss is durable. No replay record was committed.
+                    recorded(rejected()) { ledger.refused(digest) }
+                } else {
+                    refusal(result.failureCause, hold)
+                }
         }
     }
 
@@ -519,11 +529,19 @@ class InboundAcceptor(
             RouteState.Active -> when {
                 route == null -> RouteUnavailableException()
                 active.remoteEndpoint != route.from.toString() ||
-                    active.localEndpoint != route.to.toString() -> PermanentRejectException()
+                    active.localEndpoint != route.to.toString() ->
+                    if (hadRoute(contact.id, route)) ReplacedRouteException() else PermanentRejectException()
                 else -> null
             }
         }
     }
+
+    /** Whether an earlier, no longer active route of this contact had exactly these endpoints. */
+    private fun hadRoute(contactId: String, route: PacketRoute): Boolean = store.supportDatabase().query(
+        "SELECT 1 FROM route WHERE contactId = ? AND activeKey IS NULL AND remoteEndpoint = ? " +
+            "AND localEndpoint = ? LIMIT 1",
+        arrayOf<Any>(contactId, route.from.toString(), route.to.toString()),
+    ).use { it.moveToFirst() }
 
     private fun applyText(
         local: String,
