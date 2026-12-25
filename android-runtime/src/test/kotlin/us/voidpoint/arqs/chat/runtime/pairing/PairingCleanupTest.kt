@@ -116,6 +116,8 @@ class PairingCleanupTest {
         relay.links += existing
         val (_, alicePaired) = paired()
         alice.coordinator.discardPending(alicePaired.id).ok()
+        // The offer's code cannot be cancelled, so cleanup finishes only after it expires.
+        alice.clock.nowMillis += 800_000
         cleanup(alice, alicePaired).ok()
         assertEquals(listOf(existing), relay.links)
         assertEquals(0, alice.transport.revokeCalls)
@@ -132,6 +134,7 @@ class PairingCleanupTest {
         alice.coordinator.keepIdentityOnly(alicePaired.id).ok()
         assertEquals(ErrorCode.CleanupPending, cleanup(alice, alicePaired).rejected().code)
         alice.transport.revokeFailure = null
+        alice.clock.nowMillis += 800_000
         cleanup(alice, alicePaired).ok()
         assertTrue(relay.links.isEmpty())
         assertEquals(listOf(RelationshipState.ACTIVE), states(alice))

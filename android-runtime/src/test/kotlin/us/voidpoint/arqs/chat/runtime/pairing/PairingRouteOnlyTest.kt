@@ -1,12 +1,12 @@
 package us.voidpoint.arqs.chat.runtime.pairing
 
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -19,81 +19,56 @@ import us.voidpoint.arqs.chat.contract.PairingSource
 import us.voidpoint.arqs.chat.contract.PairingStage
 import us.voidpoint.arqs.chat.contract.Route
 import us.voidpoint.arqs.chat.contract.Verification
-import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
-import us.voidpoint.arqs.chat.runtime.storage.PairingState
-import us.voidpoint.arqs.chat.runtime.storage.Trust
-import us.voidpoint.arqs.e2ee.RelationshipId
-import us.voidpoint.arqs.e2ee.store.RelationshipState
-import us.voidpoint.arqs.chat.runtime.storage.RouteEntity
+import us.voidpoint.arqs.chat.core.inbound.AckReason
+import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
+import us.voidpoint.arqs.chat.core.ports.RouteLink
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
-import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
-import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
-import us.voidpoint.arqs.chat.runtime.storage.ServerState
-import java.util.UUID
+import us.voidpoint.arqs.chat.runtime.storage.Trust
+import us.voidpoint.arqs.e2ee.InspectedInvitation
+import us.voidpoint.arqs.e2ee.InspectedResponse
+import us.voidpoint.arqs.e2ee.PairingApproval
 
-/** Authenticated route-only repair (plan step 10), with the review gate enabled for tests only. */
+/** Authenticated route-only repair, with the review gate enabled for tests only. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
-class PairingRouteOnlyTest {
-    private val relay = FakeRelay()
-    private val alice = TestParty(relay = relay, routeOnly = true)
-    private val bob = TestParty(relay = relay, routeOnly = true)
-    private val aliceContact = UUID.randomUUID().toString()
-    private val bobContact = UUID.randomUUID().toString()
-    private lateinit var relationship: RelationshipId
+class PairingRouteOnlyTest : RepairFixture() {
+    private fun now(party: TestParty = alice) = party.clock.nowMillis / 1000
 
-    @Before
-    fun establishTrust() {
-        val start = alice.start(PairingMode.IdentityOnly)
-        val bobPaired = bob.approve(bob.import(alice.export(start)), alice)
-        val alicePaired = alice.approve(alice.import(bob.export(bobPaired)), bob)
-        relationship = bobPaired.relationshipId!!
-        publish(alice, aliceContact, bob, alicePaired.relationshipId!!)
-        publish(bob, bobContact, alice, relationship)
+    private fun offerPayload(
+        issued: Long = now(), expires: Long = issued + 600, origin: String = TEST_ORIGIN,
+        endpoint: UUID = alice.transport!!.endpoint, exchange: UUID = UUID.randomUUID(),
+    ) = RoutePayload.Offer(exchange, origin, issued, expires, endpoint, "CODE-X")
+
+    private fun wrap(
+        from: TestParty, payload: ByteArray, exchange: UUID, response: Boolean = false,
+    ): String {
+        val sealed = encodeEnvelope(from.e2ee.seal(relationship, payload).envelopeBytes())
+        return PairingArtifactCodec().encode(
+            if (response) {
+                PairingArtifact.Response(
+                    exchange, exchange, PairingMode.RouteOnly, null, null, null, sealedEnvelope = sealed,
+                )
+            } else {
+                PairingArtifact.Invitation(exchange, PairingMode.RouteOnly, null, null, null, sealed)
+            },
+        )
     }
 
-    @After fun tearDown() { alice.close(); bob.close() }
-
-    private fun publish(party: TestParty, id: String, peer: TestParty, relationshipId: RelationshipId) {
-        party.chatStore.installationDao().insertContact(ContactEntity(
-            id = id, identityId = peer.identity, activeIdentityId = peer.identity,
-            relationshipId = relationshipId.toHex(), conversationId = "conversation-$id", peerName = null,
-            sharedNameRevision = 0, nickname = null, avatarRef = null, trust = Trust.Verified, blocked = false,
-            muted = false, pairingState = PairingState.Paired, createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
-        ))
-    }
-
-    private fun change(party: TestParty, id: String, edit: (ContactEntity) -> ContactEntity) {
-        party.chatStore.installationDao().updateContact(edit(party.chatStore.installationDao().contact(id)!!))
-    }
-
-    private fun offer(): PairingSession {
-        val start = alice.coordinator.startPairing(PairingMode.RouteOnly, aliceContact).ok()
-        return runBlocking { alice.coordinator.prepareRouteOffer(start.id) }.ok()
-    }
-
-    private fun approve(
-        party: TestParty, session: PairingSession, peer: TestParty,
-        verification: Verification = Verification.IndependentFingerprint,
-    ) = party.coordinator.approvePairing(session.id, session.review!!, verification, peer.identity, null)
-
-    private fun importCode(party: TestParty, text: String) =
-        party.coordinator.importPairing(pairingBytes(text), PairingSource.Paste).rejected().code
-
-    private fun assertTrustUntouched() {
-        for (party in listOf(alice, bob)) {
-            val only = party.e2ee.relationships().single()
-            assertEquals(relationship, only.relationshipId)
-            assertEquals(RelationshipState.ACTIVE, only.state)
-        }
-    }
+    private fun offerText(payload: RoutePayload, exchange: UUID = payload.exchangeId) =
+        wrap(alice, payload.encode(), exchange)
 
     @Test
     fun exactOfferAndResponseRepairBothRoutesWithoutNewTrust() {
         val offered = offer()
-        val wire = PairingArtifactCodec().decode(pairingText(alice.export(offered)))
+        val text = pairingText(alice.export(offered))
+        val wire = PairingArtifactCodec().decode(text)
         assertNull(wire.e2eeArtifact)
-        assertEquals(bob.identity, wire.route!!.peerFingerprint)
+        assertNull("no cleartext route", wire.route)
+        val json = String(java.util.Base64.getUrlDecoder().decode(text.removePrefix(PAIRING_WRAPPER_PREFIX)))
+        for (secret in listOf(offered.linkOfferCode!!, alice.identity, alice.transport!!.endpoint.toString())) {
+            assertFalse(secret in json)
+        }
 
         val review = bob.import(alice.export(offered))
         assertEquals(PairingStage.Review, review.stage)
@@ -101,18 +76,25 @@ class PairingRouteOnlyTest {
         assertTrue("no redemption before approval", bob.routeResult(review) is PairingResult.Rejected)
         assertEquals(0, bob.transport!!.redeemCalls)
 
-        val bobApproved = approve(bob, review, alice).ok()
-        assertEquals(Route.Active, bob.routeResult(bobApproved).ok().route)
-        val response = alice.import(bob.export(bobApproved))
+        val approved = approve(bob, review)
+        assertTrue("no response before the link", bob.coordinator.exportPairing(approved.id) is Admission.Rejected)
+        val answered = bob.routeResult(approved).ok()
+        assertEquals(Route.Active, answered.route)
+        val first = pairingText(bob.export(answered))
+        assertEquals("re-exportable", first, pairingText(bob.export(answered)))
+
+        val response = alice.import(bob.export(answered))
         assertEquals(PairingStage.Response, response.stage)
-        val aliceApproved = approve(alice, response, bob).ok()
-        assertEquals(Route.Active, alice.routeResult(aliceApproved).ok().route)
+        assertFalse(response.remoteCompletionKnown)
+        val done = alice.routeResult(approve(alice, response)).ok()
+        assertEquals(Route.Active, done.route)
+        assertTrue(done.remoteCompletionKnown)
 
         val link = relay.links.single()
-        for ((party, contact) in listOf(alice to aliceContact, bob to bobContact)) {
-            assertNull("no server row is published in this test", party.chatStore.transportDao().activeRoute(contact))
+        for (party in listOf(alice, bob)) {
+            assertEquals(link.id.toString(), route(party)!!.linkId)
+            assertEquals(RouteState.Active, route(party)!!.status)
         }
-        assertEquals(link.id.toString(), alice.session(offered).linkId)
         assertTrustUntouched()
     }
 
@@ -120,82 +102,149 @@ class PairingRouteOnlyTest {
     fun forwardedOfferNeedsAnAuthenticatedChannel() {
         val wrapper = alice.export(offer())
         val pasted = bob.import(wrapper, PairingSource.Paste)
-        assertEquals(
-            ErrorCode.VerificationRequired, approve(bob, pasted, alice, Verification.InPerson).rejected().code,
-        )
+        assertCode(ErrorCode.VerificationRequired, approveResult(bob, pasted, Verification.InPerson))
         bob.coordinator.declinePairing(pasted.id)
         val scanned = bob.import(wrapper, PairingSource.Camera)
-        assertTrue(approve(bob, scanned, alice, Verification.InPerson) is PairingResult.Ok)
+        assertTrue(approveResult(bob, scanned, Verification.InPerson) is PairingResult.Ok)
     }
 
     @Test
-    fun unsolicitedSelfMisaddressedAndWrongOriginArtifactsAreRejected() {
+    fun reflectedTamperedMisaddressedAndWrongOriginArtifactsAreRejected() {
         val offered = offer()
-        val invitation = PairingArtifactCodec().decode(pairingText(alice.export(offered))) as PairingArtifact.Invitation
-        val route = invitation.route!!
-        fun encode(changed: RouteSection) = PairingArtifactCodec().encode(invitation.copy(route = changed))
+        val text = pairingText(alice.export(offered))
+        assertEquals("reflected", ErrorCode.PairingMismatch, importCode(alice, text))
 
-        assertEquals(ErrorCode.PairingMismatch, importCode(bob, encode(route.copy(peerFingerprint = "aa".repeat(32)))))
-        assertEquals(ErrorCode.PairingMismatch, importCode(bob, encode(route.copy(peerFingerprint = null))))
-        assertEquals(ErrorCode.PairingMismatch, importCode(bob, encode(route.copy(fingerprint = "cc".repeat(32)))))
-        assertEquals(ErrorCode.PairingMismatch, importCode(bob, encode(route.copy(fingerprint = bob.identity))))
-        assertEquals(ErrorCode.PairingMismatch, importCode(bob, encode(route.copy(endpoint = bob.transport!!.endpoint))))
-        assertEquals(ErrorCode.PairingMismatch, importCode(bob, encode(route.copy(linkCode = null))))
-        assertEquals(ErrorCode.WrongOrigin, importCode(bob, encode(route.copy(origin = "https://evil.example"))))
-        assertEquals("own offer", ErrorCode.PairingMismatch, importCode(alice, pairingText(alice.export(offered))))
-
-        val unsolicited = PairingArtifact.Response(
-            UUID.randomUUID(), null, PairingMode.RouteOnly, null, null,
-            RouteSection(TEST_ORIGIN, bob.transport.endpoint, bob.identity, null, alice.identity),
-        )
-        val id = unsolicited.exchangeId
+        val wire = PairingArtifactCodec().decode(text) as PairingArtifact.Invitation
+        val bytes = decodeEnvelope(wire.sealedEnvelope!!)!!
+        bytes[bytes.size - 1] = (bytes.last().toInt() xor 1).toByte()
         assertEquals(
             ErrorCode.PairingMismatch,
-            importCode(alice, PairingArtifactCodec().encode(unsolicited.copy(reference = id))),
+            importCode(bob, PairingArtifactCodec().encode(wire.copy(sealedEnvelope = encodeEnvelope(bytes)))),
         )
+        assertEquals(
+            "exchange", ErrorCode.PairingMismatch,
+            importCode(bob, PairingArtifactCodec().encode(wire.copy(exchangeId = UUID.randomUUID()))),
+        )
+        assertEquals(ErrorCode.WrongOrigin, importCode(bob, offerText(offerPayload(origin = "https://evil.example"))))
+        assertEquals(
+            "self route", ErrorCode.PairingMismatch,
+            importCode(bob, offerText(offerPayload(endpoint = bob.transport!!.endpoint))),
+        )
+        val exchange = UUID.randomUUID()
+        val extra = String(offerPayload(exchange = exchange).encode()).dropLast(1) + ",\"x\":1}"
+        assertEquals("extra key", ErrorCode.PairingMismatch, importCode(bob, wrap(alice, extra.toByteArray(), exchange)))
+        val doubled = String(offerPayload(exchange = exchange).encode()).dropLast(1) + ",\"link_code\":\"B\"}"
+        assertEquals("duplicate key", ErrorCode.PairingMismatch, importCode(bob, wrap(alice, doubled.toByteArray(), exchange)))
+        assertEquals("no prefix", ErrorCode.PairingMismatch, importCode(bob, wrap(alice, "{}".toByteArray(), exchange)))
+
+        val unsolicited = RoutePayload.Response(
+            UUID.randomUUID(), TEST_ORIGIN, now(), now() + 600, alice.transport!!.endpoint, "0".repeat(64),
+            bob.transport.endpoint, UUID.randomUUID(),
+        )
+        assertEquals(
+            "own offer as response", ErrorCode.PairingMismatch,
+            importCode(alice, wrap(bob, unsolicited.encode(), unsolicited.exchangeId, response = true)),
+        )
+        assertEquals(0, bob.transport.redeemCalls)
         assertTrustUntouched()
     }
 
     @Test
-    fun alteredOfferBytesFailAtApproval() {
-        val review = bob.import(alice.export(offer()))
-        val parsed = PairingArtifactCodec().decode(review.wrapperText!!) as PairingArtifact.Invitation
+    fun aResponseMustNameThisOfferEndpointLifetimeAndLink() {
+        val offered = offer()
+        val good = RoutePayload.Response(
+            offered.exchangeId, TEST_ORIGIN, now(), offered.offerExpiresAtEpochSeconds!!,
+            alice.transport!!.endpoint, offered.offerDigest!!, bob.transport!!.endpoint, UUID.randomUUID(),
+        )
+        fun code(payload: RoutePayload.Response) =
+            importCode(alice, wrap(bob, payload.encode(), payload.exchangeId, response = true))
+        assertEquals(ErrorCode.PairingMismatch, code(good.copy(offerDigest = "0".repeat(64))))
+        assertEquals(ErrorCode.PairingMismatch, code(good.copy(offerEndpoint = UUID.randomUUID())))
+        assertEquals(ErrorCode.PairingMismatch, code(good.copy(answerEndpoint = alice.transport.endpoint)))
+        assertEquals(ErrorCode.PairingMismatch, code(good.copy(issuedAt = now() + 1, expiresAt = good.expiresAt + 1)))
+
+        // A link that does not exist is never adopted, whatever else links the pair.
+        relay.links += RouteLink(UUID.randomUUID(), alice.transport.endpoint, bob.transport.endpoint, true)
+        val imported = alice.import(pairingBytes(wrap(bob, good.encode(), good.exchangeId, response = true)))
+        val result = alice.routeResult(approve(alice, imported)).ok()
+        assertEquals(Route.Pending, result.route)
+        assertNull(route(alice))
+    }
+
+    @Test
+    fun expiryBoundsHoldAtEachLimitAndAtApproval() {
+        val t = now(bob)
+        fun imports(issued: Long, expires: Long) = bob.coordinator.importPairing(
+            pairingBytes(offerText(offerPayload(issued, expires))), PairingSource.Paste,
+        )
+        assertTrue("lifetime 600", imports(t, t + 600) is PairingResult.Ok)
+        assertCode(ErrorCode.Expired, imports(t, t + 601))
+        assertCode(ErrorCode.Expired, imports(t, t))
+        assertTrue("issued 120 ahead", imports(t + 120, t + 200) is PairingResult.Ok)
+        assertCode(ErrorCode.Expired, imports(t + 121, t + 200))
+        assertTrue("expired 120 ago", imports(t - 500, t - 120) is PairingResult.Ok)
+        assertCode(ErrorCode.Expired, imports(t - 500, t - 121))
+
+        val review = imports(t, t + 60).ok()
+        bob.clock.nowMillis += 182_000
+        assertCode(ErrorCode.Expired, approveResult(bob, review))
+        assertEquals(0, bob.transport!!.redeemCalls)
+    }
+
+    @Test
+    fun alteredSessionValuesFailAtApprovalUnderEveryMethod() {
+        val review = bob.import(alice.export(offer()), PairingSource.Camera)
         for (changed in listOf(
-            review.copy(wrapperText = PairingArtifactCodec().encode(
-                parsed.copy(route = parsed.route!!.copy(endpoint = UUID.randomUUID())))),
-            review.copy(wrapperText = PairingArtifactCodec().encode(
-                parsed.copy(route = parsed.route!!.copy(peerFingerprint = alice.identity)))),
+            review.copy(offeredEndpoint = UUID.randomUUID().toString()),
             review.copy(linkOfferCode = "OTHER"),
+            review.copy(offerDigest = "0".repeat(64)),
             review.copy(wrapperText = null),
+            review.copy(wrapperText = offerText(offerPayload(exchange = review.exchangeId))),
         )) {
             bob.coordinator.store.save(changed)
-            assertEquals(ErrorCode.PairingMismatch, approve(bob, changed, alice).rejected().code)
+            for (method in TrustMethod.entries) {
+                val result = bob.coordinator.approvePairing(changed.id, changed.review!!, method, alice.identity, null)
+                assertCode(ErrorCode.PairingMismatch, result)
+            }
         }
+        assertEquals(0, bob.transport!!.redeemCalls)
     }
 
     @Test
     fun contactChangeBlockRevocationAndExpiryStopTheRepair() {
         val review = bob.import(alice.export(offer()))
 
-        change(bob, bobContact) { it.copy(updatedAtMs = 2) }
-        assertEquals(ErrorCode.RouteUnavailable, approve(bob, review, alice).rejected().code)
-        change(bob, bobContact) { it.copy(updatedAtMs = 1, blocked = true) }
-        assertEquals(ErrorCode.Blocked, approve(bob, review, alice).rejected().code)
-        change(bob, bobContact) { it.copy(blocked = false, trust = Trust.ReplacementRequired) }
-        assertEquals(ErrorCode.ReplacementRequired, approve(bob, review, alice).rejected().code)
-        change(bob, bobContact) { it.copy(trust = Trust.Verified) }
+        change(bob) { it.copy(updatedAtMs = 2) }
+        assertCode(ErrorCode.RouteUnavailable, approveResult(bob, review))
+        change(bob) { it.copy(updatedAtMs = 1, blocked = true) }
+        assertCode(ErrorCode.Blocked, approveResult(bob, review))
+        change(bob) { it.copy(blocked = false, trust = Trust.ReplacementRequired) }
+        assertCode(ErrorCode.ReplacementRequired, approveResult(bob, review))
+        change(bob) { it.copy(trust = Trust.Verified) }
 
-        bob.clock.nowMillis += 600_000
-        assertEquals(ErrorCode.Expired, approve(bob, review, alice).rejected().code)
-        bob.clock.nowMillis -= 600_000
+        bob.clock.nowMillis += 800_000
+        assertCode(ErrorCode.Expired, approveResult(bob, review))
+        bob.clock.nowMillis -= 800_000
 
         bob.e2ee.revokeRelationship(relationship)
-        assertEquals(ErrorCode.ReplacementRequired, approve(bob, review, alice).rejected().code)
+        assertCode(ErrorCode.ReplacementRequired, approveResult(bob, review))
         assertEquals(0, bob.transport!!.redeemCalls)
-        assertEquals(
+        assertCode(
             ErrorCode.ReplacementRequired,
-            bob.coordinator.startPairing(PairingMode.RouteOnly, bobContact).rejected().code,
+            bob.coordinator.startPairing(PairingMode.RouteOnly, bobContact),
         )
+    }
+
+    @Test
+    fun aBlockOrRouteChangeAfterApprovalStopsPromotion() {
+        val approved = approve(bob, bob.import(alice.export(offer())))
+        change(bob) { it.copy(blocked = true) }
+        assertTrue(bob.routeResult(approved) is PairingResult.Rejected)
+        assertEquals(0, bob.transport!!.redeemCalls)
+        change(bob) { it.copy(blocked = false) }
+        bob.transport.onRedeem = { change(bob) { it.copy(updatedAtMs = 9) } }
+        assertCode(ErrorCode.RouteUnavailable, bob.routeResult(approved))
+        assertNull(route(bob))
     }
 
     @Test
@@ -205,7 +254,7 @@ class PairingRouteOnlyTest {
             review.id, review.review!!, Verification.IndependentFingerprint, alice.identity,
             ContactId(UUID.fromString(bobContact)),
         )
-        assertEquals(ErrorCode.PairingMismatch, result.rejected().code)
+        assertCode(ErrorCode.PairingMismatch, result)
         assertTrustUntouched()
     }
 
@@ -215,8 +264,10 @@ class PairingRouteOnlyTest {
         val offered = codec.decode(pairingText(alice.export(offer()))) as PairingArtifact.Invitation
         for (bad in listOf(
             offered.copy(e2eeArtifact = "e2ee1:x"),
-            offered.copy(route = null),
-            offered.copy(mode = PairingMode.Combined),
+            offered.copy(route = RouteSection(TEST_ORIGIN, null, null, null)),
+            offered.copy(displayName = "x"),
+            offered.copy(sealedEnvelope = null),
+            offered.copy(mode = PairingMode.Combined, e2eeArtifact = "e2ee1:x"),
         )) {
             assertEquals(ErrorCode.Invalid, importCode(bob, codec.encode(bad)))
         }
@@ -226,89 +277,245 @@ class PairingRouteOnlyTest {
     fun gateIsOffByDefault() {
         val wrapper = alice.export(offer())
         TestParty(relay = relay).use { carol ->
-            assertEquals(
-                ErrorCode.Unsupported,
-                carol.coordinator.importPairing(wrapper, PairingSource.Camera).rejected().code,
-            )
-            assertEquals(
-                ErrorCode.Unsupported,
-                carol.coordinator.startPairing(PairingMode.RouteOnly, aliceContact).rejected().code,
-            )
+            assertCode(ErrorCode.Unsupported, carol.coordinator.importPairing(wrapper, PairingSource.Camera))
+            assertCode(ErrorCode.Unsupported, carol.coordinator.startPairing(PairingMode.RouteOnly, aliceContact))
         }
-        assertFalse(relay.links.isNotEmpty())
-    }
-
-    private fun publishServer(party: TestParty) = party.chatStore.transportDao().insertServer(ServerEntity(
-        origin = TEST_ORIGIN, enrollmentMode = ServerEnrollmentMode.Public, enrollmentState = ServerState.Active,
-        credentialRef = "ref", nodeEndpoint = null, defaultEndpoint = null, activeKey = TEST_ORIGIN,
-        createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
-    ))
-
-    /** One complete repair; returns bob's and alice's active route rows. */
-    private fun repair(): Pair<RouteEntity, RouteEntity> {
-        val bobApproved = approve(bob, bob.import(alice.export(offer())), alice).ok()
-        bob.routeResult(bobApproved).ok()
-        val aliceApproved = approve(alice, alice.import(bob.export(bobApproved)), bob).ok()
-        assertEquals(Route.Active, alice.routeResult(aliceApproved).ok().route)
-        return bob.chatStore.transportDao().activeRoute(bobContact)!! to
-            alice.chatStore.transportDao().activeRoute(aliceContact)!!
-    }
-
-    private fun retire(party: TestParty, row: RouteEntity) =
-        party.chatStore.transportDao().retireRoute(row.id, 2, 2)
-
-    @Test
-    fun trustedChannelApprovesAPastedOfferWithoutComparison() {
-        val pasted = bob.import(alice.export(offer()), PairingSource.Paste)
-        val approved = bob.coordinator.approvePairing(
-            pasted.id, pasted.review!!, TrustMethod.TrustedChannel, null, null,
-        ).ok()
-        assertEquals(TrustMethod.TrustedChannel, bob.session(approved).trustMethod)
-        assertEquals(Route.Active, bob.routeResult(approved).ok().route)
-        assertTrustUntouched()
+        assertTrue(relay.links.isEmpty())
     }
 
     @Test
-    fun routeTamperingIsRejectedUnderEveryMethod() {
-        val scanned = bob.import(alice.export(offer()), PairingSource.Camera)
-        bob.coordinator.store.save(scanned.copy(offeredEndpoint = UUID.randomUUID().toString()))
-        for (method in TrustMethod.entries) {
-            val result = bob.coordinator.approvePairing(scanned.id, scanned.review!!, method, alice.identity, null)
-            assertEquals(method.name, ErrorCode.PairingMismatch, result.rejected().code)
-        }
+    fun anAcceptedOfferCannotBeApprovedAgainByAnotherSession() {
+        val wrapper = alice.export(offer())
+        val first = approve(bob, bob.import(wrapper))
+        bob.coordinator.store.delete(first.id)
+        val replayed = bob.import(wrapper)
+        assertCode(ErrorCode.PairingMismatch, approveResult(bob, replayed))
+        assertNull("the refused intent is not kept", bob.session(replayed).approvalMessageId)
+        assertCode(ErrorCode.PairingMismatch, approveResult(bob, replayed))
         assertEquals(0, bob.transport!!.redeemCalls)
     }
 
     @Test
-    fun generationContinuesAfterARetiredRouteAndTheOldLinkIsNotAdopted() {
-        publishServer(alice)
-        publishServer(bob)
-        val (bobFirst, aliceFirst) = repair()
-        assertEquals(0L, bobFirst.generation)
-        retire(bob, bobFirst)
-        retire(alice, aliceFirst)
-        assertEquals("revocation is still outstanding", 1, relay.links.size)
+    fun aRecordedApprovalFinishesAfterRestartAndExpiry() {
+        val review = bob.import(alice.export(offer()))
+        val approved = approve(bob, review)
+        // As if the completion record was lost after the engine accepted the envelope.
+        bob.coordinator.store.save(
+            review.copy(
+                approvalMessageId = approved.approvalMessageId, approvalDigest = approved.approvalDigest,
+                trustMethod = approved.trustMethod,
+            ),
+        )
+        bob.restart()
+        passExpiry(bob)
+        assertTrue(bob.coordinator.recoverPending().sessions.any { it.id == review.id })
+        assertEquals(PairingStage.Paired, approve(bob, bob.session(review)).stage)
+    }
 
-        val (bobSecond, aliceSecond) = repair()
-        assertEquals(1L, bobSecond.generation)
-        assertEquals(1L, aliceSecond.generation)
-        assertTrue(bobSecond.linkId != bobFirst.linkId)
-        assertEquals(bobSecond.linkId, aliceSecond.linkId)
-        assertTrustUntouched()
+    @Test
+    fun bothSidesResumeAfterRestart() {
+        val offered = offer()
+        alice.restart()
+        val approved = approve(bob, bob.import(alice.export(offered)))
+        bob.restart()
+        assertTrue(bob.coordinator.recoverPending().routePending.any { it.id == approved.id })
+        val answered = bob.routeResult(approved).ok()
+        bob.restart()
+        val response = alice.import(bob.export(answered))
+        alice.restart()
+        val done = approve(alice, response)
+        alice.restart()
+        assertEquals(Route.Active, alice.routeResult(done).ok().route)
+        assertNotNull(route(alice))
+    }
+
+    @Test
+    fun aMissingServerRecordIsReportedInsteadOfSucceeding() {
+        val approved = approve(bob, bob.import(alice.export(offer())))
+        val server = bob.chatStore.transportDao().activeServer()!!
+        bob.chatStore.transportDao().updateServer(server.copy(activeKey = null))
+        assertCode(ErrorCode.RouteUnavailable, bob.routeResult(approved))
+        assertTrue(bob.session(approved).needsRoute())
+        bob.chatStore.transportDao().updateServer(server)
+        assertEquals(Route.Active, bob.routeResult(approved).ok().route)
+    }
+
+    @Test
+    fun lostRedemptionReplyListsFirstAndOtherwiseStaysPending() {
+        val approved = approve(bob, bob.import(alice.export(offer())))
+        bob.transport!!.redeemFailure = TransportFailure.Uncertain
+        assertCode(ErrorCode.Uncertain, bob.routeResult(approved))
+        assertTrue(bob.session(approved).needsRoute())
+        bob.transport.redeemCommits = true
+        assertEquals(Route.Active, bob.routeResult(approved).ok().route)
+        assertEquals(1, relay.links.size)
+    }
+
+    @Test
+    fun aLostResponseIsRepairedByANewOfferThatAdoptsTheSameLink() {
+        answer(offer())
+        val link = relay.links.single()
+        repair()
+        assertEquals(link, relay.links.single())
+        assertEquals("adopted, not redeemed again", 1, bob.transport!!.redeemCalls)
+        assertEquals(link.id.toString(), route(alice)!!.linkId)
+        assertEquals(0, bob.transport.revokeCalls + alice.transport!!.revokeCalls)
+    }
+
+    @Test
+    fun repairingTheSamePairKeepsTheLinkAndItsRow() {
+        repair()
+        val link = relay.links.single()
+        val row = route(bob)!!
+        repair()
+        assertEquals(link, relay.links.single())
+        assertEquals(row.id, route(bob)!!.id)
+        assertEquals(0, bob.transport!!.revokeCalls + alice.transport!!.revokeCalls)
+    }
+
+    @Test
+    fun aCondemnedSamePairLinkIsRevokedBeforeRedemption() {
+        val condemned = oldRoute(bob, alice.transport!!.endpoint, RouteState.CleanupPending, active = false)
+        val approved = approve(bob, bob.import(alice.export(offer())))
+        bob.transport!!.revokeFailure = TransportFailure.Temporary
+        assertCode(ErrorCode.CleanupPending, bob.routeResult(approved))
+        assertEquals("no redemption while it remains", 0, bob.transport.redeemCalls)
+
+        bob.transport.revokeFailure = null
+        assertEquals(Route.Active, bob.routeResult(approved).ok().route)
+        assertFalse(linked(condemned))
+        assertEquals(1L, route(bob)!!.generation)
+    }
+
+    @Test
+    fun aCondemnedLinkOnTheOwnEndpointIsRevokedBeforeAnOfferIsRequested() {
+        val condemned = oldRoute(alice, bob.transport!!.endpoint, RouteState.Revoked, active = false)
+        val start = alice.coordinator.startPairing(PairingMode.RouteOnly, aliceContact).ok()
+        alice.transport!!.revokeFailure = TransportFailure.Temporary
+        assertCode(ErrorCode.CleanupPending, runBlocking { alice.coordinator.prepareRouteOffer(start.id) })
+        assertNull(alice.session(start).linkOfferCode)
+        alice.transport.revokeFailure = null
+        runBlocking { alice.coordinator.prepareRouteOffer(start.id) }.ok()
+        assertFalse(linked(condemned))
+    }
+
+    @Test
+    fun aReplacedLinkIsNeitherRevokedNorAccepted() {
+        val previousPeer = UUID.randomUUID()
+        val previous = oldRoute(bob, previousPeer)
+        repair()
+        assertTrue(linked(previous))
+        val retired = bob.chatStore.transportDao().route(previous.id)!!
+        assertNull(retired.activeKey)
+        assertEquals(RouteState.Active, retired.status)
+        assertEquals(0, bob.transport!!.revokeCalls)
+        assertEquals(
+            "nothing is accepted on it", InboundDisposition.Release(AckReason.Rejected),
+            deliver(sealedText(alice, "old"), previousPeer, bob),
+        )
+    }
+
+    @Test
+    fun repairingBackToAReplacedPairStopsWithoutRedeemingOrRevoking() {
+        val replaced = oldRoute(bob, alice.transport!!.endpoint, active = false)
+        val approved = approve(bob, bob.import(alice.export(offer())))
+        assertCode(ErrorCode.CleanupPending, bob.routeResult(approved))
+        assertEquals(0, bob.transport!!.redeemCalls)
+        assertEquals(0, bob.transport.revokeCalls)
+        assertTrue(linked(replaced))
+    }
+
+    @Test
+    fun startingARepairAbandonsOlderAttemptsWithoutTouchingTheNewLink() {
+        val older = offer()
+        val newer = offer()
+        assertEquals(PairingStage.Cancelled, alice.session(older).stage)
+        finish(answer(newer))
+        passExpiry(alice)
+        cleanUp(alice, older).ok()
+        assertEquals(1, relay.links.size)
+        assertEquals(RouteState.Active, route(alice)!!.status)
     }
 
     @Test
     fun aRouteThatCameAndWentMakesAnEarlierRepairStale() {
         val review = bob.import(alice.export(offer()), PairingSource.Camera)
-        publishServer(bob)
-        val row = RouteEntity(
-            id = "row", linkId = UUID.randomUUID().toString(), contactId = bobContact,
-            serverId = bob.chatStore.transportDao().activeServer()!!.id, localEndpoint = "a", remoteEndpoint = "b",
-            status = RouteState.Active, generation = 0, activeKey = bobContact, createdAtMs = 1, updatedAtMs = 1,
-            retiredAtMs = null,
+        val row = oldRoute(bob, UUID.randomUUID(), linked = false)
+        bob.chatStore.transportDao().retireRoute(row.id, 2, 2)
+        assertCode(ErrorCode.RouteUnavailable, approveResult(bob, review))
+    }
+
+    @Test
+    fun aRoutePayloadOverTheCarrierIsRefusedWithoutReplayState() {
+        val offered = offer()
+        val envelope = decodeEnvelope(offered.sealedEnvelope!!)!!
+        assertEquals(
+            InboundDisposition.Release(AckReason.Rejected),
+            deliver(envelope, alice.transport!!.endpoint, bob),
         )
-        bob.chatStore.transportDao().insertRoute(row)
-        retire(bob, row)
-        assertEquals(ErrorCode.RouteUnavailable, approve(bob, review, alice).rejected().code)
+        assertTrue(history(bob).isEmpty())
+        assertEquals("still importable", PairingStage.Paired, approve(bob, bob.import(alice.export(offered))).stage)
+    }
+
+    @Test
+    fun aDeferredRoutePayloadIsRefusedWithoutReplayState() {
+        TestParty(relay = relay, routeOnly = true).use { carol ->
+            // Carol answers Alice's invitation and seals a route payload before Alice completes.
+            val invitation = alice.e2ee.createInvitation()
+            val inspected = carol.e2ee.inspectArtifact(invitation.text()) as InspectedInvitation
+            val accepted = carol.e2ee.acceptInvitation(inspected, PairingApproval.of(inspected.peerIdentityId))
+            val envelope = carol.e2ee.seal(accepted.relationshipId, offerPayload().encode()).envelopeBytes()
+            assertEquals(
+                InboundDisposition.Release(AckReason.DeferredCustody),
+                deliver(envelope, carol.transport!!.endpoint, alice),
+            )
+            val response = alice.e2ee.inspectArtifact(accepted.responseText()) as InspectedResponse
+            alice.e2ee.completePairing(response, PairingApproval.of(response.peerIdentityId))
+
+            val report = acceptor(alice).reprocessDeferred()
+            assertEquals(0, report.accepted)
+            assertEquals(1, report.rejected)
+            val opened = alice.e2ee.open(envelope)
+            assertEquals(
+                "no replay record", us.voidpoint.arqs.e2ee.ReceiveOutcome.ACCEPTED,
+                alice.e2ee.acceptVerified(opened.verifiedMessage!!) { _, _ -> }.outcome,
+            )
+        }
+    }
+
+    @Test
+    fun anOfferFromAnUnfinishedPairingAsksToFinishItAndTakesNoCustody() {
+        TestParty(relay = relay, routeOnly = true).use { carol ->
+            val invitation = alice.e2ee.createInvitation()
+            val inspected = carol.e2ee.inspectArtifact(invitation.text()) as InspectedInvitation
+            val accepted = carol.e2ee.acceptInvitation(inspected, PairingApproval.of(inspected.peerIdentityId))
+            val exchange = UUID.randomUUID()
+            val sealed = carol.e2ee.seal(
+                accepted.relationshipId, offerPayload(exchange = exchange).encode(),
+            ).envelopeBytes()
+            val text = PairingArtifactCodec().encode(
+                PairingArtifact.Invitation(
+                    exchange, PairingMode.RouteOnly, null, null, null, encodeEnvelope(sealed),
+                ),
+            )
+            assertEquals(ErrorCode.VerificationRequired, importCode(alice, text))
+            assertTrue(alice.e2ee.deferredEnvelopes().entries().isEmpty())
+        }
+    }
+
+    @Test
+    fun aSharedNameDoesNotMakeAnOutstandingOfferStale() {
+        oldRoute(alice, bob.transport!!.endpoint, linked = false)
+        val offered = offer()
+        val event = us.voidpoint.arqs.chat.core.ports.ChatEvent(
+            UUID.randomUUID(), java.time.Instant.ofEpochMilli(1_000),
+            us.voidpoint.arqs.chat.core.ports.ChatContent.Profile(1, "Bob"),
+        )
+        val bytes = (us.voidpoint.arqs.chat.core.wire.createChatCodec().encode(
+            event, us.voidpoint.arqs.chat.core.ports.CodecLimits(131_072, 4),
+        ) as us.voidpoint.arqs.chat.core.ports.CodecResult.Value).value
+        deliver(bob.e2ee.seal(relationship, bytes).envelopeBytes(), bob.transport.endpoint, alice)
+        assertEquals("Bob", contact(alice).peerName)
+        assertEquals(Route.Active, finish(answer(offered)).route)
     }
 }

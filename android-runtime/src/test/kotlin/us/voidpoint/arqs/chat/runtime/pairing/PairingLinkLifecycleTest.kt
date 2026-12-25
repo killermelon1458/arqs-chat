@@ -35,7 +35,8 @@ class PairingLinkLifecycleTest {
     fun anExpiredInvitationRevokesTheLinkThePeerRedeemed() {
         val (_, response) = answered(alice.startRouted())
         assertEquals(1, relay.links.size)
-        alice.clock.nowMillis += 11 * 60_000
+        // Past the session and the offer's code, including the skew allowance.
+        alice.clock.nowMillis += 13 * 60_000
 
         val recovery = alice.coordinator.recoverPending()
         assertEquals(listOf(response.id), recovery.cleanupPending.map { it.id })
@@ -57,6 +58,9 @@ class PairingLinkLifecycleTest {
         assertEquals("the link might belong to the second offer", 1, relay.links.size)
 
         alice.coordinator.cancelPairing(second.id).ok()
+        assertEquals("the code is still redeemable", ErrorCode.CleanupPending, cleanup(response).rejected().code)
+        assertTrue("but the link is revoked at once", relay.links.isEmpty())
+        alice.clock.nowMillis += 13 * 60_000
         cleanup(response).ok()
         assertTrue(relay.links.isEmpty())
     }
@@ -69,6 +73,7 @@ class PairingLinkLifecycleTest {
         alice.coordinator.store.save(
             alice.session(response).copy(id = us.voidpoint.arqs.chat.contract.SessionId(java.util.UUID.randomUUID())),
         )
+        alice.clock.nowMillis += 13 * 60_000
         cleanup(response).ok()
         assertTrue(relay.links.isEmpty())
     }

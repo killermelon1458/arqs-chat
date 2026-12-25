@@ -37,11 +37,6 @@ data class RouteSection(
     val fingerprint: String?,
     /** Bidirectional link code on invitation initiation only. */
     val linkCode: String?,
-    /**
-     * Route-only: the full fingerprint the sender expects the recipient to have. PROPOSED field;
-     * the specification requires the value but has not frozen its name.
-     */
-    val peerFingerprint: String? = null,
 )
 
 /** Parsed Chat pairing artifact. Fields are unsigned routing/display hints. */
@@ -51,6 +46,11 @@ sealed interface PairingArtifact {
     abstract val e2eeArtifact: String?
     abstract val route: RouteSection?
     abstract val displayName: String?
+    /**
+     * Route-only: the unpadded Base64URL E2EE envelope that carries the whole offer or response.
+     * Null for every other mode.
+     */
+    abstract val sealedEnvelope: String?
     data class Invitation(
         override val exchangeId: UUID,
         override val mode: PairingMode,
@@ -58,6 +58,7 @@ sealed interface PairingArtifact {
         /** Null only for route-only offers, which establish no trust. */
         override val e2eeArtifact: String?,
         override val route: RouteSection?,
+        override val sealedEnvelope: String? = null,
     ) : PairingArtifact
 
     data class Response(
@@ -67,6 +68,7 @@ sealed interface PairingArtifact {
         override val displayName: String?,
         override val e2eeArtifact: String?,
         override val route: RouteSection?,
+        override val sealedEnvelope: String? = null,
     ) : PairingArtifact
 }
 
@@ -102,11 +104,9 @@ class PairingArtifactCodec {
                     route.endpoint?.let { put("endpoint", JsonPrimitive(it.toString())) }
                     route.fingerprint?.let { put("fingerprint", JsonPrimitive(validateFingerprint(it))) }
                     route.linkCode?.let { put("link_code", JsonPrimitive(it)) }
-                    route.peerFingerprint?.let {
-                        put("peer_fingerprint", JsonPrimitive(validateFingerprint(it)))
-                    }
                 })
             }
+            artifact.sealedEnvelope?.let { put("sealed", JsonPrimitive(it)) }
         }
         val jsonText = obj.toString()
         require(jsonText.byteSize() <= PAIRING_WRAPPER_MAX_BYTES) {
@@ -183,14 +183,17 @@ class PairingArtifactCodec {
                 endpoint = endpoint,
                 fingerprint = routeObj.stringField("fingerprint")?.let(::validateFingerprint),
                 linkCode = routeObj.stringField("link_code"),
-                peerFingerprint = routeObj.stringField("peer_fingerprint")?.let(::validateFingerprint),
             )
         }
-        if (mode == PairingMode.RouteOnly && (e2eeArtifact != null || route == null)) {
-            throw PairingArtifactException("Route-only artifacts carry a route and no e2ee_artifact")
+        val sealedEnvelope = obj.stringField("sealed")
+        if (mode == PairingMode.RouteOnly &&
+            (sealedEnvelope == null || e2eeArtifact != null || route != null || displayName != null ||
+                (kind == "response") != (reference != null))
+        ) {
+            throw PairingArtifactException("Route-only artifacts carry only a sealed envelope")
         }
-        if (mode != PairingMode.RouteOnly && route?.peerFingerprint != null) {
-            throw PairingArtifactException("peer_fingerprint is only valid for route-only artifacts")
+        if (mode != PairingMode.RouteOnly && sealedEnvelope != null) {
+            throw PairingArtifactException("sealed is only valid for route-only artifacts")
         }
 
         return when (kind) {
@@ -201,6 +204,7 @@ class PairingArtifactCodec {
                 e2eeArtifact = e2eeArtifact ?: if (mode == PairingMode.RouteOnly) null
                     else throw PairingArtifactException("Missing e2ee_artifact for invitation"),
                 route = route,
+                sealedEnvelope = sealedEnvelope,
             )
             "response" -> PairingArtifact.Response(
                 exchangeId = exchangeId,
@@ -209,6 +213,7 @@ class PairingArtifactCodec {
                 displayName = displayName,
                 e2eeArtifact = e2eeArtifact,
                 route = route,
+                sealedEnvelope = sealedEnvelope,
             )
             else -> throw PairingArtifactException("Unknown kind: $kind")
         }
@@ -282,11 +287,9 @@ class PairingArtifactCodec {
      * materialized; the existing JSON decoder builds the tree after all structural checks.
      * Work counts values (including containers); the byte cap bounds lexical scanning.
      */
-    private fun validateStructure(source: String) {
-        StructuralValidator(source).validate()
-    }
+    private fun validateStructure(source: String) = validateStrictJson(source)
 
-    private class StructuralValidator(private val source: String) {
+    internal class StructuralValidator(private val source: String) {
         private var pos = 0
         private var work = 0
 
@@ -457,3 +460,6 @@ class PairingArtifactCodec {
 
     private fun String.byteSize(): Long = toByteArray(Charsets.UTF_8).size.toLong()
 }
+
+/** Rejects duplicate keys, trailing text and anything outside the strict JSON grammar. */
+internal fun validateStrictJson(source: String) = PairingArtifactCodec.StructuralValidator(source).validate()

@@ -43,6 +43,12 @@ enum class CleanupKind {
 
     /** The relay link of one retired route row. */
     Link,
+
+    /**
+     * Not cleanup: the time during which an offered route repair keeps the peer's early traffic.
+     * Due at its deadline, never shown, retried or counted as outstanding.
+     */
+    RepairWindow,
 }
 
 /** Durable work left after a local disable. Identified by [kind], [contactId] and [target]. */

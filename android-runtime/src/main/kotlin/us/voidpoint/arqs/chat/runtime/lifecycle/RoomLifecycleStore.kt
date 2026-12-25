@@ -224,6 +224,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     private fun type(kind: CleanupKind) = when (kind) {
         CleanupKind.Link -> CleanupType.RouteRetire
         CleanupKind.ServerSessions -> CleanupType.ServerRetire
+        CleanupKind.RepairWindow -> CleanupType.Other
         else -> CleanupType.ContactRemove
     }
 

@@ -132,6 +132,9 @@ internal class Node(private val network: Network) : AutoCloseable {
 
     var runtime: ChatRuntime
 
+    /** Applies to runtimes created after it is set. */
+    var routeOnlyEnabled = false
+
     init {
         chat.inTransaction {
             chat.installationDao().insertInstallation(
@@ -158,7 +161,7 @@ internal class Node(private val network: Network) : AutoCloseable {
             notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures,
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10),
-        ),
+        ).also { it.routeOnlyEnabled = routeOnlyEnabled },
     )
 
     /** Process death: reopened database, new engine and runtime over the same durable state. */

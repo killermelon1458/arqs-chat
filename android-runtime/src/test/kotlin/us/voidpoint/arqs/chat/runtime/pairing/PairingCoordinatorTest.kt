@@ -214,12 +214,8 @@ class PairingCoordinatorTest {
                 mode = PairingMode.RouteOnly,
                 displayName = null,
                 e2eeArtifact = null,
-                route = RouteSection(
-                    origin = "https://chat.example",
-                    endpoint = UUID.randomUUID(),
-                    fingerprint = alice.localIdentityId,
-                    linkCode = null,
-                ),
+                route = null,
+                sealedEnvelope = "AAAA",
             )
             val text = PairingArtifactCodec().encode(artifact)
             val result = bob.coordinator.importPairing(
