@@ -85,8 +85,10 @@ class ChatUiTest {
                 }
             }
         }
-        val clipboard = InstrumentationRegistry.getInstrumentation().targetContext
-            .getSystemService(ClipboardManager::class.java)
+        // Android 8 creates a Handler inside this service, so it must be looked up on the main thread.
+        val clipboard = compose.runOnUiThread {
+            InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(ClipboardManager::class.java)
+        }
         fun copied() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
         compose.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("test", "")) }
         compose.onNodeWithText(body).performTouchInput { longClick(Offset(8f, 8f)) }
