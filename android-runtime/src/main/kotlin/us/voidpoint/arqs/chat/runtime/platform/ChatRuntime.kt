@@ -263,6 +263,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             val revoked = step(0) { detectRevokedLinks(current) }
             step(Unit) { retryPairingCleanup(current) }
             val established = if (allowed) step(0) { retryRoutes(current) } else 0
+            // A promotion schedules revocation of the link it replaced.
+            if (established > 0) step(0) { lifecycleEngine.runCleanup() }
             val deferred = step(0) { current.acceptor?.reprocessDeferred()?.accepted ?: 0 }
             step(0) { lifecycleEngine.publishOwnName() }
             step(Unit) { mergeDelivered() }

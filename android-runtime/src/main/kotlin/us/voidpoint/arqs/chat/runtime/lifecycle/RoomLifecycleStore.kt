@@ -74,6 +74,16 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         return ids
     }
 
+    /**
+     * Retires a route that a new one replaced and schedules revocation of its link, and of no other.
+     * Call inside the transaction that records the new route.
+     */
+    fun replaceRoute(routeId: String, nowMs: Long) {
+        val row = transport.route(routeId) ?: return
+        setRoute(routeId, RouteState.CleanupPending, nowMs)
+        schedule(CleanupJob(CleanupKind.Link, row.contactId, routeId), nowMs)
+    }
+
     override fun routeRevoked(linkId: String, nowMs: Long): String? {
         val id = ids("SELECT id FROM route WHERE linkId = ? AND activeKey IS NOT NULL", linkId).firstOrNull()
             ?: return null

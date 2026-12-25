@@ -33,3 +33,15 @@ See the acceptance sections of `tasks/IN.md`, `OUT.md`, `LIFE.md`, `PAIR-R3.md`,
 ## History
 
 Predecessor checkpoints: `~/.copilot/session-state/c8471b55-06e4-492b-b917-3faa841dc65c/checkpoints/`. `.codex/` notes and `/home/obtuse` paths in old task text are historical.
+
+## Android 8/9 cannot reach the server (2026-12-24, physical device + live server)
+
+`https://arqs.voidpoint.us` accepts TLS 1.3 only (TLS 1.2 gets `protocol_version`, checked with `openssl s_client`). Android has no platform TLS 1.3 before API 29, so the S7 (API 26) fails every HTTPS request with `SSLHandshakeException`, which the transport reports as `Temporary`. The S21 (API 34) reaches `/health` through both `HttpsURLConnection` and `ARQSClient`. min SDK is 26. Owner decision pending: allow TLS 1.2 on the server, bundle Conscrypt in the app, or raise min SDK to 29. First two-phone run `20261225T014109Z-361ee7a8`: 0 passed, 2 failed at setup, 10 skipped; server cleanup complete, both identities deleted.
+
+## Checkpoint 2026-12-24 (usage limit reached)
+
+- **Live server, one device (S21, not two-device evidence):** `task/INT-LIVE` `ce80024`, run `20261225T015357Z-31b31ab4-one-device`: 12 passed, 0 failed, 0 skipped; server cleanup complete; test package uninstalled. Two-phone run still blocked by the TLS finding above. Harness not yet integrated; its single-device change had no separate review.
+- **PAIR-R5 option D:** integrated; gate on the merged tree passed (contract 3, core 98, android-runtime 390 with 1 live test skipped, app 34). Open items are in the blocker register.
+- **KEY-R1:** design `task/KEY-R1-design` `ebcbe87` approved for implementation (start after R5-D merges). Owner choices pending: one action for all affected rows; keep legacy read fallback; leave old per-row keys; accept a persistently ambiguous key blocking pairing in V1.
+- **WIREUP:** `task/WIREUP`, partial; worker told to commit, push and stop. Not reviewed or gated.
+- **Owner decision pending:** TLS 1.2 on the server, Conscrypt in the app, or min SDK 29.
