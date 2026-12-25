@@ -11,6 +11,8 @@ import us.voidpoint.arqs.chat.contract.ConversationId
 import us.voidpoint.arqs.chat.contract.MessageId
 import us.voidpoint.arqs.chat.contract.SendText
 import us.voidpoint.arqs.chat.core.ports.CarrierPacket
+import us.voidpoint.arqs.chat.files.FileFrame
+import us.voidpoint.arqs.chat.files.SingleFile
 import us.voidpoint.arqs.chat.core.ports.Delivery
 import us.voidpoint.arqs.chat.core.ports.RouteLink
 import us.voidpoint.arqs.chat.runtime.platform.Deferral
@@ -63,7 +65,11 @@ internal class Network {
 }
 
 /** One installation with a real database and E2EE engine, running the composed runtime. */
-internal class Node(private val network: Network) : AutoCloseable {
+internal class Node(
+    private val network: Network,
+    /** None by default, so that tests of other behavior count only the traffic they cause. */
+    private val features: List<String> = emptyList(),
+) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
     val chat: ChatStore get() = party.chatStore
@@ -84,6 +90,10 @@ internal class Node(private val network: Network) : AutoCloseable {
 
     val submitted = mutableListOf<CarrierPacket>()
     var submitFailure: TransportFailure? = null
+    /** Runs while a submission is in flight, after the relay took the packet. */
+    var whileSubmitting: (() -> Unit)? = null
+    /** Bytes this installation still has for files. */
+    var space = Long.MAX_VALUE
     var listFailure: TransportFailure? = null
     var redeemFailure: TransportFailure? = null
     var redeemRetryAfter: Long? = null
@@ -99,6 +109,7 @@ internal class Node(private val network: Network) : AutoCloseable {
             submitFailure?.let { return TransportResult.Failed(it) }
             val inbox = synchronized(network) { network.inboxes.getOrPut(packet.to) { mutableListOf() } }
             synchronized(network) { inbox += Delivery(UUID.randomUUID(), packet) }
+            whileSubmitting?.invoke()
             return TransportResult.Ok(
                 SubmissionReceipt(Submission.Accepted, Instant.ofEpochMilli(now + packet.ttlSeconds!! * 1000L)),
             )
@@ -158,7 +169,7 @@ internal class Node(private val network: Network) : AutoCloseable {
     private fun newRuntime(credentials: (String) -> String? = { "key" }) = ChatRuntime(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
-            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures,
+            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features,
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10),
         ).also { it.routeOnlyEnabled = routeOnlyEnabled },
@@ -210,6 +221,19 @@ internal class Node(private val network: Network) : AutoCloseable {
     fun send(peer: Node, text: String): UUID {
         val id = UUID.randomUUID()
         val admitted = runtime.outbound.send(SendText(requestId = id, conversation = ConversationId(conversationId(peer)), text = text, replyTo = null))
+        check(admitted is Admission.Accepted<MessageId>) { "not admitted: $admitted" }
+        return id
+    }
+
+    val filesDirectory get() = File(pictures, "files")
+    fun storedFiles() = filesDirectory.listFiles()?.toList().orEmpty()
+
+    /** Queues a file as the engine does, without its local record. */
+    fun sendFile(peer: Node, content: ByteArray, name: String = "data.bin", id: UUID = UUID.randomUUID()): UUID {
+        val frame = FileFrame.encode(
+            SingleFile(id, name, "application/octet-stream", Instant.ofEpochMilli(now), content),
+        )
+        val admitted = runtime.outbound.sendFile(conversationId(peer), id, name, frame)
         check(admitted is Admission.Accepted<MessageId>) { "not admitted: $admitted" }
         return id
     }

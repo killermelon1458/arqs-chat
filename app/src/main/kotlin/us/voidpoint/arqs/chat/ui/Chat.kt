@@ -52,6 +52,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val summary = conversations.find { it.id == screen.id }
     val view = (contact as? Load.Data)?.value
     val composer = model.composer(screen.id)
+    val attach = rememberFileAttacher(model, screen.id)
+    val save = rememberFileSaver(model, screen.id)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<MessageId?>(null) }
@@ -129,6 +131,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
                     onSend = { model.send(screen.id) },
+                    canAttach = gate.allowed && summary?.acceptsFiles == true,
+                    onAttach = attach,
                 )
             }
         },
@@ -160,6 +164,9 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                 onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                                 onRepair = { model.navigate(Screen.Contact(screen.contact)) },
                                 onJump = { jumpTo = it.value.toString() },
+                                attachment = { AttachmentContent(model, screen.id, message) },
+                                onSave = { message.attachment?.let { save(message.id, it) } },
+                                onCancelFile = { model.submit(Command.CancelFile(screen.id, message.id)) },
                             )
                         }
                     }
@@ -176,6 +183,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
             }
         }
     }
+    ConfirmSendFile(model, screen.id)
     delete?.let { id ->
         Confirm(
             "Delete message?", "This deletes only your copy on this device. It is not recalled from the other person.",
@@ -272,6 +280,9 @@ fun MessageBubble(
     picture: PictureSlot = PictureSlot.None,
     avatar: AvatarRef? = null,
     name: String = "",
+    attachment: @Composable () -> Unit = { AttachmentContent(null, null, message) },
+    onSave: () -> Unit = {},
+    onCancelFile: () -> Unit = {},
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -316,7 +327,9 @@ fun MessageBubble(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    SelectionContainer {
+                    if (message.attachment != null) {
+                        attachment()
+                    } else SelectionContainer {
                         Text(
                             message.text,
                             Modifier.semantics {
@@ -352,7 +365,13 @@ fun MessageBubble(
             }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
-                DropdownMenuItem({ Text("Copy message") }, {
+                if (message.attachment?.available == true) {
+                    DropdownMenuItem({ Text("Save file to...") }, { menu = false; onSave() })
+                }
+                if (canCancelFile(message)) {
+                    DropdownMenuItem({ Text("Cancel sending") }, { menu = false; onCancelFile() })
+                }
+                if (message.attachment == null) DropdownMenuItem({ Text("Copy message") }, {
                     menu = false
                     copyText(context, "Message", message.text)
                 })
@@ -390,6 +409,8 @@ fun ComposerBar(
     onText: (String) -> Unit,
     onCancelReply: () -> Unit,
     onSend: () -> Unit,
+    canAttach: Boolean = false,
+    onAttach: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
         reply?.let {
@@ -399,6 +420,9 @@ fun ComposerBar(
             }
         }
         Row(verticalAlignment = Alignment.Bottom) {
+            IconButton(onClick = onAttach, Modifier.size(56.dp), enabled = canAttach) {
+                Icon(Icons.Default.AttachFile, "Attach a file")
+            }
             OutlinedTextField(text, onText, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 6)
             IconButton(onClick = onSend, Modifier.size(56.dp), enabled = canSend) {
                 Icon(Icons.AutoMirrored.Filled.Send, "Send")

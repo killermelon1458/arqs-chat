@@ -104,8 +104,6 @@ class InboundAcceptor(
     private val ownEndpoint: UUID,
     private val codec: ChatCodec = createChatCodec(),
     private val nowMs: () -> Long = System::currentTimeMillis,
-    /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
-    private val onPeerTraffic: (relationshipId: String) -> Unit = {},
     /** Where received files are kept; without it a file has no app effect. */
     private val files: LocalFiles? = null,
     private val storageSpace: StorageSpace = StorageSpace.Volume,
@@ -113,6 +111,8 @@ class InboundAcceptor(
     /** A peer refused a file of ours. Called inside the acceptance transaction. */
     private val onFileRefused: (peer: String, messageId: UUID, reason: ChatContent.FileCancel.Reason) -> Unit =
         { _, _, _ -> },
+    /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
+    private val onPeerTraffic: (relationshipId: String) -> Unit = {},
 ) : InboundAcceptance {
 
     /** Recent refusal replies per peer, for their rate limit. */

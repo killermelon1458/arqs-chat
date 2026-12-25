@@ -95,6 +95,8 @@ class RuntimeDependencies(
     val filesDirectory: File = File(picturesDirectory, "files"),
     val storageSpace: StorageSpace = StorageSpace.Volume,
     val fileLimits: FileLimits = FileLimits(),
+    /** What this build advertises to contacts; see [CHAT_FEATURES]. */
+    val features: List<String> = CHAT_FEATURES,
 ) {
     /** Route-only repair stays off until its release gate passes; only tests may set this. */
     internal var routeOnlyEnabled: Boolean = false
@@ -159,7 +161,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         E2eeOutboundSealer(deps.e2ee),
         createChatCodec(),
         deps.clock,
-        features = CHAT_FEATURES,
+        features = deps.features,
         fileSendsPerMinute = FileLimits.FILE_SENDS_PER_MINUTE,
         filesInFlight = FileLimits.IN_FLIGHT_PER_CONTACT,
     )
