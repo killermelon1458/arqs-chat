@@ -108,6 +108,16 @@ class FileTransferTest {
     }
 
     @Test
+    fun anIdleTransferUsesNoneOfTheSendLimit() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val id = alice.sendLarge(bob, content(500_000))
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        repeat(600) { alice.runtime.transfers.pump() }
+        assertTrue(alice.runtime.outbound.chargeFileSend())
+    }
+
+    @Test
     fun aLargeFileContinuesAfterBothSidesRestartMidway() = runBlocking {
         val (alice, bob) = connected()
         exchange(alice, bob)

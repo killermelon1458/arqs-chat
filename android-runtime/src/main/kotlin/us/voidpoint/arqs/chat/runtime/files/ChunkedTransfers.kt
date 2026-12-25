@@ -225,7 +225,11 @@ class ChunkedTransfers(
                 for (context in open + store.all().filter { it.state == TransferState.Done }.map { it.key.context }) {
                     val path = path(context) ?: continue
                     while (packets.size < PARALLEL && outbound.chargeFileSend()) {
-                        val frame = coordinator.poll(context) ?: break
+                        val frame = coordinator.poll(context)
+                        if (frame == null) {
+                            outbound.refundFileSend()
+                            break
+                        }
                         val sealed = sealer.seal(context, FileFrame.encodeTransfer(frame)) as? SealResult.Sealed ?: break
                         packets += outbound.framePacket(path, sealed.envelope)
                     }

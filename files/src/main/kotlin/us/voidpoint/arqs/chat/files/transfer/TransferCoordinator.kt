@@ -230,7 +230,9 @@ class TransferCoordinator(
                 fail(record, TransferReason.ResendLimit)
                 false
             } else {
-                // A first send of a chunk is progress for the sender.
+                // A first send of a chunk is progress for the sender, so a lost confirmation is asked
+                // for again soon after the last one rather than at a backoff that grew meanwhile.
+                if (times == 1) nudges.remove(record.key)
                 store.put(record.copy(chunkSends = total, updatedAt = if (times == 1) now() else record.updatedAt))
                 true
             }

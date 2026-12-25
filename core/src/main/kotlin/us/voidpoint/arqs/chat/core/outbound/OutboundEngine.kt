@@ -203,6 +203,11 @@ class OutboundEngine(
         if (fileSends.size >= fileSendsPerMinute) false else { fileSends.addLast(now); true }
     }
 
+    /** Gives back a place taken for something that turned out not to be sent. */
+    fun refundFileSend() {
+        synchronized(fileSends) { fileSends.removeLastOrNull() }
+    }
+
     /**
      * The recipient refused a file. Automatic work stops and the file is kept; only a manual retry
      * sends it again, sealed anew under a new packet ID. Safe inside the acceptance transaction.
