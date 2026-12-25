@@ -44,6 +44,7 @@ fun SettingsScreen(model: AppViewModel) {
     var name by rememberSaveable(installation.displayName) { mutableStateOf(installation.displayName.orEmpty()) }
     var server by rememberSaveable(installation.serverOrigin) { mutableStateOf(installation.serverOrigin ?: DEFAULT_SERVER) }
     var switchTo by remember { mutableStateOf<String?>(null) }
+    var share by remember { mutableStateOf(false) }
     val pick = rememberPicturePicker(
         { input, _ -> model.submit(Command.SetOwnAvatar(input)) { model.message = "Picture saved." } },
         { model.message = it },
@@ -64,7 +65,12 @@ fun SettingsScreen(model: AppViewModel) {
             if (installation.avatar != null) {
                 TextButton(onClick = { model.submit(Command.SetOwnAvatar(null)) }) { Text("Remove picture") }
             }
-            Note("Your name is shared with contacts. Your picture stays on this device.")
+            Note("Your name is shared with contacts.")
+            Note("Your contacts can see this picture. Photo details such as location are removed before it is sent.")
+            if (installation.avatarAwaitingConsent) {
+                Note("This picture has not been shared yet.")
+                WideOutlinedButton("Share picture with contacts") { share = true }
+            }
             Text("Your identity fingerprint")
             SelectionContainer { Text(installation.fingerprint ?: "Unavailable") }
             installation.fingerprint?.let { value ->
@@ -130,6 +136,20 @@ fun SettingsScreen(model: AppViewModel) {
             "Change server?",
             "Links on the current server are retired and contacts must be paired again on the new one. History is kept.",
             "Change", { model.submit(Command.ConfirmServerSwitch(target)) }, { switchTo = null },
+        )
+    }
+    if (share) {
+        AlertDialog(
+            onDismissRequest = { share = false },
+            title = { Text("Share your picture?") },
+            text = { Text("Your verified contacts will receive it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    share = false
+                    model.submit(Command.ShareAvatar)
+                }) { Text("Share") }
+            },
+            dismissButton = { TextButton(onClick = { share = false }) { Text("Not now") } },
         )
     }
 }

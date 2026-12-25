@@ -80,6 +80,14 @@ class DemoEngine private constructor(private val base: ScenarioEngine) : ChatEng
             setup.value = setup.value.copy(displayName = command.name)
             accepted(Unit)
         }
+        is Command.ShareAvatar -> {
+            val current = setup.value
+            if (current.avatar == null) rejected(ErrorCode.Invalid)
+            else {
+                setup.value = current.copy(avatarAwaitingConsent = false)
+                accepted(Unit)
+            }
+        }
         is Command.SetNickname -> contact(command.contact) { it.copy(nickname = command.name) }
         is Command.SetMute -> contact(command.contact) { it.copy(muted = command.muted) }
         is Command.SetBlocked -> contact(command.contact) { it.copy(blocked = command.blocked) }
