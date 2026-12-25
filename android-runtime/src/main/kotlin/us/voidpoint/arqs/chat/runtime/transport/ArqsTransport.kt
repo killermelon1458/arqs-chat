@@ -260,6 +260,8 @@ private suspend fun <T> attemptMutating(block: suspend () -> T): TransportResult
         TransportResult.Failed(e.toMutatingFailure())
     }
 
+private const val OVERSIZE_DETAIL = "packet exceeds max packet bytes"
+
 private fun ARQSError.toMutatingFailure(): TransportFailure = when (this) {
     is ARQSConnectionError, is ARQSProtocolError -> TransportFailure.Uncertain
     is ARQSResponseTooLargeError -> if (statusCode == 413) TransportFailure.Oversize else TransportFailure.Uncertain
@@ -269,7 +271,12 @@ private fun ARQSError.toMutatingFailure(): TransportFailure = when (this) {
 
 private fun ARQSError.toTransportFailure(): TransportFailure = when (this) {
     is ARQSHTTPError -> when (statusCode) {
-        400 -> TransportFailure.Invalid
+        // The pinned server's size rejection is a 400 told apart only by its detail text.
+        400 -> if ((detail as? JsonPrimitive)?.content == OVERSIZE_DETAIL) {
+            TransportFailure.Oversize
+        } else {
+            TransportFailure.Invalid
+        }
         401, 403 -> TransportFailure.Unauthorized
         404 -> TransportFailure.NotFound
         409 -> TransportFailure.Conflict

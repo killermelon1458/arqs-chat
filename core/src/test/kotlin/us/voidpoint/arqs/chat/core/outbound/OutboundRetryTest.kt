@@ -265,7 +265,7 @@ class OutboundRetryTest {
         assertEquals(OutboundState.ConfirmationUnknown, h.item(id).state)
     }
 
-    @Test fun exhaustedUncertainPacketIsNotResubmittedByPeerCommunication() {
+    @Test fun exhaustedUncertainPacketGetsOnlyTheEarlyResendFromPeerCommunication() {
         h.transport.failure = TransportFailure.Uncertain
         val id = h.send()
         drain()
@@ -274,12 +274,15 @@ class OutboundRetryTest {
             drain()
         }
         h.now += TTL + DAY
-        assertEquals(0, h.engine.onPeerCommunication(PEER, "rel-1"))
+        // No acceptance, so no expiry evidence: the packet may still be queued.
+        assertEquals(1, h.engine.onPeerCommunication(PEER, "rel-1"))
         h.transport.failure = null
         drain()
-        assertEquals(6, h.transport.submitted.size)
-        assertEquals(0, h.item(id).postExpiryCount)
-        assertEquals(OutboundState.ConfirmationUnknown, h.item(id).state)
+        assertEquals(7, h.transport.submitted.size)
+        assertTrue(h.transport.submitted[5].id != h.transport.submitted[6].id)
+        assertEquals(PacketOrigin.Early, h.packets(id).last().origin)
+        assertEquals(1, h.item(id).postExpiryCount)
+        assertEquals(OutboundState.Sent, h.item(id).state)
         assertNotNull(h.item(id).payload)
     }
 

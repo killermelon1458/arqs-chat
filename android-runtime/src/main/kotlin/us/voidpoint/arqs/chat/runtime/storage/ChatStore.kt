@@ -8,6 +8,17 @@ import us.voidpoint.arqs.e2ee.android.TransactionRunner
 object StorageLimits {
     const val MAX_QUARANTINE_ENTRIES: Int = 64
     const val MAX_QUARANTINE_BYTES: Int = 1024 * 1024
+
+    /**
+     * Rows with this ID prefix hold ciphertext from paired but unpublished peers. They are bounded
+     * apart from the other quarantine rows, per relationship and in total, and generic expiry
+     * queries skip them.
+     */
+    const val HELD_PREFIX: String = "held:"
+    const val MAX_HELD_ENTRIES: Int = 256
+    const val MAX_HELD_BYTES: Int = 8 * 1024 * 1024
+    const val MAX_HELD_ENTRIES_PER_RELATIONSHIP: Int = 32
+    const val MAX_HELD_BYTES_PER_RELATIONSHIP: Int = 1024 * 1024
 }
 
 class QuarantineCapacityException(message: String) : IllegalStateException(message)
@@ -238,6 +249,7 @@ class ChatStore(private val database: ChatDatabase) {
     fun addQuarantine(entity: QuarantineEntity, nowMs: Long): QuarantineEntity {
         check(database.inTransaction()) { "Quarantine admission requires the caller's transaction" }
         require(entity.envelope.isNotEmpty() && entity.sizeBytes == entity.envelope.size)
+        require(!entity.id.startsWith(StorageLimits.HELD_PREFIX)) { "Held custody is admitted by addHeld" }
         transport.quarantine(entity.id)?.let { current ->
             require(current.envelope.contentEquals(entity.envelope)) { "Quarantine identity conflict" }
             return current
@@ -253,6 +265,28 @@ class ChatStore(private val database: ChatDatabase) {
         }
         transport.insertQuarantine(entity)
         return entity
+    }
+
+    /**
+     * Admits held ciphertext within the per-relationship and total bounds. False when it does not
+     * fit; nothing is ever evicted for it. An already held ID is kept as it is.
+     */
+    fun addHeld(entity: QuarantineEntity): Boolean {
+        check(database.inTransaction()) { "Quarantine admission requires the caller's transaction" }
+        require(entity.id.startsWith(StorageLimits.HELD_PREFIX) && entity.sizeBytes == entity.envelope.size)
+        val relationship = requireNotNull(entity.relationshipId)
+        if (transport.quarantine(entity.id) != null) return true
+        val held = transport.heldQuarantine()
+        val own = held.filter { it.relationshipId == relationship }
+        if (held.size >= StorageLimits.MAX_HELD_ENTRIES ||
+            own.size >= StorageLimits.MAX_HELD_ENTRIES_PER_RELATIONSHIP ||
+            held.sumOf { it.sizeBytes } + entity.sizeBytes > StorageLimits.MAX_HELD_BYTES ||
+            own.sumOf { it.sizeBytes } + entity.sizeBytes > StorageLimits.MAX_HELD_BYTES_PER_RELATIONSHIP
+        ) {
+            return false
+        }
+        transport.insertQuarantine(entity)
+        return true
     }
 
     /** Candidates for custody policy review. Expiry alone does not authorize deletion. */

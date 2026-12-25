@@ -16,6 +16,8 @@ import us.voidpoint.arqs.chat.runtime.storage.PairingSessionDao
 import us.voidpoint.arqs.chat.runtime.storage.PairingSessionEntity
 import us.voidpoint.arqs.e2ee.InvitationId
 import us.voidpoint.arqs.e2ee.RelationshipId
+import us.voidpoint.arqs.e2ee.android.AndroidE2ee
+import us.voidpoint.arqs.e2ee.android.KeystoreKeyException
 import us.voidpoint.arqs.e2ee.store.KeyProtector
 import us.voidpoint.arqs.e2ee.store.KeyUnavailableException
 import kotlinx.serialization.json.Json
@@ -26,6 +28,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 
@@ -37,16 +40,41 @@ enum class UnreadableSession {
     KeyRejected,
     /** The row authenticated but does not decode to a session for this identifier. */
     Corrupt,
+    /**
+     * Only in a [QuarantinedSession]: the user set aside a row whose protection key was confirmed
+     * missing. Until then such a row is [Unavailable], with
+     * [PairingSessionUnreadableException.keyMissingConfirmed] set.
+     */
+    KeyMissing,
 }
 
 /**
+ * A missing protection key is confirmed by this many "key not found" observations of the same
+ * stored row, each at least [LOST_KEY_SPACING_MS] after the one counted before it, so they span at
+ * least the ten minutes the E2EE library requires for the identity key.
+ */
+const val LOST_KEY_OBSERVATIONS: Int = AndroidE2ee.KEY_MISSING_OBSERVATIONS
+const val LOST_KEY_SPACING_MS: Long = AndroidE2ee.KEY_MISSING_MIN_SPAN_MILLIS / (LOST_KEY_OBSERVATIONS - 1)
+
+/**
+ * What the user accepts when setting aside a row whose protection key is missing. The caller must
+ * have shown this consequence: the pairing recorded in this row is given up as unrecoverable, trust
+ * it may have created is not revoked, and a relay link it may have created is left in place and
+ * cannot be identified.
+ */
+enum class LostKeyConsequence { PairingUnrecoverableAndRelayLinkMayRemain }
+
+/**
  * A protected session exists but cannot be read. Carries no artifact or key material. [rowId]
- * names the stored row, including one whose identifier is itself damaged.
+ * names the stored row, including one whose identifier is itself damaged. [keyNotFound] is this
+ * read's signal; [keyMissingConfirmed] means enough spaced observations of it have been recorded.
  */
 class PairingSessionUnreadableException(
     val sessionId: SessionId?,
     val reason: UnreadableSession,
     val rowId: String = sessionId?.value?.toString().orEmpty(),
+    val keyNotFound: Boolean = false,
+    val keyMissingConfirmed: Boolean = false,
 ) : RuntimeException("pairing session unreadable: $reason")
 
 /**
@@ -84,6 +112,11 @@ data class SessionScan(
 /** Row identifier prefix of quarantine records, which share the session table. */
 private const val QUARANTINE = "quarantine:"
 
+/** Row identifier prefix of missing-key observation records, which share the session table. */
+private const val MISSING = "missing:"
+
+private fun isSessionRow(id: String) = !id.startsWith(QUARANTINE) && !id.startsWith(MISSING)
+
 /**
  * Persistent store for pairing sessions. Implementations must be durable across process restart
  * so pending/expired pairing states survive restart. No artifact or link code is stored plaintext.
@@ -97,9 +130,15 @@ interface PairingSessionStore {
 
     /**
      * Sets aside a permanently unreadable row without changing it. Repeating it returns the first
-     * record unchanged.
+     * record unchanged. A row whose key is confirmed missing is set aside only when [lostKey] is
+     * given; nothing else that may be readable later ever is.
      */
-    fun quarantine(rowId: String, relationshipIds: Set<String>, nowMs: Long): QuarantineOutcome
+    fun quarantine(
+        rowId: String,
+        relationshipIds: Set<String>,
+        nowMs: Long,
+        lostKey: LostKeyConsequence? = null,
+    ): QuarantineOutcome
 
     /** Readable pending sessions. Use [scan] where unreadable rows matter. */
     fun listPending(): List<PairingSession> = scan().sessions.filter { it.isPending() }
@@ -114,6 +153,8 @@ interface PairingSessionStore {
 class ChatStorePairingSessionStore(
     private val chatStore: ChatStore,
     private val keyProtector: KeyProtector,
+    /** Times missing-key observations. */
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) : PairingSessionStore {
     private val dao: PairingSessionDao = chatStore.pairingSessionDao()
     private val json = Json { ignoreUnknownKeys = true }
@@ -124,20 +165,26 @@ class ChatStorePairingSessionStore(
             dao.saveSession(PairingSessionEntity(id = session.id.value.toString(), protectedPayload = payload))
             // A session that could be read and saved again is no longer quarantined.
             dao.deleteSession(QUARANTINE + session.id.value)
+            dao.deleteSession(MISSING + session.id.value)
         }
     }
 
     override fun load(sessionId: SessionId): PairingSession? {
         val entity = chatStore.inTransaction { dao.session(sessionId.value.toString()) }
-        return entity?.let { unprotect(it.protectedPayload, sessionId) }
+        return entity?.let { observe(it, sessionId) }
     }
 
     override fun delete(sessionId: SessionId) {
-        chatStore.inTransaction { dao.deleteSession(sessionId.value.toString()) }
+        chatStore.inTransaction {
+            dao.deleteSession(sessionId.value.toString())
+            dao.deleteSession(MISSING + sessionId.value)
+        }
     }
 
     override fun scan(): SessionScan {
-        val (markers, rows) = chatStore.inTransaction { dao.sessions() }.partition { it.id.startsWith(QUARANTINE) }
+        val all = chatStore.inTransaction { dao.sessions() }
+        val markers = all.filter { it.id.startsWith(QUARANTINE) }
+        val rows = all.filter { isSessionRow(it.id) }
         // A damaged record is ignored, which leaves its row unreadable and blocking.
         val records = markers.mapNotNull(::record).associateBy { it.rowId }
         val sessions = mutableListOf<PairingSession>()
@@ -145,7 +192,7 @@ class ChatStorePairingSessionStore(
         val readable = mutableSetOf<String>()
         for (entity in rows) {
             try {
-                sessions += read(entity)
+                sessions += observe(entity, rowSessionId(entity))
                 readable += entity.id
             } catch (e: PairingSessionUnreadableException) {
                 if (entity.id !in records) unreadable += e
@@ -155,10 +202,22 @@ class ChatStorePairingSessionStore(
         return SessionScan(sessions, unreadable, records.values.filter { it.rowId !in readable })
     }
 
-    override fun quarantine(rowId: String, relationshipIds: Set<String>, nowMs: Long): QuarantineOutcome =
-        chatStore.inTransaction {
-            val entity = dao.session(rowId).takeUnless { rowId.startsWith(QUARANTINE) }
-                ?: return@inTransaction QuarantineOutcome.NotFound
+    override fun quarantine(
+        rowId: String,
+        relationshipIds: Set<String>,
+        nowMs: Long,
+        lostKey: LostKeyConsequence?,
+    ): QuarantineOutcome {
+        if (!isSessionRow(rowId)) return QuarantineOutcome.NotFound
+        // Observed outside the transaction below, so that a refusal still keeps the observation.
+        chatStore.inTransaction { dao.session(rowId) }?.let {
+            try {
+                observe(it, rowSessionId(it))
+            } catch (_: PairingSessionUnreadableException) {
+            }
+        }
+        return chatStore.inTransaction {
+            val entity = dao.session(rowId) ?: return@inTransaction QuarantineOutcome.NotFound
             val failure = try {
                 read(entity)
                 return@inTransaction QuarantineOutcome.Readable
@@ -168,14 +227,23 @@ class ChatStorePairingSessionStore(
             dao.session(QUARANTINE + rowId)?.let(::record)?.let {
                 return@inTransaction QuarantineOutcome.Quarantined(it)
             }
-            if (failure.reason == UnreadableSession.Unavailable) {
-                return@inTransaction QuarantineOutcome.Unavailable(failure)
+            var reason = failure.reason
+            if (reason == UnreadableSession.Unavailable) {
+                val confirmed = failure.keyNotFound && missing(entity)?.confirmed == true
+                if (!confirmed || lostKey == null) {
+                    return@inTransaction QuarantineOutcome.Unavailable(
+                        PairingSessionUnreadableException(
+                            failure.sessionId, reason, rowId, failure.keyNotFound, confirmed,
+                        ),
+                    )
+                }
+                reason = UnreadableSession.KeyMissing
             }
             val record = QuarantinedSession(
-                rowId = rowId, sessionId = failure.sessionId, reason = failure.reason, quarantinedAtMs = nowMs,
+                rowId = rowId, sessionId = failure.sessionId, reason = reason, quarantinedAtMs = nowMs,
                 contestedRelationshipIds = relationshipIds,
                 contemporarySessionIds = dao.sessions().map { it.id }
-                    .filter { it != rowId && !it.startsWith(QUARANTINE) }.toSet(),
+                    .filter { it != rowId && isSessionRow(it) }.toSet(),
             )
             // Identifiers only, so the record stays auditable when the protector cannot be used.
             val payload = buildJsonObject {
@@ -187,6 +255,63 @@ class ChatStorePairingSessionStore(
             dao.saveSession(PairingSessionEntity(id = QUARANTINE + rowId, protectedPayload = payload))
             QuarantineOutcome.Quarantined(record)
         }
+    }
+
+    /** "Key not found" observations of one stored row; [digest] ties them to its exact bytes. */
+    private data class Missing(val count: Int, val lastMs: Long, val digest: String) {
+        val confirmed get() = count >= LOST_KEY_OBSERVATIONS
+    }
+
+    /**
+     * [read], keeping the missing-key count: a readable row resets it, a "key not found" answer
+     * may advance it, and any other failure leaves it alone.
+     */
+    private fun observe(entity: PairingSessionEntity, sessionId: SessionId): PairingSession = try {
+        unprotect(entity.protectedPayload, sessionId).also {
+            if (dao.session(MISSING + entity.id) != null) dao.deleteSession(MISSING + entity.id)
+        }
+    } catch (e: PairingSessionUnreadableException) {
+        if (!e.keyNotFound) throw e
+        throw PairingSessionUnreadableException(sessionId, e.reason, e.rowId, true, countMissing(entity))
+    }
+
+    /** True once confirmed. A count that cannot be stored stays unconfirmed. */
+    private fun countMissing(entity: PairingSessionEntity): Boolean = try {
+        chatStore.inTransaction {
+            // Another writer may have replaced the row since it was read.
+            val current = dao.session(entity.id)?.protectedPayload
+            if (current == null || !current.contentEquals(entity.protectedPayload)) return@inTransaction false
+            val now = nowMs()
+            // A clock that went backwards starts the count again.
+            val prior = missing(entity)?.takeIf { now >= it.lastMs }
+            if (prior != null && now - prior.lastMs < LOST_KEY_SPACING_MS) return@inTransaction prior.confirmed
+            val next = Missing((prior?.count ?: 0) + 1, now, digest(entity.protectedPayload))
+            val payload = buildJsonObject {
+                put("count", JsonPrimitive(next.count))
+                put("last_ms", JsonPrimitive(next.lastMs))
+                put("row", JsonPrimitive(next.digest))
+            }.toString().toByteArray(Charsets.UTF_8)
+            dao.saveSession(PairingSessionEntity(id = MISSING + entity.id, protectedPayload = payload))
+            next.confirmed
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun missing(entity: PairingSessionEntity): Missing? {
+        val marker = dao.session(MISSING + entity.id) ?: return null
+        return runCatching {
+            val obj = json.parseToJsonElement(String(marker.protectedPayload, Charsets.UTF_8)).jsonObject
+            Missing(
+                requireNotNull(obj["count"]).jsonPrimitive.content.toInt(),
+                requireNotNull(obj["last_ms"]).jsonPrimitive.content.toLong(),
+                requireNotNull(obj["row"]).jsonPrimitive.content,
+            )
+        }.getOrNull()?.takeIf { it.digest == digest(entity.protectedPayload) }
+    }
+
+    private fun digest(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private fun record(marker: PairingSessionEntity): QuarantinedSession? = runCatching {
         val obj = json.parseToJsonElement(String(marker.protectedPayload, Charsets.UTF_8)).jsonObject
@@ -205,11 +330,11 @@ class ChatStorePairingSessionStore(
 
     private fun sessionIdOf(rowId: String): SessionId? = runCatching { SessionId(UUID.fromString(rowId)) }.getOrNull()
 
-    private fun read(entity: PairingSessionEntity): PairingSession {
-        val sessionId = sessionIdOf(entity.id)
-            ?: throw PairingSessionUnreadableException(null, UnreadableSession.Corrupt, entity.id)
-        return unprotect(entity.protectedPayload, sessionId)
-    }
+    private fun read(entity: PairingSessionEntity): PairingSession =
+        unprotect(entity.protectedPayload, rowSessionId(entity))
+
+    private fun rowSessionId(entity: PairingSessionEntity): SessionId = sessionIdOf(entity.id)
+        ?: throw PairingSessionUnreadableException(null, UnreadableSession.Corrupt, entity.id)
 
     private fun protect(session: PairingSession): ByteArray {
         val plaintext = serializeSession(session).toByteArray(Charsets.UTF_8)
@@ -223,7 +348,9 @@ class ChatStorePairingSessionStore(
             keyProtector.unwrap(payload, associatedData)
         } catch (e: KeyUnavailableException) {
             val reason = if (e.permanent) UnreadableSession.KeyRejected else UnreadableSession.Unavailable
-            throw PairingSessionUnreadableException(sessionId, reason)
+            // The Android protector reports an unreturned key as temporary, with this signal.
+            val keyNotFound = !e.permanent && (e.cause as? KeystoreKeyException)?.keyNotFound == true
+            throw PairingSessionUnreadableException(sessionId, reason, keyNotFound = keyNotFound)
         } catch (e: Exception) {
             throw PairingSessionUnreadableException(sessionId, UnreadableSession.Unavailable)
         }
@@ -472,7 +599,12 @@ class InMemoryPairingSessionStore : PairingSessionStore {
         sessions.remove(sessionId)
     }
     override fun scan(): SessionScan = SessionScan(sessions.values.toList(), emptyList())
-    override fun quarantine(rowId: String, relationshipIds: Set<String>, nowMs: Long): QuarantineOutcome =
+    override fun quarantine(
+        rowId: String,
+        relationshipIds: Set<String>,
+        nowMs: Long,
+        lostKey: LostKeyConsequence?,
+    ): QuarantineOutcome =
         if (sessions.keys.any { it.value.toString() == rowId }) QuarantineOutcome.Readable
         else QuarantineOutcome.NotFound
 }

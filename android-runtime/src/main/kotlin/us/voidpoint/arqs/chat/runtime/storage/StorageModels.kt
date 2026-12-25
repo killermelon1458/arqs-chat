@@ -417,6 +417,13 @@ data class PairingSessionEntity(
     val protectedPayload: ByteArray,
 )
 
+data class HeldQuarantineEntity(
+    val id: String,
+    val relationshipId: String?,
+    val sizeBytes: Int,
+    val deadlineMs: Long,
+)
+
 data class QuarantineStatsEntity(
     val count: Int,
     val bytes: Int,

@@ -134,6 +134,51 @@ class QuarantineTest : StorageTest() {
         assertEquals(40, store.transportDao().quarantineStats().bytes)
     }
 
+    @Test
+    fun heldCustodyHasItsOwnBoundsPerRelationshipAndInTotal() {
+        fun held(id: String, relationship: String, size: Int = 100) = store.inTransaction {
+            store.addHeld(
+                quarantine(
+                    id = StorageLimits.HELD_PREFIX + id, envelope = ByteArray(size),
+                    relationshipId = relationship, deadlineMs = 1L,
+                ),
+            )
+        }
+        val perPeer = StorageLimits.MAX_HELD_ENTRIES_PER_RELATIONSHIP
+        val peers = StorageLimits.MAX_HELD_ENTRIES / perPeer
+        for (peer in 0 until peers) {
+            repeat(perPeer) { assertTrue(held("$peer-$it", "rel-$peer")) }
+            assertFalse(held("$peer-over", "rel-$peer"))
+        }
+        assertFalse("total", held("other", "rel-other"))
+        assertTrue("already held", held("0-0", "rel-0"))
+
+        // Neither budget counts against the other, and generic expiry skips held rows.
+        assertEquals(0, store.transportDao().quarantineStats().count)
+        insertQuarantine(quarantine("plain", deadlineMs = 100_000L))
+        assertTrue(store.expiredQuarantine(2_000L).isEmpty())
+        assertEquals(StorageLimits.MAX_HELD_ENTRIES, store.transportDao().heldQuarantine().size)
+    }
+
+    @Test
+    fun heldCustodyIsBoundedByBytesPerRelationship() {
+        fun held(id: String, relationship: String, size: Int) = store.inTransaction {
+            store.addHeld(
+                quarantine(
+                    id = StorageLimits.HELD_PREFIX + id, envelope = ByteArray(size),
+                    relationshipId = relationship, deadlineMs = 100_000L,
+                ),
+            )
+        }
+        val quarter = StorageLimits.MAX_HELD_BYTES_PER_RELATIONSHIP / 4
+        repeat(4) { assertTrue(held("a$it", "a", quarter)) }
+        assertFalse(held("a4", "a", 1))
+        assertTrue(held("b", "b", quarter))
+        assertThrows(IllegalArgumentException::class.java) {
+            insertQuarantine(quarantine(StorageLimits.HELD_PREFIX + "c", deadlineMs = 100_000L))
+        }
+    }
+
     private fun updateQuarantine(id: String, transform: (QuarantineEntity) -> QuarantineEntity) {
         val current = store.transportDao().quarantine(id) ?: error("missing quarantine $id")
         store.inTransaction { store.transportDao().updateQuarantine(transform(current)) }

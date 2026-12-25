@@ -77,7 +77,7 @@ class InboundAcceptorTest {
     }
 
     private inner class Party(
-        private val config: E2eeConfig = E2eeConfig.defaults(),
+        private val config: E2eeConfig = CHAT_E2EE_CONFIG,
         private val clock: E2eeClock = E2eeClock.system(),
     ) {
         val endpoint: UUID = UUID.randomUUID()
@@ -324,13 +324,18 @@ class InboundAcceptorTest {
         val rel = pair(alice, bob)
         val envelope = bob.seal(rel, text(UUID.randomUUID()))
 
-        assertEquals(unauthorized, alice.accept(envelope))
+        assertEquals(held, alice.accept(envelope))
+        assertEquals(DeferredReport(retained = 1), alice.acceptor.reprocessDeferred())
         alice.restart()
-        assertEquals(unauthorized, alice.accept(envelope))
+        assertEquals(held, alice.accept(envelope))
+        assertEquals(DeferredStatus(pending = 1), alice.acceptor.deferredStatus())
+        assertTrue(alice.history(bob).isEmpty())
 
         alice.publish(bob, rel)
-        assertEquals(committed, alice.accept(envelope))
+        assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
         assertEquals(1, alice.history(bob).size)
+        assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+        assertEquals(duplicate, alice.accept(envelope))
     }
 
     @Test
@@ -362,7 +367,7 @@ class InboundAcceptorTest {
 
         // Retired under an earlier relationship: the new one is merely unpublished.
         alice.store.installationDao().updateContact(alice.contactOf(bob)!!.copy(relationshipId = "00".repeat(32)))
-        assertEquals(unauthorized, alice.accept(envelope))
+        assertEquals(held, alice.accept(envelope))
         // A block applies whatever the relationship.
         alice.store.installationDao().updateContact(alice.contactOf(bob)!!.copy(blocked = true))
         assertEquals(rejected, alice.accept(envelope))
@@ -474,8 +479,9 @@ class InboundAcceptorTest {
         repeat(20) { poll(dispatcher) }
 
         assertEquals(1, alice.history(bob).size)
-        // The unpublished peer's packet stays on the server.
-        assertEquals(listOf(waiting), transport.queue)
+        // The unpublished peer's packet moved to app custody; nothing is left on the server.
+        assertTrue(waiting !in transport.queue && transport.queue.isEmpty())
+        assertEquals(DeferredStatus(pending = 1), alice.acceptor.deferredStatus())
     }
 
     @Test
@@ -483,13 +489,12 @@ class InboundAcceptorTest {
         val (alice, bob, rel) = connected()
         val envelope = bob.seal(rel, text(UUID.randomUUID()))
         val good = alice.contactOf(bob)!!
-        for (bad in listOf(
-            good.copy(trust = Trust.ReplacementRequired),
-            good.copy(relationshipId = "00".repeat(32)),
-        )) {
-            alice.store.installationDao().updateContact(bad)
-            assertEquals(unauthorized, alice.accept(envelope))
-        }
+        alice.store.installationDao().updateContact(good.copy(trust = Trust.ReplacementRequired))
+        assertEquals(unauthorized, alice.accept(envelope))
+        // A contact still on an earlier relationship: the new one awaits publication.
+        alice.store.installationDao().updateContact(good.copy(relationshipId = "00".repeat(32)))
+        assertEquals(held, alice.accept(envelope))
+        assertTrue(alice.history(bob).isEmpty())
         alice.store.installationDao().updateContact(good)
         assertEquals(committed, alice.accept(envelope))
     }
@@ -874,7 +879,7 @@ class InboundAcceptorTest {
     @Test
     fun deferredCustodyExpiresAfterADayAndTheLossIsReported() {
         val clock = TestClock()
-        val alice = Party(clock = clock)
+        val alice = Party(E2eeConfig.defaults(), clock)
         val bob = Party()
         val (rel, _) = respond(alice, bob)
         val id = UUID.randomUUID()
@@ -924,6 +929,205 @@ class InboundAcceptorTest {
     }
 
     private val day = 24L * 3600 * 1000
+
+    @Test
+    fun completedPairingKeepsDeferredCiphertextForSevenDays() {
+        val clock = TestClock()
+        val alice = Party(clock = clock)
+        val bob = Party()
+        val (rel, response) = respond(alice, bob)
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        assertEquals(held, alice.accept(envelope))
+        complete(alice, response)
+
+        clock.elapsedMs = 7 * day - 1
+        alice.restart()
+        assertEquals(DeferredStatus(pending = 1), alice.acceptor.deferredStatus())
+        clock.elapsedMs += 1
+        assertEquals(DeferredStatus(expired = 1), alice.acceptor.deferredStatus())
+        assertTrue(alice.e2ee.deferredEnvelopes().entries().isEmpty())
+
+        // The expired marker does not bar the same sealed bytes once the relationship exists.
+        alice.publish(bob, rel)
+        assertEquals(committed, alice.accept(envelope))
+        assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+    }
+
+    /** Library limit: an unconsumed invitation takes its deferred ciphertext with it. */
+    @Test
+    fun uncompletedPairingEndsCustodyWithItsInvitationAndReportsTheLoss() {
+        val clock = TestClock()
+        val alice = Party(clock = clock)
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+
+        clock.elapsedMs = day - 1
+        assertEquals(DeferredStatus(pending = 1), alice.acceptor.deferredStatus())
+        clock.elapsedMs += 1
+        assertEquals(DeferredStatus(expired = 1), alice.acceptor.deferredStatus())
+    }
+
+    private fun unpublished(): Triple<Party, Party, RelationshipId> {
+        val alice = Party()
+        val bob = Party()
+        return Triple(alice, bob, pair(alice, bob))
+    }
+
+    @Test
+    fun unpublishedPeerPacketIsAcknowledgedOnlyOnceHeld() {
+        val (alice, bob, rel) = unpublished()
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        alice.sql("CREATE TRIGGER fail_hold BEFORE INSERT ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+
+        assertEquals(custodyUnavailable, alice.accept(envelope))
+
+        alice.sql("DROP TRIGGER fail_hold")
+        assertEquals(held, alice.accept(envelope))
+    }
+
+    @Test
+    fun heldPacketWaitsForTheRouteAndIsReleasedAfterACrashedRemoval() {
+        val (alice, bob, rel) = unpublished()
+        val id = UUID.randomUUID()
+        assertEquals(held, alice.accept(bob.seal(rel, text(id))))
+        alice.publish(bob, rel, routed = false)
+        alice.route(bob, RouteState.Pending)
+        alice.restart()
+        assertEquals(DeferredReport(retained = 1), alice.acceptor.reprocessDeferred())
+
+        alice.setRouteStatus(bob, RouteState.Active)
+        alice.sql("CREATE TRIGGER fail_remove BEFORE DELETE ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+        assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+        alice.sql("DROP TRIGGER fail_remove")
+        alice.restart()
+        assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+
+        assertEquals(1, alice.history(bob).size)
+        assertNotNull(alice.receiptIntent(bob, id))
+        assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+    }
+
+    @Test
+    fun anAcceptedHeldMessageIsNeverCountedLostWhenItsRowCannotBeRemoved() {
+        for (later in listOf("expiry", "blocked", "revoked")) {
+            val (alice, bob, rel) = unpublished()
+            assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+            alice.publish(bob, rel)
+            alice.sql("CREATE TRIGGER fail_remove BEFORE DELETE ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+            assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+            assertEquals(1, alice.store.transportDao().heldQuarantine().size)
+            assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+
+            when (later) {
+                "expiry" -> alice.now += 8 * day
+                "blocked" -> alice.setBlocked(bob, true)
+                else -> alice.e2ee.revokeRelationship(rel)
+            }
+            alice.restart()
+            assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+            alice.sql("DROP TRIGGER fail_remove")
+            assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
+            assertTrue(alice.store.transportDao().heldQuarantine().isEmpty())
+            assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+            assertEquals(1, alice.history(bob).size)
+        }
+    }
+
+    /** The contact has moved to a newer relationship, so the sender is unpublished again. */
+    @Test
+    fun aRedeliveredAcceptedPacketIsNeverHeldOrCountedLost() {
+        for (failingStorage in listOf(false, true)) {
+            val (alice, bob, rel) = connected()
+            val envelope = bob.seal(rel, text(UUID.randomUUID()))
+            assertEquals(committed, alice.accept(envelope))
+            val contact = alice.contactOf(bob)!!
+            alice.store.installationDao().updateContact(contact.copy(relationshipId = "newer"))
+            if (failingStorage) {
+                alice.sql("CREATE TRIGGER fail_hold BEFORE INSERT ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END")
+            }
+
+            assertEquals(duplicate, alice.accept(envelope))
+            assertTrue(alice.store.transportDao().heldQuarantine().isEmpty())
+            assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+        }
+    }
+
+    @Test
+    fun heldCustodyIsCappedPerContactWithoutStarvingOthersAndRecordsEveryDrop() {
+        val (alice, bob, rel) = unpublished()
+        val carol = Party()
+        val withCarol = pair(alice, carol)
+        val cap = StorageLimits.MAX_HELD_ENTRIES_PER_RELATIONSHIP
+        repeat(cap) { assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID())))) }
+        val over = bob.seal(rel, text(UUID.randomUUID()))
+
+        assertEquals(rejected, alice.accept(over))
+        alice.restart()
+        assertEquals(rejected, alice.accept(over))
+
+        assertEquals(DeferredStatus(pending = cap, refused = 1), alice.acceptor.deferredStatus())
+        assertEquals(held, alice.accept(carol.seal(withCarol, text(UUID.randomUUID()))))
+
+        // The refused bytes stay acceptable: an early resend can reuse them.
+        alice.publish(bob, rel)
+        assertEquals(committed, alice.accept(over))
+        assertEquals(DeferredReport(accepted = cap, retained = 1), alice.acceptor.reprocessDeferred())
+        assertEquals(cap + 1, alice.history(bob).size)
+        assertEquals(DeferredStatus(pending = 1), alice.acceptor.deferredStatus())
+    }
+
+    @Test
+    fun heldCustodyExpiresAfterSevenDaysAndTheLossIsReported() {
+        val (alice, bob, rel) = unpublished()
+        assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+
+        alice.now += 7 * day - 1
+        assertEquals(DeferredStatus(pending = 1), alice.acceptor.deferredStatus())
+        alice.now += 1
+        alice.restart()
+        assertEquals(DeferredStatus(expired = 1), alice.acceptor.deferredStatus())
+        assertTrue(alice.store.transportDao().heldQuarantine().isEmpty())
+        alice.publish(bob, rel)
+        assertEquals(DeferredReport(), alice.acceptor.reprocessDeferred())
+        assertTrue(alice.history(bob).isEmpty())
+        alice.acceptor.acknowledgeDeferredLosses()
+        assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+    }
+
+    @Test
+    fun heldPacketOfABlockedOrRevokedPeerIsDroppedAndRecorded() {
+        for (revoke in listOf(false, true)) {
+            val (alice, bob, rel) = unpublished()
+            assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+            if (revoke) alice.e2ee.revokeRelationship(rel) else alice.publish(bob, rel, blocked = true)
+
+            assertEquals(DeferredReport(rejected = 1), alice.acceptor.reprocessDeferred())
+            assertEquals(DeferredStatus(refused = 1), alice.acceptor.deferredStatus())
+            assertTrue(alice.store.transportDao().heldQuarantine().isEmpty())
+        }
+    }
+
+    /** A resend of refused bytes is judged afresh: refusals leave no replay record. */
+    @Test
+    fun sameSealedBytesAreAcceptedAfterARefusalOnceItsCauseIsGone() {
+        val (alice, bob, rel) = connected()
+        val envelope = bob.seal(rel, text(UUID.randomUUID()))
+        alice.setBlocked(bob, true)
+        assertEquals(rejected, alice.accept(envelope))
+        alice.setBlocked(bob, false)
+        assertEquals(committed, alice.accept(envelope))
+
+        // Refused for deferral quota before the pairing completed.
+        val carol = Party(E2eeConfig.builder().maxDeferredEntries(0).build())
+        val dave = Party()
+        val (early, response) = respond(carol, dave)
+        val refused = dave.seal(early, text(UUID.randomUUID()))
+        assertEquals(rejected, carol.accept(refused))
+        complete(carol, response)
+        carol.publish(dave, early)
+        assertEquals(committed, carol.accept(refused))
+    }
     private val custodyUnavailable = InboundDisposition.Retain(RetainReason.CustodyUnavailable)
 
     private fun Party.sql(statement: String) = store.supportDatabase().execSQL(statement)
@@ -1029,7 +1233,7 @@ class InboundAcceptorTest {
         assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
         assertEquals(DeferredReport(rejected = 1), alice.acceptor.reprocessDeferred())
         assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
-        clock.elapsedMs = day
+        clock.elapsedMs = 7 * day
         assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
         assertEquals(0, alice.store.transportDao().quarantineStats().count)
     }

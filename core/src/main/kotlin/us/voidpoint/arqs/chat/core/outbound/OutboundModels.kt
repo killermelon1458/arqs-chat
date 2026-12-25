@@ -20,6 +20,11 @@ data class OutboundPolicy(
     val postExpirySpacingMs: Long = 86_400_000L,
     val maxPayloadBytes: Int = 131_072,
     val receiptRearmIntervalMs: Long = 3_600_000L,
+    /**
+     * A packet submitted less than this ago gets no early resend, so that an event crossing it on
+     * the way does not use up the message's only one.
+     */
+    val earlyResendMinAgeMs: Long = 60_000L,
     val unavailableDeferMs: Long = 300_000L,
 ) {
     init {
@@ -27,6 +32,7 @@ data class OutboundPolicy(
         require(jitter >= 0.0 && jitter < 1.0 && retryHorizonMs > 0)
         require(retriesPerMinute in 1..60 && maxPostExpiry >= 0 && postExpirySpacingMs >= 0)
         require(maxPayloadBytes > 0 && receiptRearmIntervalMs >= 0 && unavailableDeferMs > 0)
+        require(earlyResendMinAgeMs >= 0)
     }
 }
 
@@ -34,7 +40,7 @@ enum class OutboundKind { Message, Receipt, Profile }
 enum class OutboundState { Pending, Sending, Sent, Waiting, Failed, ConfirmationUnknown, Terminal }
 
 /** What created a packet attempt. */
-enum class PacketOrigin { Initial, PostExpiry, Manual, Rearm }
+enum class PacketOrigin { Initial, PostExpiry, Manual, Rearm, Early }
 
 /** One logical event awaiting delivery. [recipient] is the peer's identity. */
 data class OutboundItem(
@@ -54,6 +60,7 @@ data class OutboundItem(
     val terminalReason: String?,
     val createdAtMs: Long,
     val updatedAtMs: Long,
+    /** Automatic resubmissions of either kind (post-expiry and early), and the time of the last. */
     val postExpiryCount: Int = 0,
     val lastPostExpiryAtMs: Long? = null,
 )

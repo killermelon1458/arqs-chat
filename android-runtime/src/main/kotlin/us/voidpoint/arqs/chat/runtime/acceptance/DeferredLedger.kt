@@ -9,10 +9,100 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 /**
- * Deferred custody still held, and messages lost from it that were not acknowledged by the user.
+ * Deferred and held custody, and messages lost from it that were not acknowledged by the user.
  * Counts include unauthenticated input and say nothing about who sent it.
  */
 data class DeferredStatus(val pending: Int = 0, val expired: Int = 0, val refused: Int = 0)
+
+private const val ENDPOINT_BYTES = 32
+
+private fun endpoints(route: PacketRoute): ByteArray = ByteBuffer.allocate(ENDPOINT_BYTES)
+    .putLong(route.from.mostSignificantBits).putLong(route.from.leastSignificantBits)
+    .putLong(route.to.mostSignificantBits).putLong(route.to.leastSignificantBits)
+    .array()
+
+/** The endpoints at the start of [blob]. */
+private fun decodeEndpoints(blob: ByteArray): PacketRoute {
+    val buffer = ByteBuffer.wrap(blob)
+    return PacketRoute(UUID(buffer.long, buffer.long), UUID(buffer.long, buffer.long))
+}
+
+/** How long held ciphertext of a paired but unpublished peer is kept. */
+internal const val HELD_RETENTION_MS = 7L * 24 * 3600 * 1000
+
+/**
+ * App custody of authenticated envelopes from a paired peer whose contact is not published yet, kept
+ * after the server copy is released. A row is the packet endpoints followed by the sealed bytes. It
+ * is bounded per relationship and in total by [StorageLimits], lives [HELD_RETENTION_MS], and is
+ * deleted once accepted or dropped; a drop is recorded in the [DeferredLedger]. Acceptance marks
+ * the row [QuarantineState.Consumed] in its own transaction, so a row whose removal then fails is
+ * never counted as lost.
+ */
+internal class HeldCustody(
+    private val store: ChatStore,
+    private val ledger: DeferredLedger,
+    private val nowMs: () -> Long,
+) {
+    class Held(val envelope: ByteArray, val route: PacketRoute)
+
+    /** True once the bytes are durably held; false if a bound refuses them. */
+    fun add(digest: String, envelope: ByteArray, route: PacketRoute, relationshipId: String): Boolean =
+        store.inTransaction {
+            val blob = endpoints(route) + envelope
+            val now = nowMs()
+            store.addHeld(
+                QuarantineEntity(
+                    id = id(digest), envelope = blob, sizeBytes = blob.size, contactId = null,
+                    relationshipId = relationshipId, receivedAtMs = now, deadlineMs = now + HELD_RETENTION_MS,
+                    state = QuarantineState.Pending, terminal = false, processedAtMs = null, lastError = null,
+                ),
+            )
+        }
+
+    /** Digests with a row, oldest first. */
+    fun digests(): List<String> =
+        store.transportDao().heldQuarantine().map { it.id.removePrefix(StorageLimits.HELD_PREFIX) }
+
+    fun load(digest: String): Held? = store.transportDao().quarantine(id(digest))?.let {
+        Held(it.envelope.copyOfRange(ENDPOINT_BYTES, it.envelope.size), decodeEndpoints(it.envelope))
+    }
+
+    fun isAccepted(digest: String): Boolean =
+        store.transportDao().quarantine(id(digest))?.state == QuarantineState.Consumed
+
+    /** Call inside the acceptance transaction; does nothing if these bytes are not held. */
+    fun accepted(digest: String) {
+        val row = store.transportDao().quarantine(id(digest)) ?: return
+        if (row.state == QuarantineState.Consumed) return
+        store.transportDao().updateQuarantine(
+            row.copy(state = QuarantineState.Consumed, terminal = true, processedAtMs = nowMs()),
+        )
+    }
+
+    /** Accepted: nothing left to keep. */
+    fun release(digest: String) = store.inTransaction { delete(digest) }
+
+    /** Dropped unaccepted: the loss and the removal commit together. */
+    fun drop(digest: String, state: QuarantineState) = store.inTransaction {
+        if (!isAccepted(digest)) ledger.lost(digest, state)
+        delete(digest)
+    }
+
+    fun expire() {
+        val now = nowMs()
+        for (row in store.transportDao().heldQuarantine()) {
+            val digest = row.id.removePrefix(StorageLimits.HELD_PREFIX)
+            // Accepted rows are only awaiting removal.
+            if (row.deadlineMs <= now && !isAccepted(digest)) drop(digest, QuarantineState.Expired)
+        }
+    }
+
+    private fun delete(digest: String) {
+        store.removeReleasedQuarantine(listOf(id(digest)))
+    }
+
+    private fun id(digest: String) = StorageLimits.HELD_PREFIX + digest
+}
 
 /**
  * Metadata for the engine's deferred custody, kept in the app's quarantine table. A row holds no
@@ -44,6 +134,16 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
 
     fun refusedIfHeld(digest: String) = store.inTransaction {
         find(digest)?.takeIf { it.state == QuarantineState.Pending }?.let { update(it, QuarantineState.Rejected) }
+    }
+
+    /** A held envelope was dropped. Counted unless this digest already is a loss. */
+    fun lost(digest: String, state: QuarantineState) = store.inTransaction {
+        val row = find(digest)
+        if (row == null) {
+            insert(digest, UNKNOWN, state)
+        } else if (row.state !in LOSSES) {
+            update(row, state)
+        }
     }
 
     /** Accepted or acknowledged: never reported, and dropped once the engine has released the entry. */
@@ -95,9 +195,8 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
         Unit
     }
 
-    private fun rows(): List<QuarantineEntity> = store.transportDao()
-        .expiredQuarantine(Long.MAX_VALUE, StorageLimits.MAX_QUARANTINE_ENTRIES)
-        .filter { it.id.startsWith(PREFIX) && it.id != OVERFLOW }
+    private fun rows(): List<QuarantineEntity> =
+        store.transportDao().deferredQuarantine().filter { it.id != OVERFLOW }
 
     private fun find(digest: String): QuarantineEntity? = store.transportDao().quarantine(PREFIX + digest)
 
@@ -152,22 +251,13 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
         return note.substringBefore(',').toInt() to note.substringAfter(',').toInt()
     }
 
-    private fun endpoints(route: PacketRoute): ByteArray = ByteBuffer.allocate(ENDPOINT_BYTES)
-        .putLong(route.from.mostSignificantBits).putLong(route.from.leastSignificantBits)
-        .putLong(route.to.mostSignificantBits).putLong(route.to.leastSignificantBits)
-        .array()
-
-    private fun decode(blob: ByteArray): PacketRoute? {
-        if (blob.size != ENDPOINT_BYTES) return null
-        val buffer = ByteBuffer.wrap(blob)
-        return PacketRoute(UUID(buffer.long, buffer.long), UUID(buffer.long, buffer.long))
-    }
+    private fun decode(blob: ByteArray): PacketRoute? =
+        if (blob.size == ENDPOINT_BYTES) decodeEndpoints(blob) else null
 
     private companion object {
         const val PREFIX = "deferred:"
         const val OVERFLOW = "deferred:overflow"
         const val HELD = "held"
-        const val ENDPOINT_BYTES = 32
 
         /** Row ordering only; expiry is the engine's decision. */
         const val RETENTION_MS = 24L * 3600 * 1000
