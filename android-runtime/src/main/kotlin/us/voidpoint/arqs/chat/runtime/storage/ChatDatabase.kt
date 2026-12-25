@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PairingSessionEntity::class,
         FileTransferEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -40,7 +40,7 @@ abstract class ChatDatabase : RoomDatabase() {
     abstract fun fileDao(): FileDao
 
     companion object {
-        const val VERSION: Int = 2
+        const val VERSION: Int = 3
         const val DATABASE_NAME: String = "arqs-chat.db"
     }
 }
@@ -64,6 +64,19 @@ val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             "CREATE INDEX IF NOT EXISTS `index_file_transfer_conversationId` " +
                 "ON `file_transfer` (`conversationId`)",
         )
+        db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
+    }
+}
+
+/**
+ * Additive: picture sync columns.
+ */
+val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `installation` ADD COLUMN `avatarRevision` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `installation` ADD COLUMN `shareAvatar` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `contact` ADD COLUMN `receivedAvatarRevision` INTEGER NOT NULL DEFAULT 0")
+        // Contacts learn that this build takes pictures from a new profile revision.
         db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
     }
 }

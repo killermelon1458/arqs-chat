@@ -120,7 +120,9 @@ class ContactPublisher(
             // A new identity numbers its shared name from the start.
             sharedNameRevision = if (identityChanged) 0 else contact.sharedNameRevision,
             updatedAtMs = now,
-        )
+        ).let { c ->
+            if (identityChanged) c.copy(receivedAvatarRef = null, receivedAvatarRevision = 0) else c
+        }
         chatStore.installationDao().updateContact(updated)
         if (identityChanged) {
             val transport = chatStore.transportDao()

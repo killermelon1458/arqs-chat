@@ -54,7 +54,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     override fun revokeTrust(contactId: String, nowMs: Long) = update(contactId) { it.copy(trust = Trust.Revoked) }
 
     override fun retireContact(contactId: String, nowMs: Long) =
-        update(contactId) { it.copy(activeIdentityId = null, retiredAtMs = nowMs) }
+        update(contactId) { it.copy(activeIdentityId = null, retiredAtMs = nowMs, receivedAvatarRef = null, receivedAvatarRevision = 0) }
 
     override fun advanceContact(contactId: String, nowMs: Long) =
         update(contactId) { it.copy(updatedAtMs = maxOf(nowMs, it.updatedAtMs + 1)) }

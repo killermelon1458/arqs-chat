@@ -38,7 +38,7 @@ interface ChatCodec {
 }
 
 /** Features this build advertises to its contacts. */
-val CHAT_FEATURES: List<String> = listOf("file1")
+val CHAT_FEATURES: List<String> = listOf("file1", "avatar1")
 
 /** Start of every binary application payload; JSON events start with `{`. */
 private val FILE_FRAME_MAGIC = byteArrayOf(0, 'A'.code.toByte(), 'C'.code.toByte(), 'F'.code.toByte())

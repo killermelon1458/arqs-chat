@@ -72,7 +72,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
             Image(bitmap, "Your chosen picture", Modifier.size(96.dp), contentScale = ContentScale.Crop)
         }
         WideOutlinedButton("Choose a picture (optional)", onClick = pick)
-        Note("The picture stays on this device and is not shared.")
+        Note("Your contacts can see this picture. Photo details such as location are removed before it is sent.")
         OutlinedTextField(
             server, { server = it }, Modifier.fillMaxWidth(), label = { Text("Server address") }, singleLine = true,
             isError = origin == null,

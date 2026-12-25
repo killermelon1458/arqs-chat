@@ -219,6 +219,38 @@ class OutboundEngine(
         }
 
     /**
+     * Queues the latest own picture for one contact, like [queueProfile]: older revisions are
+     * superseded and repeating is safe. [payload] is built only when a new item is needed; null
+     * from it queues nothing.
+     */
+    suspend fun queueAvatar(conversationId: UUID, revision: Long, payload: () -> ByteArray?): Admission<Unit> =
+        sending.withLock {
+            var resend: Pair<String, OutboundPath>? = null
+            val result: Admission<Unit> = store.transaction {
+                val path = when (val found = store.path(conversationId)) {
+                    is PathResult.Ready -> found.path
+                    is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+                }
+                val queued = store.items(path.recipient, OutboundKind.Avatar)
+                if (queued.any { it.key.toLong() > revision }) return@transaction rejected(ErrorCode.Invalid)
+                val now = clock()
+                queued.filter { it.key.toLong() < revision }.forEach { finish(it, "superseded", now) }
+                val current = queued.find { it.key.toLong() == revision }
+                if (current == null) {
+                    val bytes = payload() ?: return@transaction rejected(ErrorCode.Invalid)
+                    store.insertItem(
+                        newItem(OutboundKind.Avatar, conversationId, path, revision.toString(), bytes, now),
+                    )
+                } else if (!pinned(current, path)) {
+                    resend = current.id to path
+                }
+                Admission.Accepted(Unit)
+            }
+            resend?.let { (id, path) -> requeue(id, path, PacketOrigin.Rearm) }
+            result
+        }
+
+    /**
      * Hands pending receipt intents to the outbox, then submits what is due. An intent or item whose
      * processing throws is postponed and does not stop the others.
      */

@@ -12,6 +12,12 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
+/** What a shared picture may take on the wire; well inside one packet at the default limit. */
+const val SHARED_AVATAR_MAX_BYTES = 64 * 1024
+
+/** Accepted from a peer, allowing for a later build that sends a little more. */
+const val SHARED_AVATAR_MAX_INBOUND_BYTES = 192 * 1024
+
 private const val MAX_SOURCE_SIDE = 4096
 private const val MAX_OUTPUT_SIDE = 512
 private const val QUALITY_START = 90

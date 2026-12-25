@@ -16,11 +16,15 @@ import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
 import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
 import us.voidpoint.arqs.chat.core.ports.isFileFrame
+import us.voidpoint.arqs.chat.files.AvatarFrame
 import us.voidpoint.arqs.chat.files.FileFrame
 import us.voidpoint.arqs.chat.files.FileLimits
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
 import us.voidpoint.arqs.chat.runtime.files.StorageSpace
 import us.voidpoint.arqs.chat.runtime.files.isNoSpace
+import us.voidpoint.arqs.chat.runtime.lifecycle.LocalPictures
+import us.voidpoint.arqs.chat.runtime.lifecycle.SHARED_AVATAR_MAX_INBOUND_BYTES
+import us.voidpoint.arqs.chat.runtime.lifecycle.prepareSharedAvatar
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.runtime.pairing.isRoutePayload
@@ -108,6 +112,8 @@ class InboundAcceptor(
     private val files: LocalFiles? = null,
     private val storageSpace: StorageSpace = StorageSpace.Volume,
     private val limits: FileLimits = FileLimits(),
+    /** Where received profile pictures are kept; without it they have no app effect. */
+    private val pictures: LocalPictures? = null,
     /** A peer refused a file of ours. Called inside the acceptance transaction. */
     private val onFileRefused: (peer: String, messageId: UUID, reason: ChatContent.FileCancel.Reason) -> Unit =
         { _, _, _ -> },
@@ -489,6 +495,11 @@ class InboundAcceptor(
         }
         val payload = message.payload()
         if (isFileFrame(payload)) {
+            val avatar = FileFrame.decodeAvatar(payload)
+            if (avatar != null) {
+                applyAvatar(contact, avatar)
+                return
+            }
             applyFile(local, contact, message.relationshipId.toHex(), payload)
             return
         }
@@ -682,6 +693,28 @@ class InboundAcceptor(
         } else {
             armRefusal(refusal, sender, id, contact.conversationId)
         }
+    }
+
+    /**
+     * A contact's own picture. It only ever fills the received picture, never the user's choice. The
+     * bytes are untrusted and are decoded and re-encoded here; anything unusable has no effect.
+     */
+    private fun applyAvatar(contact: ContactEntity, avatar: AvatarFrame) {
+        val pictures = pictures ?: return
+        if (avatar.revision <= contact.receivedAvatarRevision) return
+        var ref: String? = null
+        if (avatar.content.isNotEmpty()) {
+            if (avatar.content.size > SHARED_AVATAR_MAX_INBOUND_BYTES) return
+            val picture = prepareSharedAvatar(avatar.content, SHARED_AVATAR_MAX_INBOUND_BYTES) ?: return
+            ref = try {
+                pictures.writeReceived(picture)
+            } catch (_: IOException) {
+                return // only presentation is lost; a full disk must not hold up the packet
+            }
+        }
+        store.installationDao().updateContact(
+            contact.copy(receivedAvatarRef = ref, receivedAvatarRevision = avatar.revision),
+        )
     }
 
     private fun refusalFor(local: String, sender: String, size: Long): ReceiptKind? {

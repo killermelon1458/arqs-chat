@@ -58,6 +58,8 @@ data class Installation(
     val avatar: AvatarRef?,
     val serverOrigin: String?,
     val error: ChatError? = null,
+    /** A picture chosen before pictures were shared; it is not sent until [Command.ShareAvatar]. */
+    val avatarAwaitingConsent: Boolean = false,
 )
 
 data class Preferences(

@@ -16,8 +16,8 @@ private const val PREFIX = "avatar-"
 private val TYPES = setOf("image/png", "image/jpeg", "image/webp")
 
 /**
- * Own and contact pictures: local presentation only. Nothing here touches the outbox, and no
- * picture is ever sent. [directory] must be excluded from backup and device transfer; use
+ * Own and contact pictures. Nothing here touches the outbox. Only the own picture is ever sent, and
+ * only after [shareOwn] or a choice made with [setOwn]; see `publishOwnAvatar`. [directory] must be excluded from backup and device transfer; use
  * `Context.noBackupFilesDir`. Calls block.
  */
 class LocalPictures(
@@ -29,8 +29,42 @@ class LocalPictures(
     fun setOwn(picture: AvatarInput?): Admission<Unit> = store(picture) { ref ->
         val dao = chat.installationDao()
         val current = dao.installation() ?: return@store false
-        dao.updateInstallation(current.copy(avatarRef = ref))
+        // Choosing a picture is the consent to share it. A removal is told only if one was shared.
+        val shared = ref != null || current.shareAvatar
+        dao.updateInstallation(
+            current.copy(
+                avatarRef = ref, shareAvatar = shared,
+                avatarRevision = if (shared) current.avatarRevision + 1 else current.avatarRevision,
+            ),
+        )
         true
+    }
+
+    /** The user's one-time confirmation for a picture chosen before pictures were shared. */
+    fun shareOwn(): Admission<Unit> {
+        val done = chat.inTransaction {
+            val dao = chat.installationDao()
+            val current = dao.installation()?.takeIf { it.avatarRef != null } ?: return@inTransaction false
+            if (!current.shareAvatar) {
+                dao.updateInstallation(current.copy(shareAvatar = true, avatarRevision = current.avatarRevision + 1))
+            }
+            true
+        }
+        return if (done) Admission.Accepted(Unit) else rejected(ErrorCode.Invalid)
+    }
+
+    /**
+     * Stores a picture received from a contact and returns its reference. Call inside the
+     * transaction that records the reference; a rollback leaves an orphan for [sweep].
+     */
+    fun writeReceived(bytes: ByteArray): String {
+        val name = PREFIX + UUID.randomUUID()
+        directory.mkdirs()
+        FileOutputStream(File(directory, name)).use {
+            it.write(bytes)
+            it.fd.sync()
+        }
+        return name
     }
 
     @Synchronized
@@ -47,13 +81,16 @@ class LocalPictures(
     /** Deletes files no row refers to, including those left by an interrupted change. */
     @Synchronized
     fun sweep() {
-        val referenced = chat.inTransaction {
+        // Listed and deleted inside the transaction, so a received picture cannot appear in between.
+        chat.inTransaction {
+            val referenced =
             chat.supportDatabase().query(
                 "SELECT avatarRef FROM contact WHERE avatarRef IS NOT NULL " +
+                    "UNION SELECT receivedAvatarRef FROM contact WHERE receivedAvatarRef IS NOT NULL " +
                     "UNION SELECT avatarRef FROM installation WHERE avatarRef IS NOT NULL",
             ).use { cursor -> generateSequence { if (cursor.moveToNext()) cursor.getString(0) else null }.toSet() }
+            directory.listFiles()?.filter { it.name.startsWith(PREFIX) && it.name !in referenced }?.forEach { it.delete() }
         }
-        directory.listFiles()?.filter { it.name.startsWith(PREFIX) && it.name !in referenced }?.forEach { it.delete() }
     }
 
     private fun store(picture: AvatarInput?, assign: (String?) -> Boolean): Admission<Unit> {
