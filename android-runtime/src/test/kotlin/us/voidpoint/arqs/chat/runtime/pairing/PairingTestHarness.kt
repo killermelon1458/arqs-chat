@@ -9,6 +9,8 @@ import us.voidpoint.arqs.chat.contract.PairingSource
 import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
+import us.voidpoint.arqs.chat.runtime.security.PairingSessionKeyProtector
+import us.voidpoint.arqs.chat.runtime.security.SessionKeySource
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.StorageTestFixture
 import us.voidpoint.arqs.e2ee.ApplicationContext
@@ -20,6 +22,7 @@ import us.voidpoint.arqs.e2ee.store.KeyUnavailableException
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -71,11 +74,45 @@ internal class GcmTestProtector : KeyProtector {
         }
 }
 
+/** Software session keys behind the real [SessionKeySource] checks, with injectable failures. */
+internal class InMemorySessionKeys : SessionKeySource() {
+    val keys = java.util.concurrent.ConcurrentHashMap<String, SecretKey>()
+
+    /** Every alias that reached the store of keys. */
+    val asked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    var generated = 0
+    var existsFailure: (() -> Exception)? = null
+    var loadFailure: (() -> Exception)? = null
+    var createFailure: (() -> Exception)? = null
+    val invalidated = mutableSetOf<String>()
+
+    override fun contains(alias: String): Boolean {
+        asked += alias
+        existsFailure?.let { throw it() }
+        return keys.containsKey(alias)
+    }
+
+    override fun load(alias: String): SecretKey? {
+        loadFailure?.let { throw it() }
+        if (alias in invalidated) throw android.security.keystore.KeyPermanentlyInvalidatedException()
+        return keys[alias]
+    }
+
+    override fun create(alias: String) {
+        createFailure?.let { throw it() }
+        check(!keys.containsKey(alias)) { "overwrite" }
+        generated++
+        keys[alias] = SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "AES")
+    }
+}
+
 /** One installation: its own database, pinned E2EE engine, protector and coordinator. */
 internal class TestParty(
     val origin: String = TEST_ORIGIN,
     relay: FakeRelay? = null,
     private val routeOnly: Boolean = false,
+    /** Protects session rows with the KEY-R1 protector over these keys, instead of [protector]. */
+    val sessionKeys: InMemorySessionKeys? = null,
 ) : AutoCloseable {
     val transport = relay?.Client()
     private val routes = transport?.let { PairingRouteCoordinator(it, it.endpoint, origin) }
@@ -93,7 +130,11 @@ internal class TestParty(
         clock = E2eeClock.system(),
     )
 
-    fun newCoordinator() = PairingCoordinator(chatStore, e2ee, protector, clock, origin, routes, routeOnly)
+    fun sessionProtector(): KeyProtector =
+        sessionKeys?.let { PairingSessionKeyProtector(chatStore, it, protector::unwrap) } ?: protector
+
+    fun newCoordinator() =
+        PairingCoordinator(chatStore, e2ee, sessionProtector(), clock, origin, routes, routeOnly)
 
     /** Process restart: reopened database, new engine and coordinator over the same durable state. */
     fun restart() {

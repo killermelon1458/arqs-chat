@@ -1,25 +1,86 @@
 package us.voidpoint.arqs.chat
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.flow.first
+import us.voidpoint.arqs.chat.contract.ConversationId
+import us.voidpoint.arqs.chat.runtime.platform.AndroidNotificationSink
 import us.voidpoint.arqs.chat.ui.AppViewModel
 import us.voidpoint.arqs.chat.ui.ChatApp
+import us.voidpoint.arqs.chat.ui.logic.Screen
 
 class MainActivity : ComponentActivity() {
+    /** The conversation of a tapped notification, until it has been opened. */
+    private var requested by mutableStateOf<String?>(null)
+
+    private val engine get() = (application as ChatApplication).engine
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // FLAG_SECURE is intentionally not set; screenshot blocking is an open owner decision.
+        // Screenshots and recents thumbnails are intentionally not blocked, pairing screens
+        // included (owner decision): receiving pairing data never establishes trust.
         enableEdgeToEdge()
-        val application = application as ChatApplication
+        if (savedInstanceState == null) requested = conversationOf(intent)
+        val engine = engine
         val model = ViewModelProvider(this, viewModelFactory {
-            initializer { AppViewModel(application.engine, createSavedStateHandle()) }
+            initializer { AppViewModel(engine, createSavedStateHandle()) }
         })[AppViewModel::class.java]
-        setContent { ChatApp(model, fakeBuild = application.isFake) }
+        setContent {
+            val loaded by engine.loaded.collectAsStateWithLifecycle()
+            if (!loaded) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                return@setContent
+            }
+            val screen = model.screen
+            LifecycleResumeEffect(screen) {
+                engine.setVisibleConversation((screen as? Screen.Chat)?.id)
+                onPauseOrDispose { engine.setVisibleConversation(null) }
+            }
+            LaunchedEffect(requested) {
+                val target = requested ?: return@LaunchedEffect
+                val rows = engine.conversations.first { rows -> rows.any { it.id.value.toString() == target } }
+                val row = rows.first { it.id.value.toString() == target }
+                model.home()
+                model.navigate(Screen.Chat(ConversationId(row.id.value), row.contact))
+                requested = null
+            }
+            ChatApp(model)
+        }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requested = conversationOf(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        engine.setForeground(true)
+    }
+
+    override fun onStop() {
+        engine.setForeground(false)
+        super.onStop()
+    }
+
+    private fun conversationOf(intent: Intent?) =
+        intent?.getStringExtra(AndroidNotificationSink.EXTRA_CONVERSATION_ID)
 }

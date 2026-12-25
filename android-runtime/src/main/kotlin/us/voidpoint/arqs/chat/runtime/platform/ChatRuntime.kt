@@ -72,6 +72,8 @@ class RuntimeDependencies(
     val chat: ChatStore,
     val e2ee: ChatE2ee,
     val keyProtector: KeyProtector,
+    /** Wraps pairing-session rows; production must pass the app-owned session key protector. */
+    val sessionKeyProtector: KeyProtector,
     val credentials: CredentialSource,
     val notifications: NotificationSink,
     val notificationMarks: NotificationMarks,
@@ -203,7 +205,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             null
         }
         val coordinator = PairingCoordinator(
-            chat, deps.e2ee, deps.keyProtector, deps.pairingClock, origin, routes, deps.routeOnlyEnabled,
+            chat, deps.e2ee, deps.sessionKeyProtector, deps.pairingClock, origin, routes, deps.routeOnlyEnabled,
         )
         return Binding(server?.id, origin, endpoint, transport, acceptor, dispatcher, coordinator, observed)
             .also { cached = it }
@@ -271,6 +273,22 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(Unit) { notifications.publish() }
             if (!picturesSwept) step(Unit) { pictures.sweep().also { picturesSwept = true } }
             MaintenanceReport(allowed, established, revoked, deferred, problems, failed)
+        }
+    }
+
+    /** Runs [block] while no maintenance pass runs, so a user's route attempt cannot race one. */
+    suspend fun <T> exclusively(block: suspend () -> T): T = maintaining.withLock { block() }
+
+    /** Clears the user's reported losses; see [deferredStatus]. */
+    fun acknowledgeDeferredLosses() {
+        binding().acceptor?.acknowledgeDeferredLosses()
+    }
+
+    /** Call after an identity reset: everything cached for the old identity is rebuilt. */
+    fun identityChanged() {
+        synchronized(this) {
+            cachedIdentity = null
+            cached = null
         }
     }
 

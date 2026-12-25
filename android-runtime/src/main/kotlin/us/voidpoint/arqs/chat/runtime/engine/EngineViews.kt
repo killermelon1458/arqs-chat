@@ -1,0 +1,188 @@
+package us.voidpoint.arqs.chat.runtime.engine
+
+import java.time.Instant
+import java.util.UUID
+import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
+import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
+import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
+import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
+import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
+import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
+import us.voidpoint.arqs.chat.runtime.storage.MessageEntity
+import us.voidpoint.arqs.chat.runtime.storage.RouteState
+import us.voidpoint.arqs.chat.runtime.storage.Direction as StoredDirection
+
+private const val PREVIEW_CHARS = 200
+private const val MAX_PAGE = 100
+
+internal fun uuidOrNull(value: String?): UUID? =
+    try { value?.let(UUID::fromString) } catch (_: IllegalArgumentException) { null }
+
+/** Read models over the shared database. All calls block. */
+internal class EngineViews(private val chat: ChatStore) {
+    private val lifecycle = RoomLifecycleStore(chat)
+
+    /** [awaitingRoute] are peer identities with a paired session that still needs its link. */
+    fun conversations(awaitingRoute: Set<String>): List<ConversationSummary> {
+        val contacts = chat.installationDao().activeContacts()
+        val labels = labels(contacts)
+        val cleanup = cleanupContacts()
+        return contacts.mapNotNull { contact ->
+            val conversation = chat.installationDao().conversation(contact.conversationId) ?: return@mapNotNull null
+            val contactId = uuidOrNull(contact.id) ?: return@mapNotNull null
+            val conversationId = uuidOrNull(conversation.id) ?: return@mapNotNull null
+            val last = chat.messageDao().pageBefore(conversation.id, Long.MAX_VALUE, 1).firstOrNull()
+            ConversationSummary(
+                id = ConversationId(conversationId),
+                contact = ContactId(contactId),
+                title = labels.getValue(contact.id),
+                avatar = contact.avatarRef?.let(::AvatarRef),
+                preview = last?.content?.take(PREVIEW_CHARS),
+                updatedAt = Instant.ofEpochMilli(conversation.lastMessageAtMs ?: contact.createdAtMs),
+                unread = conversation.unreadCount,
+                muted = contact.muted,
+                trust = Trust.valueOf(contact.trust.name),
+                route = route(contact, contact.id in cleanup, awaitingRoute),
+                draft = draft(conversation.draft, conversation.draftReplyToId),
+                outgoingEvidence = last?.takeIf { it.direction == StoredDirection.Outgoing }
+                    ?.let { Evidence.valueOf(it.evidence.name) },
+            )
+        }
+    }
+
+    fun contact(id: ContactId, awaitingRoute: Set<String>): Load<ContactView> {
+        val contact = chat.installationDao().contact(id.value.toString())
+        val conversation = contact?.let { uuidOrNull(it.conversationId) }
+        if (contact == null || contact.retiredAtMs != null || conversation == null) {
+            return Load.Failed(ChatError(ErrorCode.Invalid, false, NextAction.None))
+        }
+        val serverId = chat.transportDao().activeRoute(contact.id)?.serverId
+        val server = serverId?.let { chat.transportDao().server(it) } ?: chat.transportDao().activeServer()
+        return Load.Data(
+            ContactView(
+                id = id,
+                conversation = ConversationId(conversation),
+                peerName = contact.peerName,
+                nickname = contact.nickname,
+                avatar = contact.avatarRef?.let(::AvatarRef),
+                fingerprint = contact.identityId,
+                trust = Trust.valueOf(contact.trust.name),
+                route = route(contact, contact.id in cleanupContacts(), awaitingRoute),
+                routeOrigin = server?.origin,
+                blocked = contact.blocked,
+                muted = contact.muted,
+            ),
+        )
+    }
+
+    fun history(id: ConversationId, window: HistoryWindow): MessagePage {
+        val conversation = id.value.toString()
+        val limit = window.limit.coerceIn(1, MAX_PAGE)
+        val rows = chat.messageDao().pageBefore(conversation, window.beforeOrder ?: Long.MAX_VALUE, limit + 1)
+        val page = rows.take(limit)
+        return MessagePage(
+            page.mapNotNull { message(it) },
+            page.lastOrNull()?.localOrder?.takeIf { rows.size > limit },
+        )
+    }
+
+    fun search(query: SearchQuery): SearchPage {
+        val text = query.text.trim()
+        if (text.isEmpty()) return SearchPage(emptyList(), null)
+        val limit = query.limit.coerceIn(1, MAX_PAGE)
+        val offset = query.after?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val pattern = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        val hits = mutableListOf<SearchHit>()
+        var rows = 0
+        chat.supportDatabase().query(
+            "SELECT id, conversationId, content FROM message WHERE content LIKE ? ESCAPE '\\' " +
+                "AND conversationId IN (SELECT conversationId FROM contact WHERE retiredAtMs IS NULL) " +
+                "ORDER BY localOrder DESC LIMIT ? OFFSET ?",
+            arrayOf<Any>(pattern, limit + 1, offset),
+        ).use {
+            while (it.moveToNext()) {
+                if (++rows > limit) break
+                val message = uuidOrNull(it.getString(0)) ?: continue
+                val conversation = uuidOrNull(it.getString(1)) ?: continue
+                hits += SearchHit(ConversationId(conversation), MessageId(message), it.getString(2).take(PREVIEW_CHARS))
+            }
+        }
+        return SearchPage(hits, (offset + limit).toString().takeIf { rows > limit })
+    }
+
+    private fun message(row: MessageEntity): Message? {
+        val id = uuidOrNull(row.messageId) ?: return null
+        val outgoing = row.direction == StoredDirection.Outgoing
+        val status = row.sendStatus?.takeIf { outgoing }?.let { SendStatus.valueOf(it.name) }
+        return Message(
+            id = MessageId(id),
+            direction = if (outgoing) Direction.Outgoing else Direction.Incoming,
+            text = row.content,
+            order = row.localOrder,
+            timestamp = Instant.ofEpochMilli(row.acceptedAtMs),
+            reply = row.replyToId?.let { reply(row.conversationId, it) },
+            evidence = if (outgoing) Evidence.valueOf(row.evidence.name) else null,
+            sendStatus = status,
+            retryable = row.retryable && (status == SendStatus.Failed || status == SendStatus.ConfirmationUnknown),
+            error = if (status == SendStatus.Failed) failure(row.failureReason) else null,
+        )
+    }
+
+    private fun failure(reason: String?): ChatError {
+        val code = ErrorCode.entries.firstOrNull { it.name == reason } ?: ErrorCode.TerminalSend
+        return ChatError(code, true, NextAction.Retry)
+    }
+
+    private fun reply(conversation: String, target: String): Reply? {
+        val id = uuidOrNull(target) ?: return null
+        val text = chat.supportDatabase().query(
+            "SELECT content FROM message WHERE conversationId = ? AND id = ? LIMIT 1",
+            arrayOf<Any>(conversation, target),
+        ).use { if (it.moveToFirst()) it.getString(0) else null }
+        val availability = when {
+            text != null -> ReplyAvailability.Available
+            chat.supportDatabase().query(
+                "SELECT 1 FROM message_tombstone WHERE conversationId = ? AND messageId = ? LIMIT 1",
+                arrayOf<Any>(conversation, target),
+            ).use { it.moveToFirst() } -> ReplyAvailability.Deleted
+            else -> ReplyAvailability.Missing
+        }
+        return Reply(MessageId(id), text?.take(PREVIEW_CHARS), availability)
+    }
+
+    private fun draft(text: String?, replyTo: String?): Draft? {
+        val reply = uuidOrNull(replyTo)?.let(::MessageId)
+        return if (text == null && reply == null) null else Draft(text.orEmpty(), reply)
+    }
+
+    private fun labels(contacts: List<ContactEntity>) =
+        effectiveLabels(contacts.map { NamedContact(it.id, it.identityId, it.peerName, it.nickname) })
+
+    private fun cleanupContacts(): Set<String> = lifecycle.transaction { lifecycle.jobs() }
+        .filter { it.kind != CleanupKind.RepairWindow }
+        .mapTo(HashSet()) { it.contactId }
+
+    private fun route(contact: ContactEntity, cleanup: Boolean, awaitingRoute: Set<String>): Route {
+        chat.transportDao().activeRoute(contact.id)?.let {
+            return when (it.status) {
+                RouteState.Active -> Route.Active
+                RouteState.Missing, RouteState.Pending -> Route.Pending
+                else -> Route.Disconnected
+            }
+        }
+        if (cleanup) return Route.CleanupPending
+        if (contact.identityId in awaitingRoute) return Route.Pending
+        val latest = chat.supportDatabase().query(
+            "SELECT status FROM route WHERE contactId = ? ORDER BY generation DESC LIMIT 1",
+            arrayOf<Any>(contact.id),
+        ).use { if (it.moveToFirst()) it.getString(0) else null }
+        return when {
+            latest == RouteState.Revoked.name -> Route.Revoked
+            latest != null -> Route.Disconnected
+            contact.relationshipId?.let { chat.isRouteDisabled(contact.id, it) } == true -> Route.Disconnected
+            else -> Route.Missing
+        }
+    }
+}

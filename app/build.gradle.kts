@@ -24,8 +24,6 @@ android {
 dependencies {
     implementation(project(":android-runtime"))
     implementation(project(":contract"))
-    // FAKE BUILD: the deterministic fake engine ships in the app until WIREUP supplies the real engine.
-    implementation(testFixtures(project(":contract")))
 
     implementation(platform("androidx.compose:compose-bom:2025.09.01"))
     implementation("androidx.compose.material3:material3")
@@ -37,6 +35,8 @@ dependencies {
     // QR display and scanning (ZXing only, no Google Play services).
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
+    // The scripted fake engine exists for tests only.
+    testImplementation(testFixtures(project(":contract")))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 

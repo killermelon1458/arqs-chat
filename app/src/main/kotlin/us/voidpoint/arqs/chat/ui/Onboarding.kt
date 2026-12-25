@@ -73,6 +73,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
             supportingText = { Text(if (origin == null) "Enter an https:// address." else "Public test server by default.") },
         )
         BackgroundExplanation()
+        ConnectionNotice(model)
         installation.error?.let { Text(errorText(it), color = MaterialTheme.colorScheme.error) }
         if (installation.identity == IdentityStatus.TemporarilyUnavailable) {
             Text("Your existing identity is temporarily unavailable. Try again.", color = MaterialTheme.colorScheme.error)

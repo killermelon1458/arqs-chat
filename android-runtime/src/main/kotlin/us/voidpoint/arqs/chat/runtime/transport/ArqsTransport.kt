@@ -78,6 +78,9 @@ class ArqsTransport private constructor(
     val defaultEndpointId: UUID,
 ) : TransportPort, Closeable {
 
+    /** Told after each request whether the server could be reached; null means it was. */
+    var onConnection: (ConnectionFault?) -> Unit = {}
+
     /** Production construction: binds a canonical HTTPS origin and credential. */
     constructor(config: TransportConfig) : this(
         ARQSClient(
@@ -93,7 +96,7 @@ class ArqsTransport private constructor(
         if (packet.from != defaultEndpointId || packet.to == packet.from || packet.base64Body.isEmpty()) {
             return TransportResult.Failed(TransportFailure.Invalid)
         }
-        return attemptMutating {
+        return attemptMutating(onConnection) {
             val result = client.sendPacket(
                 fromEndpointId = packet.from,
                 toEndpointId = packet.to,
@@ -111,7 +114,7 @@ class ArqsTransport private constructor(
         }
     }
 
-    override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = attempt {
+    override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = attempt(onConnection) {
         client.pollInbox(waitSeconds, limit).map { d ->
             val p = d.packet
             Delivery(
@@ -129,14 +132,14 @@ class ArqsTransport private constructor(
         }
     }
 
-    override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> = attemptMutating {
+    override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> = attemptMutating(onConnection) {
         client.ackDelivery(deliveryId, AckStatus.RECEIVED)
         Unit
     }
 
     override suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer> {
         if (endpoint != defaultEndpointId) return TransportResult.Failed(TransportFailure.Invalid)
-        return attemptMutating {
+        return attemptMutating(onConnection) {
             val code = client.requestLinkCode(endpoint, LinkMode.BIDIRECTIONAL)
             validatedOffer(code, endpoint) ?: throw ARQSProtocolError("Link offer failed validation")
         }
@@ -144,17 +147,17 @@ class ArqsTransport private constructor(
 
     override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
         if (endpoint != defaultEndpointId || code.isBlank()) return TransportResult.Failed(TransportFailure.Invalid)
-        return attemptMutating {
+        return attemptMutating(onConnection) {
             val link = client.redeemLinkCode(code, endpoint)
             validatedLink(link, endpoint) ?: throw ARQSProtocolError("Redeemed link failed validation")
         }
     }
 
-    override suspend fun listLinks(): TransportResult<List<RouteLink>> = attempt {
+    override suspend fun listLinks(): TransportResult<List<RouteLink>> = attempt(onConnection) {
         client.listLinks().mapNotNull { validatedLink(it, defaultEndpointId) }
     }
 
-    override suspend fun revokeLink(id: UUID): TransportResult<Unit> = attemptMutating {
+    override suspend fun revokeLink(id: UUID): TransportResult<Unit> = attemptMutating(onConnection) {
         client.revokeLink(id)
         Unit
     }
@@ -229,7 +232,8 @@ private suspend fun enrollImpl(origin: String, nodeName: String?, requireHttps: 
     } catch (e: CancellationException) {
         throw e
     } catch (e: ARQSError) {
-        EnrollmentResult.Failed(e.toMutatingFailure(), sanitizeDetail(e))
+        val failure = if (neverSent(e)) TransportFailure.Temporary else e.toMutatingFailure()
+        EnrollmentResult.Failed(failure, sanitizeDetail(e))
     } finally {
         client.close()
     }
@@ -238,25 +242,30 @@ private suspend fun enrollImpl(origin: String, nodeName: String?, requireHttps: 
 /** Sanitized enrollment failure detail; never includes bodies, headers or credentials. */
 private fun sanitizeDetail(e: ARQSError): String? = when (e) {
     is ARQSHTTPError -> "HTTP ${e.statusCode}" // no body, headers or credential
-    else -> null
+    else -> connectionFault(e)?.name
 }
 
-private suspend fun <T> attempt(block: suspend () -> T): TransportResult<T> =
+private suspend fun <T> attempt(report: (ConnectionFault?) -> Unit, block: suspend () -> T): TransportResult<T> =
     try {
-        TransportResult.Ok(block())
+        TransportResult.Ok(block()).also { report(null) }
     } catch (e: CancellationException) {
         throw e
     } catch (e: ARQSError) {
+        report(connectionFault(e))
         TransportResult.Failed(e.toTransportFailure())
     }
 
 /** Mutating operations: a lost/unreadable response is uncertain (acceptance unknown). */
-private suspend fun <T> attemptMutating(block: suspend () -> T): TransportResult<T> =
+private suspend fun <T> attemptMutating(
+    report: (ConnectionFault?) -> Unit,
+    block: suspend () -> T,
+): TransportResult<T> =
     try {
-        TransportResult.Ok(block())
+        TransportResult.Ok(block()).also { report(null) }
     } catch (e: CancellationException) {
         throw e
     } catch (e: ARQSError) {
+        report(connectionFault(e))
         TransportResult.Failed(e.toMutatingFailure())
     }
 

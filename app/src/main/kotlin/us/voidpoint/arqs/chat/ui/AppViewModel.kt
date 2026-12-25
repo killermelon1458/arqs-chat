@@ -164,7 +164,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     fun startPairing(mode: PairingMode) {
         viewModelScope.launch {
             // Only one invitation is left outstanding by this UI.
-            openPairings.forEach { old ->
+            (openPairings + engine.pendingPairings.value).distinct().forEach { old ->
                 val view = (engine.pairing(old).first { it !is Load.Loading } as? Load.Data)?.value
                 if (view != null && outstandingInvitation(view) &&
                     engine.submit(Command.CancelPairing(old)) is Admission.Accepted

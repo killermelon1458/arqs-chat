@@ -52,6 +52,8 @@ fun ConversationsScreen(model: AppViewModel) {
     ) { modifier ->
         Column(modifier) {
             OfflineBanner(installation.enrollment)
+            ConnectionNotice(model)
+            Notices(model)
             if (conversations.isEmpty()) {
                 Text("No conversations yet. Tap New chat to pair with someone.", Modifier.padding(24.dp))
             } else {

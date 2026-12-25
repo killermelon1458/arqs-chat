@@ -13,7 +13,7 @@ import us.voidpoint.arqs.e2ee.store.TransactionBody
  * schema version 1 and is unaware of these tables, so no shared schema change is required.
  */
 class ChatE2eeSecurityStore(private val chatStore: ChatStore) : SecurityStore {
-    private val store: us.voidpoint.arqs.e2ee.android.AndroidSqliteSecurityStore by lazy {
+    internal val store: us.voidpoint.arqs.e2ee.android.AndroidSqliteSecurityStore by lazy {
         SupportSqliteStores.create(chatStore.supportDatabase(), chatStore.e2eeTransactionRunner())
     }
 

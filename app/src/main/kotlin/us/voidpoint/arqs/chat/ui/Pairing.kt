@@ -42,12 +42,15 @@ fun NewChatScreen(model: AppViewModel) {
             modifier.verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            ConnectionNotice(model)
             Text("Pair with someone to start a chat. One person shows an invitation and the other scans it.")
             WideButton("Show invitation") { model.startPairing(PairingMode.Combined) }
             WideButton("Scan invitation", onClick = input.scan)
             WideOutlinedButton("Paste pairing data", onClick = input.paste)
             WideOutlinedButton("Import pairing file", onClick = input.file)
-            model.openPairings.asReversed().forEach { id -> ResumeButton(model, id) }
+            // The engine also reports pairings that outlived the process.
+            val stored by model.engine.pendingPairings.collectAsStateWithLifecycle()
+            (stored + model.openPairings).distinct().asReversed().forEach { id -> key(id) { ResumeButton(model, id) } }
             TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced" else "Advanced") }
             if (advanced) {
                 WideOutlinedButton("Identity-only invitation") { model.startPairing(PairingMode.IdentityOnly) }
