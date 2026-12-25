@@ -52,6 +52,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val summary = conversations.find { it.id == screen.id }
     val view = (contact as? Load.Data)?.value
     val composer = model.composer(screen.id)
+    val attach = rememberFileAttacher(model, screen.id)
+    val save = rememberFileSaver(model, screen.id)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<MessageId?>(null) }
@@ -78,7 +80,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
             }
         }
     }
-    FollowNewest(list, shown.messages.firstOrNull()?.id)
+    FollowNewest(list, shown.messages)
     MarkVisible(model, screen.id, list, shown.messages)
 
     val gate = if (view == null) SendGate(false, null) else sendGate(view.trust, view.route, view.blocked)
@@ -129,6 +131,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
                     onSend = { model.send(screen.id) },
+                    canAttach = gate.allowed && summary?.acceptsFiles == true,
+                    onAttach = attach,
                 )
             }
         },
@@ -143,12 +147,16 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 if (!shown.loading) LazyColumn(
                     Modifier.fillMaxSize().testTag("history"), state = list, reverseLayout = true,
                 ) {
-                    itemsIndexed(shown.messages, key = { _, it -> it.id.value.toString() }) { index, message ->
+                    itemsIndexed(shown.messages, key = { _, it -> messageKey(it) }) { index, message ->
                         val older = shown.messages.getOrNull(index + 1)
                         Column {
                             if (startsDay(older?.timestamp, message.timestamp)) DaySeparator(message.timestamp)
+                            val outgoing = message.direction == Direction.Outgoing
                             MessageBubble(
                                 message,
+                                picture = pictureSlot(shown.messages, index, installation.avatar != null),
+                                avatar = if (outgoing) installation.avatar else summary?.avatar ?: view?.avatar,
+                                name = if (outgoing) installation.displayName.orEmpty() else title,
                                 highlighted = highlighted == message.id.value.toString(),
                                 sendAllowed = gate.allowed,
                                 onReply = { model.edit(screen.id, composer.text, message.id) },
@@ -156,6 +164,9 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                 onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                                 onRepair = { model.navigate(Screen.Contact(screen.contact)) },
                                 onJump = { jumpTo = it.value.toString() },
+                                attachment = { AttachmentContent(model, screen.id, message) },
+                                onSave = { save(message) },
+                                onCancelFile = { model.submit(Command.CancelFile(screen.id, message.id)) },
                             )
                         }
                     }
@@ -172,6 +183,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
             }
         }
     }
+    ConfirmSendFile(model, screen.id)
     delete?.let { id ->
         Confirm(
             "Delete message?", "This deletes only your copy on this device. It is not recalled from the other person.",
@@ -182,10 +194,14 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
 
 /** Follows new messages only while the user is already at the newest one. */
 @Composable
-private fun FollowNewest(list: LazyListState, newest: MessageId?) {
-    var previous by remember { mutableStateOf<MessageId?>(null) }
+private fun FollowNewest(list: LazyListState, messages: List<Message>) {
+    var previous by remember { mutableStateOf<String?>(null) }
+    val newest = messages.firstOrNull()?.let(::messageKey)
     LaunchedEffect(newest) {
-        if (previous != null && previous != newest && list.firstVisibleItemIndex <= 1) list.animateScrollToItem(0)
+        val before = previous
+        if (before != null && before != newest &&
+            wasAtNewest(messages.map(::messageKey), before, list.firstVisibleItemIndex)
+        ) list.animateScrollToItem(0)
         previous = newest
     }
 }
@@ -199,7 +215,7 @@ private fun MarkVisible(model: AppViewModel, conversation: ConversationId, list:
     val visible by remember(messages) {
         derivedStateOf {
             val keys = list.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
-            messages.filter { it.direction == Direction.Incoming && it.id.value.toString() in keys }
+            messages.filter { it.direction == Direction.Incoming && messageKey(it) in keys }
                 .map { it.id }.toSet()
         }
     }
@@ -265,6 +281,12 @@ fun MessageBubble(
     onRetry: () -> Unit,
     onRepair: () -> Unit,
     onJump: (MessageId) -> Unit,
+    picture: PictureSlot = PictureSlot.None,
+    avatar: AvatarRef? = null,
+    name: String = "",
+    attachment: @Composable () -> Unit = { AttachmentContent(null, null, message) },
+    onSave: () -> Unit = {},
+    onCancelFile: () -> Unit = {},
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -276,6 +298,14 @@ fun MessageBubble(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
     ) {
+        // Decorative: each bubble already says whether it is yours or received.
+        val beside: @Composable RowScope.() -> Unit = {
+            val gap = if (outgoing) Modifier.padding(start = 6.dp) else Modifier.padding(end = 6.dp)
+            Box(Modifier.align(Alignment.Bottom).then(gap).size(32.dp)) {
+                if (picture == PictureSlot.Picture) Avatar(avatar, name, 32, initialsFallback = !outgoing)
+            }
+        }
+        if (!outgoing && picture != PictureSlot.None) beside()
         Column(Modifier.weight(1f, fill = false), horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
             Surface(
                 color = when {
@@ -301,7 +331,9 @@ fun MessageBubble(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    SelectionContainer {
+                    if (message.attachment != null) {
+                        attachment()
+                    } else SelectionContainer {
                         Text(
                             message.text,
                             Modifier.semantics {
@@ -330,13 +362,20 @@ fun MessageBubble(
                 }
             }
         }
+        if (outgoing && picture != PictureSlot.None) beside()
         Box {
             IconButton(onClick = { menu = true }, Modifier.size(48.dp)) {
                 Icon(Icons.Default.MoreVert, actionsLabel(message))
             }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
-                DropdownMenuItem({ Text("Copy message") }, {
+                if (message.attachment?.available == true) {
+                    DropdownMenuItem({ Text("Save file to...") }, { menu = false; onSave() })
+                }
+                if (canCancelFile(message)) {
+                    DropdownMenuItem({ Text("Cancel sending") }, { menu = false; onCancelFile() })
+                }
+                if (message.attachment == null) DropdownMenuItem({ Text("Copy message") }, {
                     menu = false
                     copyText(context, "Message", message.text)
                 })
@@ -346,7 +385,8 @@ fun MessageBubble(
         }
     }
     if (failure && status != null) {
-        val reason = message.error?.let(::errorText) ?: if (status.mark == DeliveryMark.Unconfirmed) {
+        val refused = message.attachment?.refusal?.let { attachmentNote(message) }
+        val reason = refused ?: message.error?.let(::errorText) ?: if (status.mark == DeliveryMark.Unconfirmed) {
             "No confirmation arrived in time. The message may or may not have been delivered."
         } else {
             "The message could not be sent."
@@ -374,6 +414,8 @@ fun ComposerBar(
     onText: (String) -> Unit,
     onCancelReply: () -> Unit,
     onSend: () -> Unit,
+    canAttach: Boolean = false,
+    onAttach: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
         reply?.let {
@@ -383,6 +425,9 @@ fun ComposerBar(
             }
         }
         Row(verticalAlignment = Alignment.Bottom) {
+            IconButton(onClick = onAttach, Modifier.size(56.dp), enabled = canAttach) {
+                Icon(Icons.Default.AttachFile, "Attach a file")
+            }
             OutlinedTextField(text, onText, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 6)
             IconButton(onClick = onSend, Modifier.size(56.dp), enabled = canSend) {
                 Icon(Icons.AutoMirrored.Filled.Send, "Send")

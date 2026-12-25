@@ -47,7 +47,7 @@ interface OutboundStore {
     fun setReceipt(id: String, progress: ReceiptProgress, nextAttemptAtMs: Long?, reason: String?)
 
     /** Moves a receipt intent from Sending to [progress]; any other state is left alone. */
-    fun settleReceipt(recipient: String, read: Boolean, targetMessageId: UUID, progress: ReceiptProgress)
+    fun settleReceipt(recipient: String, intent: ReplyIntent, targetMessageId: UUID, progress: ReceiptProgress)
 }
 
 sealed interface SealResult {

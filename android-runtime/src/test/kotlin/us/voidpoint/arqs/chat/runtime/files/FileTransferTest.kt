@@ -1,0 +1,319 @@
+package us.voidpoint.arqs.chat.runtime.files
+
+import java.util.UUID
+import kotlin.random.Random
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import us.voidpoint.arqs.chat.contract.Admission
+import us.voidpoint.arqs.chat.contract.ErrorCode
+import us.voidpoint.arqs.chat.core.ports.CHAT_FEATURES
+import us.voidpoint.arqs.chat.files.FileFrame
+import us.voidpoint.arqs.chat.files.FileLimits
+import us.voidpoint.arqs.chat.files.SingleFile
+import us.voidpoint.arqs.chat.runtime.platform.harness.Network
+import us.voidpoint.arqs.chat.runtime.platform.harness.Node
+import us.voidpoint.arqs.chat.runtime.platform.harness.connect
+import us.voidpoint.arqs.chat.runtime.platform.harness.respond
+import us.voidpoint.arqs.chat.runtime.platform.harness.complete
+import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.FileTransferEntity
+import us.voidpoint.arqs.chat.runtime.storage.OutboxState
+import us.voidpoint.arqs.chat.runtime.storage.SendStatus
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26])
+class FileTransferTest {
+    private val network = Network()
+    private val nodes = mutableListOf<Node>()
+    private fun node(features: List<String> = emptyList()) = Node(network, features).also { nodes += it }
+    private fun connected() = node().let { a -> node().let { b -> connect(a, b); a to b } }
+
+    @After fun tearDown() = runBlocking {
+        nodes.forEach {
+            it.runtime.shutdown()
+            it.close()
+        }
+    }
+
+    private fun content(size: Int) = Random(size).nextBytes(size)
+
+    private suspend fun exchange(sender: Node, receiver: Node) {
+        sender.runtime.sync()
+        receiver.runtime.sync()
+        sender.runtime.sync()
+    }
+
+    private fun Node.received(peer: Node, id: UUID) =
+        chat.fileDao().file(identity, peer.identity, id.toString())
+
+    private fun Node.sent(peer: Node, id: UUID) = history(peer).single { it.messageId == id.toString() }
+
+    @Test
+    fun calculatedSizesMatchRealSealedEnvelopes() {
+        val alice = node()
+        val bob = node()
+        val (relationship, response) = respond(alice, bob)
+        complete(alice, response)
+        val limits = FileLimits()
+        val atLimit = limits.maxPacketPayload().toInt()
+        for (size in listOf(1, 23, 24, 255, 256, 65_535, 65_536, atLimit, atLimit + 1, 785_891, 1_048_576)) {
+            val envelope = alice.party.e2ee.seal(relationship, ByteArray(size)).envelopeBytes()
+            assertEquals("payload $size", limits.envelopeSize(size.toLong()), envelope.size.toLong())
+        }
+        assertTrue(limits.accountedSize(limits.envelopeSize(atLimit.toLong())) <= limits.packetLimit)
+        assertTrue(limits.accountedSize(limits.envelopeSize(atLimit + 1L)) > limits.packetLimit)
+    }
+
+    @Test
+    fun aFileAtThePacketLimitArrivesAndIsReceipted() = runBlocking {
+        val (alice, bob) = connected()
+        val name = "data.bin"
+        val limits = FileLimits()
+        val size = limits.singlePacket(FileFrame.maxMetadataBytes(name, "application/octet-stream")).bytes.toInt()
+        assertTrue("above the text bound", size > 131_072)
+        val bytes = content(size)
+        val id = alice.sendFile(bob, bytes, name)
+        val row = alice.outbox(bob).single()
+        assertTrue("no file bytes in the row", row.payload!!.size < 100)
+        exchange(alice, bob)
+
+        assertTrue(alice.submitted.first().base64Body.length + FileLimits.JSON_OVERHEAD <= limits.packetLimit)
+        val stored = bob.received(alice, id)!!
+        assertArrayEquals(bytes, bob.runtime.files.read(stored.localName!!))
+        assertEquals("data.bin", bob.history(alice).single { it.messageId == id.toString() }.content)
+        assertEquals(Evidence.PeerAccepted, alice.sent(bob, id).evidence)
+        assertEquals(OutboxState.Terminal, alice.outbox(bob).single().state)
+        alice.runtime.maintain()
+        assertTrue("outbox files are swept", alice.storedFiles().isEmpty())
+        assertEquals(1, bob.storedFiles().size)
+    }
+
+    @Test
+    fun aQueuedFileSurvivesARestartOnBothSides() = runBlocking {
+        val (alice, bob) = connected()
+        val bytes = content(5000)
+        val id = alice.sendFile(bob, bytes)
+        alice.restart()
+        alice.runtime.sync()
+        bob.restart()
+        bob.runtime.sync()
+        assertArrayEquals(bytes, bob.runtime.files.read(bob.received(alice, id)!!.localName!!))
+    }
+
+    @Test
+    fun redeliveryLeavesOneFileAndADeletedOneStaysDeleted() = runBlocking {
+        val (alice, bob) = connected()
+        val id = alice.sendFile(bob, content(100))
+        alice.runtime.sync()
+        val delivery = network.inboxes.getValue(bob.endpoint).single()
+        bob.runtime.sync()
+        network.inboxes.getValue(bob.endpoint) += delivery
+        bob.runtime.sync()
+        assertEquals(1, bob.history(alice).count { it.messageId == id.toString() })
+        assertEquals(1, bob.storedFiles().size)
+
+        bob.runtime.lifecycle.deleteHistory(bob.conversationId(alice).toString(), id.toString())
+        network.inboxes.getValue(bob.endpoint) += delivery
+        bob.runtime.sync()
+        bob.runtime.maintain()
+        assertNull(bob.received(alice, id))
+        assertTrue(bob.storedFiles().isEmpty())
+    }
+
+    @Test
+    fun fullStorageRefusesAndARetryUsesANewPacket() = runBlocking {
+        val (alice, bob) = connected()
+        bob.space = 10
+        val bytes = content(100)
+        val id = alice.sendFile(bob, bytes)
+        exchange(alice, bob)
+
+        val refused = bob.received(alice, id)!!
+        assertNull(refused.localName)
+        assertEquals("RefusedNoSpace", refused.refusal)
+        var row = alice.sent(bob, id)
+        assertEquals(SendStatus.Failed, row.sendStatus)
+        assertEquals("refused:no_space", row.failureReason)
+        assertEquals("no delivery receipt", Evidence.ServerAccepted, row.evidence)
+        assertTrue(row.retryable)
+        val before = alice.attempts(bob)
+
+        bob.space = Long.MAX_VALUE
+        assertTrue(alice.runtime.outbound.retry(alice.conversationId(bob), id) is Admission.Accepted)
+        val after = alice.attempts(bob)
+        assertEquals(before.size + 1, after.size)
+        assertNotEquals(before.last().packetId, after.last().packetId)
+        bob.runtime.sync()
+        alice.runtime.sync()
+        row = alice.sent(bob, id)
+        assertEquals(Evidence.PeerAccepted, row.evidence)
+        assertArrayEquals(bytes, bob.runtime.files.read(bob.received(alice, id)!!.localName!!))
+        assertNull(bob.history(alice).single { it.messageId == id.toString() }.failureReason)
+    }
+
+    @Test
+    fun aSendResultAfterARefusalDoesNotRestoreSent() = runBlocking {
+        val (alice, bob) = connected()
+        var id: UUID? = null
+        alice.whileSubmitting = {
+            alice.runtime.outbound.refuseFile(bob.identity, id!!, us.voidpoint.arqs.chat.core.ports.ChatContent.FileCancel.Reason.Quota)
+        }
+        id = alice.sendFile(bob, content(50))
+        alice.runtime.drain()
+        assertEquals(1, alice.submitted.size)
+        assertEquals(SendStatus.Failed, alice.sent(bob, id).sendStatus)
+        assertEquals(OutboxState.Failed, alice.outbox(bob).single().state)
+    }
+
+    @Test
+    fun theStoredQuotaRefusesFurtherFiles() = runBlocking {
+        val (alice, bob) = connected()
+        bob.chat.inTransaction {
+            bob.chat.fileDao().save(
+                FileTransferEntity(
+                    bob.identity, alice.identity, "earlier", "c", "r", "big", "a/b",
+                    FileLimits.AUTO_ACCEPT_BYTES_PER_CONTACT - 10, "", "f-missing", null, 1,
+                ),
+            )
+        }
+        val id = alice.sendFile(bob, content(100))
+        exchange(alice, bob)
+        assertEquals("RefusedQuota", bob.received(alice, id)!!.refusal)
+        assertEquals("refused:quota", alice.sent(bob, id).failureReason)
+    }
+
+    @Test
+    fun refusalRepliesAreLimitedPerContact() = runBlocking {
+        val (alice, bob) = connected()
+        bob.space = 0
+        repeat(12) {
+            alice.sendFile(bob, content(10))
+            exchange(alice, bob)
+        }
+        val replies = bob.chat.supportDatabase()
+            .query("SELECT COUNT(*) FROM receipt_intent WHERE kind = 'RefusedNoSpace'")
+            .use { it.moveToFirst(); it.getInt(0) }
+        assertEquals(FileLimits.REFUSALS_PER_MINUTE, replies)
+    }
+
+    @Test
+    fun aDuplicateNeverCountsAgainstSpace() = runBlocking {
+        val (alice, bob) = connected()
+        val id = alice.sendFile(bob, content(100))
+        alice.runtime.sync()
+        val delivery = network.inboxes.getValue(bob.endpoint).single()
+        bob.runtime.sync()
+        bob.space = 0
+        network.inboxes.getValue(bob.endpoint) += delivery
+        bob.runtime.sync()
+        assertNull(bob.received(alice, id)!!.refusal)
+    }
+
+    @Test
+    fun aLostPayloadFileFailsTheItemAndSubmitsNothing() = runBlocking {
+        val (alice, bob) = connected()
+        val id = alice.sendFile(bob, content(100))
+        alice.storedFiles().forEach { it.delete() }
+        alice.runtime.drain()
+        assertTrue(alice.submitted.isEmpty())
+        assertEquals(OutboxState.Failed, alice.outbox(bob).single().state)
+        assertEquals(SendStatus.Failed, alice.sent(bob, id).sendStatus)
+        assertTrue(!alice.sent(bob, id).retryable)
+        assertTrue(alice.runtime.outbound.retry(alice.conversationId(bob), id) is Admission.Rejected)
+        assertTrue(alice.submitted.isEmpty())
+    }
+
+    @Test
+    fun aLostEnvelopeFileFailsTheItemAndARetrySealsAgain() = runBlocking {
+        val (alice, bob) = connected()
+        alice.submitFailure = us.voidpoint.arqs.chat.core.ports.TransportFailure.Temporary
+        val id = alice.sendFile(bob, content(100))
+        alice.runtime.drain()
+        val envelope = String(alice.attempts(bob).single().envelope.drop(6).toByteArray())
+        assertTrue(alice.runtime.files.file(envelope)!!.delete())
+        alice.submitFailure = null
+        alice.now += 3_600_000
+        alice.runtime.drain()
+        assertEquals(1, alice.submitted.size)
+        assertEquals(SendStatus.Failed, alice.sent(bob, id).sendStatus)
+        assertTrue(alice.runtime.outbound.retry(alice.conversationId(bob), id) is Admission.Accepted)
+        assertEquals(2, alice.submitted.size)
+        assertTrue(alice.submitted.last().base64Body.isNotEmpty())
+    }
+
+    @Test
+    fun atMostFourUnreceiptedFilesPerContact() {
+        val (alice, bob) = connected()
+        repeat(FileLimits.IN_FLIGHT_PER_CONTACT) { alice.sendFile(bob, content(10)) }
+        val id = UUID.randomUUID()
+        val frame = FileFrame.encode(
+            SingleFile(id, "x", "a/b", java.time.Instant.EPOCH, content(10)),
+        )
+        val refused = alice.runtime.outbound.sendFile(alice.conversationId(bob), id, "x", frame)
+        assertEquals(ErrorCode.RateLimited, (refused as Admission.Rejected).error.code)
+        assertTrue(alice.runtime.outbound.abandon(bob.identity, UUID.fromString(alice.history(bob).first().messageId)))
+        assertTrue(alice.runtime.outbound.sendFile(alice.conversationId(bob), id, "x", frame) is Admission.Accepted)
+    }
+
+    @Test
+    fun aTextQueuedAfterFilesIsSubmittedFirst() = runBlocking {
+        val (alice, bob) = connected()
+        alice.sendFile(bob, content(150_000))
+        alice.now += 1000
+        alice.send(bob, "quick")
+        alice.runtime.drain()
+        assertEquals(2, alice.submitted.size)
+        assertTrue(alice.submitted[0].base64Body.length < alice.submitted[1].base64Body.length)
+    }
+
+    @Test
+    fun blockingFailsAnAcceptedFileAtOnceAndKeepsNothingFromABlockedSender() = runBlocking {
+        val (alice, bob) = connected()
+        val id = alice.sendFile(bob, content(100))
+        alice.runtime.sync()
+        assertEquals(SendStatus.Settled, alice.sent(bob, id).sendStatus)
+        alice.runtime.lifecycle.setBlocked(alice.contactId(bob), true)
+        assertEquals(SendStatus.Failed, alice.sent(bob, id).sendStatus)
+        assertEquals(OutboxState.Failed, alice.outbox(bob).single().state)
+
+        bob.runtime.lifecycle.setBlocked(bob.contactId(alice), true)
+        bob.runtime.sync()
+        assertNull(bob.received(alice, id))
+        assertTrue(bob.storedFiles().isEmpty())
+    }
+
+    @Test
+    fun featuresAreLearnedOnceEachWayWithoutALoop() = runBlocking {
+        val alice = node(CHAT_FEATURES)
+        val bob = node(CHAT_FEATURES)
+        connect(alice, bob)
+        alice.runtime.lifecycle.setOwnName("Alice")
+        repeat(4) {
+            alice.runtime.maintain()
+            exchange(alice, bob)
+            bob.runtime.maintain()
+            exchange(bob, alice)
+        }
+        assertEquals("file1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
+        // Bob has no name, so its features travel alone and no name appears.
+        assertEquals("file1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
+        assertEquals("Peer name", alice.chat.installationDao().contact(alice.contactId(bob))!!.peerName)
+        val submitted = alice.submitted.size + bob.submitted.size
+        repeat(3) {
+            alice.runtime.maintain()
+            exchange(alice, bob)
+            bob.runtime.maintain()
+            exchange(bob, alice)
+        }
+        assertEquals(submitted, alice.submitted.size + bob.submitted.size)
+    }
+}

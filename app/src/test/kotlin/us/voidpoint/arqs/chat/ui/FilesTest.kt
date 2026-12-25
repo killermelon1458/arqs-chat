@@ -1,0 +1,71 @@
+package us.voidpoint.arqs.chat.ui
+
+import java.time.Instant
+import java.util.UUID
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.ui.logic.*
+
+class FilesTest {
+    private fun message(
+        status: SendStatus?, evidence: Evidence?, refusal: FileRefusal? = null,
+        direction: Direction = Direction.Outgoing,
+    ) = Message(
+        MessageId(UUID.randomUUID()), direction, "a.bin", 1, Instant.EPOCH, null, evidence, status,
+        attachment = Attachment("a.bin", "a/b", 10, true, refusal),
+    )
+
+    @Test
+    fun sendingCanBeCancelledOnlyWhileUndelivered() {
+        assertTrue(canCancelFile(message(SendStatus.Queued, Evidence.Queued)))
+        assertTrue(canCancelFile(message(SendStatus.Settled, Evidence.ServerAccepted)))
+        assertFalse(canCancelFile(message(SendStatus.Settled, Evidence.PeerAccepted)))
+        assertFalse(canCancelFile(message(SendStatus.Failed, Evidence.ServerAccepted)))
+        assertFalse(canCancelFile(message(null, null, direction = Direction.Incoming)))
+    }
+
+    @Test
+    fun refusalsAndProgressAreStated() {
+        assertEquals("Sending...", attachmentNote(message(SendStatus.Sending, Evidence.Queued)))
+        assertNull(attachmentNote(message(SendStatus.Settled, Evidence.PeerAccepted)))
+        assertTrue(attachmentNote(message(SendStatus.Failed, Evidence.ServerAccepted, FileRefusal.NoSpace))!!
+            .contains("space"))
+        assertTrue(attachmentNote(message(null, null, FileRefusal.Quota, Direction.Incoming))!!
+            .startsWith("Not saved"))
+    }
+
+    @Test
+    fun imagesAreRecognisedByContentAndBounded() {
+        assertTrue(looksLikeImage(byteArrayOf(-1, -40, -1, 0)))
+        assertTrue(looksLikeImage("RIFF0000WEBPxx".toByteArray()))
+        assertFalse(looksLikeImage("GIF89a".toByteArray()))
+        assertFalse(looksLikeImage(ByteArray(0)))
+        assertTrue(imageBoundsAllowed(4000, 3000))
+        assertFalse(imageBoundsAllowed(20_000, 1))
+        assertFalse(imageBoundsAllowed(16_000, 16_000))
+    }
+
+    @Test
+    fun aReusedIdStillGivesDistinctListKeys() {
+        val sent = message(SendStatus.Queued, Evidence.Queued)
+        val received = sent.copy(direction = Direction.Incoming)
+        assertTrue(messageKey(sent) != messageKey(received))
+    }
+
+    @Test
+    fun longNamesKeepTheirExtensionOnScreen() {
+        val shown = shortName("a".repeat(200) + ".exe")
+        assertTrue(shown.length <= 80 && shown.endsWith(".exe"))
+        assertEquals("a.exe", shortName("a.exe"))
+    }
+
+    @Test
+    fun sizesNameTheirCause() {
+        assertEquals("1.5 KB", formatSize(1536))
+        assertTrue(tooLargeText(FileAllowance(100, FileLimitCause.Storage)).contains("free space"))
+    }
+}

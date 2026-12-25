@@ -12,11 +12,11 @@ import org.robolectric.RuntimeEnvironment
 
 class SchemaExportTest : StorageTest() {
     @Test
-    fun schemaExportIsVersionOneWithExpectedConstraints() {
+    fun schemaExportIsVersionTwoWithExpectedConstraints() {
         val schema = schemaJson()
         val database = JSONObject(schema).getJSONObject("database")
-        assertEquals(1, database.getInt("version"))
-        assertEquals(14, database.getJSONArray("entities").length())
+        assertEquals(2, database.getInt("version"))
+        assertEquals(15, database.getJSONArray("entities").length())
 
         val expectedTables = setOf(
             "installation",
@@ -33,6 +33,7 @@ class SchemaExportTest : StorageTest() {
             "quarantine",
             "cleanup_task",
             "pairing_session",
+            "file_transfer",
         )
         expectedTables.forEach { table(it) }
 
@@ -83,7 +84,7 @@ class SchemaExportTest : StorageTest() {
         accept(recipient, message)
 
         val database = fixture.database()
-        database.openHelper.writableDatabase.execSQL("PRAGMA user_version = 2")
+        database.openHelper.writableDatabase.execSQL("PRAGMA user_version = 3")
         database.openHelper.writableDatabase.execSQL("CREATE TABLE sentinel (id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
         database.openHelper.writableDatabase.execSQL("INSERT INTO sentinel (id, value) VALUES (1, 'keep')")
         fixture.closeDatabase()
@@ -112,7 +113,7 @@ class SchemaExportTest : StorageTest() {
 
     private fun schemaJson(): String {
         val assets = RuntimeEnvironment.getApplication().assets
-        val assetPath = "us.voidpoint.arqs.chat.runtime.storage.ChatDatabase/1.json"
+        val assetPath = "us.voidpoint.arqs.chat.runtime.storage.ChatDatabase/2.json"
         return try {
             assets.open(assetPath).bufferedReader().use { it.readText() }
         } catch (_: Exception) {

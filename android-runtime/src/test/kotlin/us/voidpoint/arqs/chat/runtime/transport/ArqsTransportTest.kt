@@ -385,6 +385,24 @@ class ArqsTransportTest {
         }
     }
 
+    @Test fun aQueueCapConflictIsRetriedAndAPacketIdConflictIsNot() = runBlocking {
+        for ((detail, expected) in listOf(
+            "destination endpoint queue byte cap reached" to TransportFailure.RateLimited,
+            "packet_id already used for different packet" to TransportFailure.Conflict,
+        )) {
+            val server = TestServer()
+            server.route("/register", 200, registerBody(nodeId, endpointA))
+            server.route("/packets", 409, "{\"detail\":\"$detail\"}")
+            val transport = enrollTransport(server)
+            try {
+                assertSame(expected, (transport.submit(packet()) as TransportResult.Failed).kind)
+            } finally {
+                transport.close()
+                server.close()
+            }
+        }
+    }
+
     @Test fun serversOversize400IsOversizeAndOther400sStayInvalid() = runBlocking {
         for ((detail, expected) in listOf(
             "packet exceeds max packet bytes" to TransportFailure.Oversize,

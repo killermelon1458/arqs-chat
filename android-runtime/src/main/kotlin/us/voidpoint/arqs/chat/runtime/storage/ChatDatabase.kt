@@ -2,6 +2,8 @@ package us.voidpoint.arqs.chat.runtime.storage
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -19,8 +21,9 @@ import androidx.room.RoomDatabase
         QuarantineEntity::class,
         CleanupTaskEntity::class,
         PairingSessionEntity::class,
+        FileTransferEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -34,8 +37,33 @@ abstract class ChatDatabase : RoomDatabase() {
 
     abstract fun pairingSessionDao(): PairingSessionDao
 
+    abstract fun fileDao(): FileDao
+
     companion object {
-        const val VERSION: Int = 1
+        const val VERSION: Int = 2
         const val DATABASE_NAME: String = "arqs-chat.db"
+    }
+}
+/**
+ * Additive: the file table and two contact columns. The bumped own revision makes this build send
+ * its profile, which now advertises features, to every contact again.
+ */
+val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `contact` ADD COLUMN `features` TEXT")
+        db.execSQL("ALTER TABLE `contact` ADD COLUMN `receivedAvatarRef` TEXT")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `file_transfer` (`recipientIdentityId` TEXT NOT NULL, " +
+                "`senderIdentityId` TEXT NOT NULL, `messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, " +
+                "`relationshipId` TEXT NOT NULL, `name` TEXT NOT NULL, `mediaType` TEXT NOT NULL, " +
+                "`size` INTEGER NOT NULL, `sha256` TEXT NOT NULL, `localName` TEXT, `refusal` TEXT, " +
+                "`createdAtMs` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`recipientIdentityId`, `senderIdentityId`, `messageId`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_file_transfer_conversationId` " +
+                "ON `file_transfer` (`conversationId`)",
+        )
+        db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
     }
 }

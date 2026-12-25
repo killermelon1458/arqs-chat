@@ -116,11 +116,11 @@ internal class MemoryStore : OutboundStore {
     override fun setReceipt(id: String, progress: ReceiptProgress, nextAttemptAtMs: Long?, reason: String?) = inside {
         receipts = receipts + (id to Triple(receipts.getValue(id).first, progress, nextAttemptAtMs))
     }
-    override fun settleReceipt(recipient: String, read: Boolean, targetMessageId: UUID, progress: ReceiptProgress) =
+    override fun settleReceipt(recipient: String, intent: ReplyIntent, targetMessageId: UUID, progress: ReceiptProgress) =
         inside {
             receipts = receipts.mapValues { (_, v) ->
                 val r = v.first
-                if (r.recipient == recipient && r.read == read && r.targetMessageId == targetMessageId &&
+                if (r.recipient == recipient && r.intent == intent && r.targetMessageId == targetMessageId &&
                     v.second == ReceiptProgress.Sending
                 ) Triple(r, progress, null) else v
             }
@@ -209,7 +209,8 @@ internal class Harness(var policy: OutboundPolicy = OutboundPolicy()) {
     fun packets(id: UUID) = store.packets.values.filter { it.itemId == item(id).id }.sortedBy { it.number }
 
     fun receipt(target: UUID = UUID.randomUUID(), read: Boolean = false, recipient: String = PEER): String {
-        val request = ReceiptRequest(UUID.randomUUID().toString(), recipient, conversation, target, read, now)
+        val request = ReceiptRequest(UUID.randomUUID().toString(), recipient, conversation, target,
+            if (read) ReplyIntent.Read else ReplyIntent.Delivered, now)
         store.receipts = store.receipts + (request.id to Triple(request, ReceiptProgress.Pending, null))
         return request.id
     }

@@ -6,11 +6,13 @@ import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
 import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
+import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
 import us.voidpoint.arqs.chat.runtime.storage.MessageEntity
+import us.voidpoint.arqs.chat.runtime.storage.ReceiptKind
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
 import us.voidpoint.arqs.chat.runtime.storage.Direction as StoredDirection
 
@@ -48,6 +50,7 @@ internal class EngineViews(private val chat: ChatStore) {
                 draft = draft(conversation.draft, conversation.draftReplyToId),
                 outgoingEvidence = last?.takeIf { it.direction == StoredDirection.Outgoing }
                     ?.let { Evidence.valueOf(it.evidence.name) },
+                acceptsFiles = contact.acceptsFiles(),
             )
         }
     }
@@ -127,7 +130,21 @@ internal class EngineViews(private val chat: ChatStore) {
             sendStatus = status,
             retryable = row.retryable && (status == SendStatus.Failed || status == SendStatus.ConfirmationUnknown),
             error = if (status == SendStatus.Failed) failure(row.failureReason) else null,
+            attachment = if (row.contentType == FILE_CONTENT) attachment(row) else null,
         )
+    }
+
+    private fun attachment(row: MessageEntity): Attachment? {
+        val file = chat.fileDao().file(row.recipientIdentityId, row.senderIdentityId, row.messageId) ?: return null
+        // Outgoing rows carry the peer's refusal as their failure; incoming ones our own.
+        val refusal = when {
+            file.refusal == ReceiptKind.RefusedNoSpace.name || row.failureReason == "refused:no_space" ->
+                FileRefusal.NoSpace
+            file.refusal == ReceiptKind.RefusedQuota.name || row.failureReason == "refused:quota" ->
+                FileRefusal.Quota
+            else -> null
+        }
+        return Attachment(file.name, file.mediaType, file.size, file.localName != null, refusal)
     }
 
     private fun failure(reason: String?): ChatError {
@@ -186,3 +203,5 @@ internal class EngineViews(private val chat: ChatStore) {
         }
     }
 }
+
+internal fun ContactEntity.acceptsFiles(): Boolean = features?.split(',')?.contains("file1") == true

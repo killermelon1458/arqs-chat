@@ -24,7 +24,8 @@ fun ChatApp(model: AppViewModel) {
                     model.message = null
                 }
             }
-            CompositionLocalProvider(LocalAvatars provides { model.engine.avatar(it) }) {
+            val avatars = remember(model) { avatarCache { model.engine.avatar(it) } }
+            CompositionLocalProvider(LocalAvatars provides avatars) {
               Box(Modifier.fillMaxSize()) {
                 when {
                     installation.identity == IdentityStatus.Lost -> IdentityLostScreen(model)

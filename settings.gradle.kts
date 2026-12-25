@@ -19,4 +19,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "arqs-chat"
-include(":contract", ":core", ":android-runtime", ":app")
+include(":contract", ":core", ":files", ":android-runtime", ":app")

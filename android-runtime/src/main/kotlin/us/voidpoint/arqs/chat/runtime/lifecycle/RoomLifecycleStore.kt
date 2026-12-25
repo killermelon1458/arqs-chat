@@ -102,7 +102,10 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     override fun haltMessages(recipient: String, reason: ErrorCode, nowMs: Long) {
         val local = mutableMapOf<String, String>()
         for (item in outbox.outboxFor(recipient, "Message")) {
-            if (item.state !in SCHEDULED) continue
+            // An accepted but unreceipted file is failed too.
+            val unreceiptedFile = item.payload?.firstOrNull() == 0.toByte() &&
+                item.state != OutboxState.Terminal && item.state != OutboxState.Failed
+            if (item.state !in SCHEDULED && !unreceiptedFile) continue
             outbox.updateOutbox(
                 item.copy(
                     state = OutboxState.Failed, nextAttemptAtMs = null, lastError = reason.name, updatedAtMs = nowMs,
@@ -139,6 +142,8 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
             )
         }
         messages.deleteMessage(entry.recipient, entry.sender, entry.messageId)
+        // Its file is swept once this transaction has committed.
+        chat.fileDao().delete(entry.recipient, entry.sender, entry.messageId)
     }
 
     override fun refreshConversation(conversationId: String, clearDraft: Boolean, nowMs: Long) {

@@ -36,7 +36,7 @@ class LifecycleEngine(
     /** `OutboundEngine.abandon`. */
     private val abandon: (recipient: String, messageId: UUID) -> Boolean,
     /** `OutboundEngine.queueProfile`. */
-    private val queueProfile: suspend (conversationId: UUID, revision: Long, name: String) -> Admission<Unit>,
+    private val queueProfile: suspend (conversationId: UUID, revision: Long, name: String?) -> Admission<Unit>,
     private val clock: () -> Long,
 ) {
     private val cleaning = Mutex()
@@ -138,12 +138,12 @@ class LifecycleEngine(
      */
     suspend fun publishOwnName(): Int {
         val (current, contacts) = store.transaction { store.ownName() to store.contacts() }
-        val name = current?.name ?: return 0
+        if (current == null) return 0
         var queued = 0
         for (contact in contacts) {
             if (contact.blocked) continue
             val conversation = uuid(contact.conversationId) ?: continue
-            if (queueProfile(conversation, current.revision, name) is Admission.Accepted) queued++
+            if (queueProfile(conversation, current.revision, current.name) is Admission.Accepted) queued++
         }
         return queued
     }

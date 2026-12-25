@@ -124,6 +124,34 @@ interface MessageDao {
 }
 
 @Dao
+interface FileDao {
+    @Query("SELECT * FROM file_transfer WHERE recipientIdentityId = :recipient AND senderIdentityId = :sender AND messageId = :messageId")
+    fun file(recipient: String, sender: String, messageId: String): FileTransferEntity?
+
+    @Query(
+        "SELECT f.* FROM file_transfer f JOIN message m ON m.recipientIdentityId = f.recipientIdentityId " +
+            "AND m.senderIdentityId = f.senderIdentityId AND m.id = f.messageId " +
+            "WHERE f.conversationId = :conversationId AND f.messageId = :messageId AND m.direction = :direction",
+    )
+    fun inConversation(conversationId: String, messageId: String, direction: Direction): FileTransferEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun save(entity: FileTransferEntity)
+
+    @Query("DELETE FROM file_transfer WHERE recipientIdentityId = :recipient AND senderIdentityId = :sender AND messageId = :messageId")
+    fun delete(recipient: String, sender: String, messageId: String): Int
+
+    @Query("SELECT COALESCE(SUM(size), 0) FROM file_transfer WHERE recipientIdentityId = :local AND senderIdentityId = :sender AND localName IS NOT NULL")
+    fun storedFrom(local: String, sender: String): Long
+
+    @Query("SELECT COALESCE(SUM(size), 0) FROM file_transfer WHERE recipientIdentityId = :local AND localName IS NOT NULL")
+    fun storedIncoming(local: String): Long
+
+    @Query("SELECT localName FROM file_transfer WHERE localName IS NOT NULL")
+    fun localNames(): List<String>
+}
+
+@Dao
 interface OutboxDao {
     @Query("SELECT * FROM outbox WHERE id = :id")
     fun outbox(id: String): OutboxItemEntity?
@@ -167,12 +195,30 @@ interface OutboxDao {
     @Query(
         "SELECT * FROM outbox WHERE state IN ('Pending', 'Waiting', 'Sending') " +
             "AND (nextAttemptAtMs IS NULL OR nextAttemptAtMs <= :nowMs) " +
-            "ORDER BY COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
+            // Binary file payloads go after due text, receipts and control events.
+            "ORDER BY (payload IS NOT NULL AND substr(payload, 1, 1) = X'00') ASC, " +
+            "COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
     )
     fun runnable(nowMs: Long, limit: Int): List<OutboxItemEntity>
 
     @Query("SELECT * FROM outbox WHERE recipientIdentityId = :recipientIdentityId AND kind = :kind ORDER BY createdAtMs ASC")
     fun outboxFor(recipientIdentityId: String, kind: String): List<OutboxItemEntity>
+
+    /** Unfinished file sends. */
+    @Query(
+        "SELECT * FROM outbox WHERE kind = 'Message' AND state NOT IN ('Terminal', 'Failed') " +
+            "AND payload IS NOT NULL AND substr(payload, 1, 1) = X'00'",
+    )
+    fun unfinishedFiles(): List<OutboxItemEntity>
+
+    @Query("SELECT payload FROM outbox WHERE payload IS NOT NULL AND substr(payload, 1, 1) = X'00'")
+    fun binaryPayloads(): List<ByteArray>
+
+    @Query(
+        "SELECT a.envelope FROM outbox_attempt a JOIN outbox o ON a.outboxId = o.id " +
+            "WHERE o.state != 'Terminal' AND substr(a.envelope, 1, 1) = X'00'",
+    )
+    fun binaryEnvelopes(): List<ByteArray>
 
     @Query("SELECT rateTimesMs FROM outbox_attempt WHERE lastSubmittedAtMs > :sinceMs AND rateTimesMs != ''")
     fun rateTimes(sinceMs: Long): List<String>

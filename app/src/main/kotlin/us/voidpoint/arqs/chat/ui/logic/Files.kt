@@ -1,0 +1,98 @@
+package us.voidpoint.arqs.chat.ui.logic
+
+import java.util.Locale
+import us.voidpoint.arqs.chat.contract.Attachment
+import us.voidpoint.arqs.chat.contract.Direction
+import us.voidpoint.arqs.chat.contract.ErrorCode
+import us.voidpoint.arqs.chat.contract.Evidence
+import us.voidpoint.arqs.chat.contract.FileAllowance
+import us.voidpoint.arqs.chat.contract.FileLimitCause
+import us.voidpoint.arqs.chat.contract.FileRefusal
+import us.voidpoint.arqs.chat.contract.Message
+import us.voidpoint.arqs.chat.contract.SendStatus
+
+fun formatSize(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
+    bytes < 1024L * 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024))
+    else -> String.format(Locale.ROOT, "%.1f GB", bytes / (1024.0 * 1024 * 1024))
+}
+
+private const val SHOWN_CHARS = 80
+private const val SHOWN_END = 24
+
+/** Shortens the middle of a long name, so that its extension stays visible. */
+fun shortName(name: String): String {
+    if (name.length <= SHOWN_CHARS) return name
+    var head = name.take(SHOWN_CHARS - SHOWN_END - 1)
+    var tail = name.takeLast(SHOWN_END)
+    if (head.last().isHighSurrogate()) head = head.dropLast(1)
+    if (tail.first().isLowSurrogate()) tail = tail.drop(1)
+    return "$head\u2026$tail"
+}
+
+/** Says which input set the limit. */
+fun tooLargeText(allowance: FileAllowance): String {
+    val cause = when (allowance.cause) {
+        FileLimitCause.PacketLimit -> "the server's message size limit"
+        FileLimitCause.Memory -> "what this device can hold in memory"
+        FileLimitCause.Storage -> "the free space on this device"
+    }
+    return "That file is too large. The largest that can be sent now is ${formatSize(allowance.maxBytes)}, " +
+        "because of $cause."
+}
+
+fun fileErrorText(code: ErrorCode): String? = when (code) {
+    ErrorCode.Unsupported -> "The other person's app cannot receive files yet."
+    ErrorCode.RateLimited -> "Too many files are waiting for this contact. Wait until one is delivered, or cancel one."
+    ErrorCode.Oversize -> "That file is too large."
+    ErrorCode.StorageUnavailable -> "There is not enough free space, or storage could not be written."
+    else -> null
+}
+
+/** PNG, JPEG or WebP, identified from the content and never from the name or declared type. */
+fun looksLikeImage(bytes: ByteArray): Boolean {
+    fun matches(offset: Int, vararg values: Int) = bytes.size >= offset + values.size &&
+        values.indices.all { bytes[offset + it] == values[it].toByte() }
+    return matches(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) || matches(0, 0xFF, 0xD8, 0xFF) ||
+        (matches(0, 0x52, 0x49, 0x46, 0x46) && matches(8, 0x57, 0x45, 0x42, 0x50))
+}
+
+const val MAX_IMAGE_SIDE = 16_384
+const val MAX_IMAGE_PIXELS = 100_000_000L
+
+fun imageBoundsAllowed(width: Int, height: Int): Boolean =
+    width in 1..MAX_IMAGE_SIDE && height in 1..MAX_IMAGE_SIDE && width.toLong() * height <= MAX_IMAGE_PIXELS
+
+/** The line under a file, or null when nothing needs saying. */
+fun attachmentNote(message: Message): String? {
+    val attachment: Attachment = message.attachment ?: return null
+    val outgoing = message.direction == Direction.Outgoing
+    return when (attachment.refusal) {
+        FileRefusal.NoSpace ->
+            if (outgoing) "The other device did not have enough space." else "Not saved: not enough free space."
+        FileRefusal.Quota ->
+            if (outgoing) {
+                "The other device has reached its limit for received files."
+            } else {
+                "Not saved: the limit for received files is reached. Delete some files to make room."
+            }
+        null -> when {
+            !outgoing -> null
+            message.evidence == Evidence.PeerAccepted || message.evidence == Evidence.Read -> null
+            message.sendStatus == SendStatus.Queued || message.sendStatus == SendStatus.Sending -> "Sending..."
+            message.sendStatus == SendStatus.Waiting -> "Waiting to send..."
+            message.sendStatus == SendStatus.Failed -> "Not delivered."
+            else -> null
+        }
+    }
+}
+
+fun sendingInProgress(message: Message): Boolean = message.attachment != null &&
+    message.direction == Direction.Outgoing &&
+    (message.sendStatus == SendStatus.Queued || message.sendStatus == SendStatus.Sending)
+
+/** Sending can be stopped until the file is delivered or has already stopped. */
+fun canCancelFile(message: Message): Boolean = message.attachment != null &&
+    message.direction == Direction.Outgoing && message.sendStatus != SendStatus.Failed &&
+    message.evidence != Evidence.PeerAccepted && message.evidence != Evidence.Read

@@ -19,6 +19,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
+import us.voidpoint.arqs.chat.core.inbound.InboundLimits
+import us.voidpoint.arqs.chat.core.ports.CHAT_FEATURES
+import us.voidpoint.arqs.chat.files.FileLimits
+import us.voidpoint.arqs.chat.runtime.files.LocalFiles
+import us.voidpoint.arqs.chat.runtime.files.StorageSpace
 import us.voidpoint.arqs.chat.core.inbound.PollReport
 import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
 import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
@@ -86,6 +91,12 @@ class RuntimeDependencies(
     val pairingClock: PairingClock = SystemPairingClock(),
     val io: CoroutineDispatcher = Dispatchers.IO,
     val timing: RuntimeTiming = RuntimeTiming(),
+    /** Excluded from backup, like [picturesDirectory]. */
+    val filesDirectory: File = File(picturesDirectory, "files"),
+    val storageSpace: StorageSpace = StorageSpace.Volume,
+    val fileLimits: FileLimits = FileLimits(),
+    /** What this build advertises to contacts; see [CHAT_FEATURES]. */
+    val features: List<String> = CHAT_FEATURES,
 ) {
     /** Route-only repair stays off until its release gate passes; only tests may set this. */
     internal var routeOnlyEnabled: Boolean = false
@@ -142,12 +153,17 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     @Volatile var publication: PublicationRecovery? = null
         private set
 
+    val files = LocalFiles(chat, deps.filesDirectory)
+
     private val engine = OutboundEngine(
-        RoomOutboundStore(chat, ::localIdentity),
+        RoomOutboundStore(chat, ::localIdentity, files),
         ActiveTransport(::binding),
         E2eeOutboundSealer(deps.e2ee),
         createChatCodec(),
         deps.clock,
+        features = deps.features,
+        fileSendsPerMinute = FileLimits.FILE_SENDS_PER_MINUTE,
+        filesInFlight = FileLimits.IN_FLIGHT_PER_CONTACT,
     )
 
     private val lifecycleEngine = LifecycleEngine(
@@ -202,10 +218,17 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             chat, deps.e2ee, deps.sessionKeyProtector, deps.pairingClock, origin, routes, deps.routeOnlyEnabled,
         )
         val acceptor = endpoint?.let {
-            InboundAcceptor(chat, deps.e2ee, it, nowMs = deps.clock, onPeerTraffic = coordinator::confirmPeer)
+            InboundAcceptor(
+                chat, deps.e2ee, it, nowMs = deps.clock, onPeerTraffic = coordinator::confirmPeer,
+                files = files, storageSpace = deps.storageSpace, limits = deps.fileLimits,
+                onFileRefused = { peer, id, reason -> engine.refuseFile(peer, id, reason) },
+            )
         }
         val dispatcher = if (acceptor != null) {
-            InboundDispatcher(transport, PeerEvents(acceptor, deps.e2ee, engine))
+            InboundDispatcher(
+                transport, PeerEvents(acceptor, deps.e2ee, engine),
+                InboundLimits(maxEnvelopeBytes = deps.fileLimits.maxInboundEnvelopeBytes()),
+            )
         } else {
             null
         }
@@ -272,8 +295,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             val deferred = step(0) { current.acceptor?.reprocessDeferred()?.accepted ?: 0 }
             step(0) { lifecycleEngine.publishOwnName() }
             step(Unit) { mergeDelivered() }
+            step(Unit) { failStaleFiles() }
             step(Unit) { notifications.publish() }
             if (!picturesSwept) step(Unit) { pictures.sweep().also { picturesSwept = true } }
+            step(Unit) { files.sweep() }
             MaintenanceReport(allowed, established, revoked, deferred, problems, failed)
         }
     }
@@ -643,6 +668,15 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                     engine.onDeliveryReceipt(peer, id, evidence == Evidence.Read)
                 }
             }
+        }
+    }
+
+    /** Fails files whose route or contact can no longer carry them, without waiting for a retry. */
+    private fun failStaleFiles() {
+        for (item in chat.outboxDao().unfinishedFiles()) {
+            val peer = item.recipientIdentityId ?: continue
+            val id = uuid(item.dedupeKey) ?: continue
+            engine.failStaleFile(peer, id)
         }
     }
 

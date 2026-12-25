@@ -119,14 +119,21 @@ data class OutboundMessage(
     val failure: String?,
     val createdAtMs: Long,
     val updatedAtMs: Long,
+    val contentType: String = TEXT_CONTENT,
 )
+
+const val TEXT_CONTENT = "text.v1"
+const val FILE_CONTENT = "file.v1"
+
+/** What a queued reply to a peer says about one of its messages. */
+enum class ReplyIntent { Delivered, Read, RefusedNoSpace, RefusedQuota }
 
 data class ReceiptRequest(
     val id: String,
     val recipient: String,
     val conversationId: UUID,
     val targetMessageId: UUID,
-    val read: Boolean,
+    val intent: ReplyIntent,
     val createdAtMs: Long,
 )
 

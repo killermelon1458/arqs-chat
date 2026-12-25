@@ -38,6 +38,8 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     )
         private set
     var message by mutableStateOf<String?>(null)
+    /** Kept in memory only, so rotation preserves it. */
+    var chosenFile by mutableStateOf<ChosenFile?>(null)
     val screen get() = stack.last()
 
     private val composers = mutableMapOf<ConversationId, Composer>()
@@ -133,6 +135,30 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                 composer.inFlight = false
             }
         }
+    }
+
+    /** Null when no file can be sent; the reason is reported. */
+    suspend fun fileAllowance(id: ConversationId, name: String, mediaType: String): FileAllowance? =
+        when (val result = engine.fileAllowance(id, name, mediaType)) {
+            is Admission.Accepted -> result.value
+            is Admission.Rejected -> {
+                reportFile(result.error)
+                null
+            }
+        }
+
+    fun sendFile(file: ChosenFile) {
+        chosenFile = null
+        viewModelScope.launch {
+            val result = engine.sendFile(
+                SendFile(UUID.randomUUID(), file.conversation, file.name, file.mediaType, file.bytes),
+            )
+            if (result is Admission.Rejected) reportFile(result.error)
+        }
+    }
+
+    private fun reportFile(error: ChatError) {
+        message = fileErrorText(error.code) ?: errorText(error)
     }
 
     fun pairingState(id: SessionId) = pairings.getOrPut(id) { PairingUiState() }

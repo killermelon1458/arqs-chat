@@ -8,7 +8,7 @@ The app UI pins the Compose compiler plugin `org.jetbrains.kotlin.plugin.compose
 
 ```bash
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-./gradlew --offline --no-daemon --max-workers=4 :contract:test :core:test
+./gradlew --offline --no-daemon --max-workers=4 :contract:test :core:test :files:test
 ```
 
 Pass requires zero failed tests in the module XML reports. Use the library profile for Android runtime tests and APK assembly.
