@@ -33,7 +33,8 @@ interface AppDao {
     fun updateContact(entity: ContactEntity): Int
 
     @Query(
-        "UPDATE contact SET activeIdentityId = NULL, retiredAtMs = :retiredAtMs, updatedAtMs = :updatedAtMs " +
+        "UPDATE contact SET activeIdentityId = NULL, retiredAtMs = :retiredAtMs, updatedAtMs = :updatedAtMs, " +
+            "receivedAvatarRef = NULL, receivedAvatarRevision = 0 " +
             "WHERE id = :id AND activeIdentityId IS NOT NULL",
     )
     fun retireContact(id: String, retiredAtMs: Long, updatedAtMs: Long): Int

@@ -50,6 +50,7 @@ class LocalPictures(
         val referenced = chat.inTransaction {
             chat.supportDatabase().query(
                 "SELECT avatarRef FROM contact WHERE avatarRef IS NOT NULL " +
+                    "UNION SELECT receivedAvatarRef FROM contact WHERE receivedAvatarRef IS NOT NULL " +
                     "UNION SELECT avatarRef FROM installation WHERE avatarRef IS NOT NULL",
             ).use { cursor -> generateSequence { if (cursor.moveToNext()) cursor.getString(0) else null }.toSet() }
         }

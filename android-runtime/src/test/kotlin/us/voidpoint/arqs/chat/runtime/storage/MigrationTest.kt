@@ -87,7 +87,7 @@ class MigrationTest {
         }
 
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3).allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
             assertEquals("Me", chat.installation()!!.displayName)
@@ -95,6 +95,9 @@ class MigrationTest {
             val contact = chat.installationDao().contact("c")!!
             assertEquals("Nick", contact.nickname)
             assertNull(contact.features)
+            assertEquals(0, contact.receivedAvatarRevision)
+            assertEquals(0, chat.installation()!!.avatarRevision)
+            assertEquals("an older picture waits for consent", false, chat.installation()!!.shareAvatar)
             assertEquals("kept", chat.messageDao().history("v").single().content)
             assertNull(chat.fileDao().file("p", "me", "m"))
             assertEquals(fingerprint, e2ee(chat).fingerprintHex())

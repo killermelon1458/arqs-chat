@@ -159,6 +159,8 @@ data class InstallationEntity(
     val notificationPreviews: Boolean,
     val activeServerId: Int?,
     val updatedAtMs: Long,
+    @ColumnInfo(defaultValue = "0") val avatarRevision: Long = 0,
+    @ColumnInfo(defaultValue = "0") val shareAvatar: Boolean = false,
 )
 
 @Entity(
@@ -189,6 +191,7 @@ data class ContactEntity(
     val features: String? = null,
     /** A picture received from the peer; the user's own choice in [avatarRef] wins over it. */
     val receivedAvatarRef: String? = null,
+    @ColumnInfo(defaultValue = "0") val receivedAvatarRevision: Long = 0,
 )
 
 @Entity(
