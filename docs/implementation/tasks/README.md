@@ -25,7 +25,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [INT](INT.md) | RT, NETQ | In progress · smoke test integrated at `69ba14d08aaa97e6f99ee5fd7e41dd818bd9722e` and passing on both phones; full cases pending | Coordinator; independent security and device review |
 | [IN-FIX](IN-FIX.md) | IN, OUT | Accepted (development) · `d74b48f1fd26fb43cf2ba72a4eb74bce7bc7758f`, integrated at `944f15cc25e62bde6483a652b14feceea5ce1e15` | Independent review; coordinator gate on merged tree |
 | [UI](UI.md) | FND (fake), PAIR (view contract) | Accepted (development, fake engine) · `b90af59`, integrated at `3bf6a9e5fe46b7d404ee46581e9051c629dc6dbd` | Independent review; offline gate with release assembly; instrumented tests on both phones |
-| [WIREUP](WIREUP.md) | UI, INT (reordered by owner priority) | In progress · `task/WIREUP`, toward a working V1 proof of concept | Coordinator; independent app and security review |
+| [WIREUP](WIREUP.md) | UI, INT (reordered by owner priority) | Integrated (`7e4d205`), development accepted after review; review follow-ups in part A | Coordinator; independent app and security review |
 
 ## Coordinator worktree workflow
 
