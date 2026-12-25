@@ -84,3 +84,4 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 - Open in C1a: HEIC checked only on built test files; copyable text (approved, up to 40k tokens) not started.
 - C1b and C2 are not approved.
 - The owner took the tablet. The S21 is restart-confirmed (2026-12-25). An emulator is being set up by another session; use it only once the owner says it is ready (`~/arqs-chat-builds/EMULATOR.md`). Do not run `adb kill-server`.
+- 0.8.0 (`81f30e7`, tag `v0.8.0`, on `task/C1a`): copyable text; 679 offline tests passed with 1 skipped; installed and launched on the S21. Not copied to the tablet (gone with the owner). APK `/home/malachi/arqs-chat-builds/arqs-chat-0.8.0.apk`. C1a work has stopped at its budget.
