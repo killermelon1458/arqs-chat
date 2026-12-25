@@ -122,6 +122,11 @@ data class PairingRecovery(
      * A link recorded only inside an unreadable row cannot be listed.
      */
     val retainedLinkIds: Set<String>,
+    /**
+     * Sessions whose endpoint or server is no longer ours and whose link, if one was made, is
+     * unknown and was not revoked, for disclosure to the user.
+     */
+    val linkMayRemain: List<SessionId> = emptyList(),
 )
 
 /**
@@ -870,7 +875,11 @@ class PairingCoordinator(
      * Records the withdrawal first, then releases local trust state. Remote link revocation is
      * left to [retryCleanup].
      */
-    private fun withdraw(sessionId: SessionId, completedAllowed: Boolean): PairingResult = synchronized(lock) {
+    private fun withdraw(
+        sessionId: SessionId,
+        completedAllowed: Boolean,
+        keepsOrphan: Boolean = false,
+    ): PairingResult = synchronized(lock) {
         try {
             val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
             if (session.stage == PairingStage.Cancelled) return finishTrustCleanup(session)
@@ -897,7 +906,7 @@ class PairingCoordinator(
                 relationshipOwnership = if (revoke) ownership else RelationshipOwnership.Unknown,
                 trustCleanupPending = revoke || session.invitationId != null,
                 linkCleanupPending = links,
-                route = if (links) Route.CleanupPending else Route.Missing,
+                route = if (links) Route.CleanupPending else Route.Missing, keepsOrphan = keepsOrphan,
             )
             store.save(withdrawn)
             finishTrustCleanup(withdrawn)
@@ -912,6 +921,8 @@ class PairingCoordinator(
         store.save(session.copy(
             stage = PairingStage.Expired, error = expired(), createdAtMs = now,
             linkCleanupPending = links, route = if (links) Route.CleanupPending else session.route,
+            // An unimported response leaves its link for the next repair.
+            keepsOrphan = session.mode == PairingMode.RouteOnly,
         ))
     }
 
@@ -1172,6 +1183,7 @@ class PairingCoordinator(
             finishTrustCleanup(session)
         }
         val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
+        if (linkOutOfReach(session)) return giveUpLinks(sessionId)
         for (id in session.strayLinkIds) {
             val routes = routes ?: return PairingResult.Rejected(cleanupPending())
             if (!routes.revoke(UUID.fromString(id))) continue
@@ -1213,6 +1225,55 @@ class PairingCoordinator(
             (parseCanonicalUuid(other.offeredEndpoint)?.let { routes.binds(link, it) } != false)
 
     /**
+     * Whether the endpoint or server this session used is no longer ours, so its links can never
+     * be listed or revoked. A missing or unready client alone says nothing.
+     */
+    private fun linkOutOfReach(session: PairingSession): Boolean {
+        if (session.localEndpoint == null) return false
+        routes?.let { return session.localEndpoint != it.localEndpoint.toString() || session.origin != origin }
+        val server = chatStore.transportDao().activeServer() ?: return true
+        return server.origin != session.origin ||
+            server.defaultEndpoint != null && server.defaultEndpoint != session.localEndpoint
+    }
+
+    /**
+     * For a session whose links are out of reach. Once its code can no longer be redeemed the
+     * cleanup ends, and what could not be revoked is disclosed. No relay call is made.
+     */
+    private fun giveUpLinks(sessionId: SessionId): PairingResult = synchronized(lock) {
+        val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
+        if (!session.linkCleanupPending && session.strayLinkIds.isEmpty()) {
+            return if (session.needsCleanup()) PairingResult.Rejected(cleanupPending())
+            else PairingResult.Ok(session)
+        }
+        if (codeLive(session)) return PairingResult.Rejected(cleanupPending())
+        val recorded = session.linkId.takeIf { session.linkOwned }
+        val couldHaveCreated = if (session.role == PairingRole.Responder) session.redeemAttempted
+            else session.linkOfferCode != null
+        val updated = session.copy(
+            linkCleanupPending = false, strayLinkIds = emptySet(), linkOwned = false, linkId = null,
+            route = Route.Missing,
+            retainedLinkIds = session.retainedLinkIds + session.strayLinkIds + listOfNotNull(recorded),
+            linkMayRemain = session.linkMayRemain ||
+                session.linkCleanupPending && recorded == null && couldHaveCreated,
+        )
+        store.save(updated)
+        if (updated.needsCleanup()) PairingResult.Rejected(cleanupPending()) else PairingResult.Ok(updated)
+    }
+
+    /**
+     * Whether a repair's link must be left for another repair of the same contact: this attempt
+     * expired or was superseded, or a live one may still adopt it. Call with [lock] held.
+     */
+    private fun leftForRepair(session: PairingSession, scan: SessionScan): Boolean =
+        session.mode == PairingMode.RouteOnly && (
+            session.keepsOrphan || scan.sessions.any {
+                it.id != session.id && it.mode == PairingMode.RouteOnly && it.contactId == session.contactId &&
+                    !it.routeAbandoned && (it.isPending() && !it.isExpired(clock.nowMillis()) || it.needsRoute())
+            }
+            )
+
+    /**
      * Null while cleanup must be repeated. Otherwise the links deliberately left in place because
      * a quarantined row or another outstanding offer may own them; this is usually empty.
      */
@@ -1247,7 +1308,9 @@ class PairingCoordinator(
             val referenced = synchronized(lock) {
                 linkReferencedElsewhere(session, recorded.toString(), discovered = false)
             } ?: return null
-            if (!referenced && !routes.revoke(recorded)) clean = false
+            if (!referenced) {
+                if (routes.revoke(recorded)) forgetRetained(recorded.toString()) else clean = false
+            }
         }
         for (link in candidates) {
             val id = link.id.toString()
@@ -1269,10 +1332,26 @@ class PairingCoordinator(
                 }
             } ?: return null
             if (referenced) continue
-            if (contested) retained += id else if (!routes.revoke(link.id)) clean = false
+            if (synchronized(lock) { leftForRepair(session, store.scan()) }) contested = true
+            if (contested) {
+                retained += id
+            } else if (routes.revoke(link.id)) {
+                forgetRetained(id)
+            } else {
+                clean = false
+            }
         }
         // An empty listing does not finish an offer whose code can still be redeemed.
         return retained.takeIf { clean && !redeemable }
+    }
+
+    /** A revoked link is no longer disclosed as left by any session. */
+    private fun forgetRetained(linkId: String) = synchronized(lock) {
+        for (session in store.scan().sessions) {
+            if (linkId in session.retainedLinkIds) {
+                store.save(session.copy(retainedLinkIds = session.retainedLinkIds - linkId))
+            }
+        }
     }
 
     /**
@@ -1486,8 +1565,8 @@ class PairingCoordinator(
         done
     }
 
-    /** Cancels the route-only sessions that [matches], except [except]. */
-    internal fun abandonRepairSessions(
+    /** Supersedes the live route-only sessions that [matches], except [except]. */
+    private fun abandonRepairSessions(
         except: SessionId? = null,
         matches: (PairingSession) -> Boolean,
     ): Boolean = synchronized(lock) {
@@ -1495,7 +1574,29 @@ class PairingCoordinator(
         for (session in store.scan().sessions) {
             if (session.id == except || session.mode != PairingMode.RouteOnly || !matches(session)) continue
             if (!session.isPending() && !session.needsRoute()) continue
-            if (withdraw(session.id, completedAllowed = true) !is PairingResult.Ok) done = false
+            if (withdraw(session.id, completedAllowed = true, keepsOrphan = true) !is PairingResult.Ok) done = false
+        }
+        done
+    }
+
+    /**
+     * For a disconnect, block, removal or server switch: cancels the route-only sessions that
+     * [matches] and has every link they or earlier ones left for adoption revoked after all.
+     */
+    internal fun disableRepairs(matches: (PairingSession) -> Boolean): Boolean = synchronized(lock) {
+        var done = true
+        for (session in store.scan().sessions) {
+            if (session.mode != PairingMode.RouteOnly || !matches(session)) continue
+            if (session.isPending() || session.needsRoute()) {
+                if (withdraw(session.id, completedAllowed = true) !is PairingResult.Ok) done = false
+            } else if (session.keepsOrphan || session.retainedLinkIds.isNotEmpty()) {
+                val left = session.retainedLinkIds.isNotEmpty()
+                store.save(session.copy(
+                    keepsOrphan = false, retainedLinkIds = emptySet(),
+                    linkCleanupPending = session.linkCleanupPending || left,
+                    route = if (left) Route.CleanupPending else session.route,
+                ))
+            }
         }
         done
     }
@@ -2036,7 +2137,10 @@ class PairingCoordinator(
             recovered, deferred, after.unreadable, quarantined = after.quarantined,
             routePending = after.sessions.filter { it.needsRoute() },
             cleanupPending = after.sessions.filter { it.needsCleanup() },
-            retainedLinkIds = after.sessions.flatMap { it.retainedLinkIds }.toSet(),
+            // A link a later repair adopted is in use, not left over.
+            retainedLinkIds = after.sessions.flatMap { it.retainedLinkIds }
+                .filterNot { hasRouteRow(it, activeOnly = true) }.toSet(),
+            linkMayRemain = after.sessions.filter { it.linkMayRemain }.map { it.id },
         )
     }
 

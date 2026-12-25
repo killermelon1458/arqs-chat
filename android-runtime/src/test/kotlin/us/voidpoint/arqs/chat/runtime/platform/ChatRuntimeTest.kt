@@ -312,6 +312,24 @@ class ChatRuntimeTest {
     }
 
     @Test
+    fun pendingOfferCleanupEndsAfterAServerSwitchOnceTheCodeHasExpired() = runBlocking {
+        val alice = node()
+        val pairing = alice.runtime.pairing()
+        val start = pairing.startPairing(PairingMode.Combined, null).ok()
+        pairing.prepareRouteOffer(start.id).ok()
+        pairing.cancelPairing(start.id).ok()
+        alice.runtime.maintain()
+        assertEquals(1, alice.runtime.pairing().recoverPending().cleanupPending.size)
+
+        alice.runtime.lifecycle.switchServer("https://other.example")
+        alice.party.clock.nowMillis += 800_000
+        alice.runtime.maintain()
+        val recovery = alice.runtime.pairing().recoverPending()
+        assertTrue(recovery.cleanupPending.isEmpty())
+        assertEquals(listOf(start.id), recovery.linkMayRemain)
+    }
+
+    @Test
     fun anApprovedRouteRepairIsRetriedByMaintenanceAfterARestart() = runBlocking {
         val (alice, bob) = connected()
         // The harness lists their one link from each side; the relay reports it once.

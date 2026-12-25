@@ -166,7 +166,7 @@ class PairingRepairLifecycleTest : RepairFixture() {
     }
 
     @Test
-    fun aCancelledSecondOfferStillContestsAnOrphan() {
+    fun aSupersededOfferLeavesItsLinkUntilADisconnect() {
         val first = offer()
         val second = offer()
         alice.coordinator.cancelPairing(second.id).ok()
@@ -175,6 +175,86 @@ class PairingRepairLifecycleTest : RepairFixture() {
         cleanUp(alice, first).ok()
         assertTrue(late in relay.links)
         assertEquals(setOf(late.id.toString()), alice.session(first).retainedLinkIds)
+
+        val engine = engine(alice)
+        engine.disconnect(aliceContact)
+        assertEquals(0, runBlocking { engine.runCleanup() })
+        assertFalse(late in relay.links)
+        assertTrue(alice.coordinator.recoverPending().retainedLinkIds.isEmpty())
+    }
+
+    @Test
+    fun anUnimportedExpiredOfferLeavesItsLinkForTheNextRepairAndABlockRevokesIt() {
+        val older = offer()
+        answer(older)
+        val link = relay.links.single()
+        passExpiry(alice)
+        alice.coordinator.recoverPending()
+        assertEquals(PairingStage.Expired, alice.session(older).stage)
+        cleanUp(alice, older).ok()
+        assertEquals(link, relay.links.single())
+
+        val engine = engine(alice)
+        engine.setBlocked(aliceContact, true)
+        assertEquals(0, runBlocking { engine.runCleanup() })
+        assertTrue(relay.links.isEmpty())
+    }
+
+    @Test
+    fun anUnreadableRowDoesNotCancelRepairsStartedAfterADisconnect() {
+        val before = offer()
+        alice.chatStore.pairingSessionDao().saveSession(
+            PairingSessionEntity(UUID.randomUUID().toString(), ByteArray(40)),
+        )
+        val engine = engine(alice)
+        engine.disconnect(aliceContact)
+        assertEquals(PairingStage.Cancelled, alice.session(before).stage)
+        alice.clock.nowMillis += 1_000
+        val after = offer()
+        assertTrue(runBlocking { engine.runCleanup() } > 0)
+        engine.recover()
+        assertEquals(PairingStage.Invitation, alice.session(after).stage)
+
+        // A second disconnect covers it.
+        alice.clock.nowMillis += 1_000
+        engine.disconnect(aliceContact)
+        assertEquals(PairingStage.Cancelled, alice.session(after).stage)
+    }
+
+    @Test
+    fun aServerSwitchOrNewEndpointEndsPendingCleanupOnceTheCodeHasExpired() {
+        for (switched in listOf(false, true)) {
+            alice.clock.nowMillis = System.currentTimeMillis()
+            relay.links.clear()
+            val invited = alice.startRouted(PairingMode.Combined)
+            alice.coordinator.cancelPairing(invited.id).ok()
+            val late = redeemLate(invited)
+            val routed = alice.coordinator
+            val replacement = relay.Client()
+            alice.coordinator = if (switched) {
+                engine(alice).switchServer("https://other.example")
+                PairingCoordinator(
+                    alice.chatStore, alice.e2ee, alice.protector, alice.clock, "https://other.example",
+                )
+            } else {
+                PairingCoordinator(
+                    alice.chatStore, alice.e2ee, alice.protector, alice.clock, TEST_ORIGIN,
+                    PairingRouteCoordinator(replacement, replacement.endpoint, TEST_ORIGIN),
+                )
+            }
+            assertEquals(
+                "still redeemable", ErrorCode.CleanupPending, cleanUp(alice, invited).rejected().code,
+            )
+            passExpiry(alice)
+            cleanUp(alice, invited).ok()
+            assertTrue(invited.id in alice.coordinator.recoverPending().linkMayRemain)
+            assertTrue("no other credential touches it", late in relay.links)
+            assertEquals(0, replacement.revokeCalls)
+            if (switched) {
+                assertEquals(0, runBlocking { engine(alice).runCleanup() })
+            }
+            alice.coordinator = routed
+        }
     }
 
     @Test

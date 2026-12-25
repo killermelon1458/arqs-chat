@@ -126,7 +126,7 @@ class RoomLifecycleTest {
     private class Sessions : RouteSessions {
         val abandoned = mutableListOf<RouteScope>()
         var crash = false
-        override fun abandonRoutes(scope: RouteScope): Boolean {
+        override fun abandonRoutes(scope: RouteScope, disabledAtMs: Long): Boolean {
             if (crash) throw CancellationException("process stopped before cleanup")
             abandoned += scope
             return true
