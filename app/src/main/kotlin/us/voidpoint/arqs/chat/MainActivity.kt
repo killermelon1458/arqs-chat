@@ -22,7 +22,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.flow.first
 import us.voidpoint.arqs.chat.contract.ConversationId
-import us.voidpoint.arqs.chat.runtime.platform.MessageNotifications
+import us.voidpoint.arqs.chat.runtime.platform.AndroidNotificationSink
 import us.voidpoint.arqs.chat.ui.AppViewModel
 import us.voidpoint.arqs.chat.ui.ChatApp
 import us.voidpoint.arqs.chat.ui.logic.Screen
@@ -82,5 +82,5 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun conversationOf(intent: Intent?) =
-        intent?.getStringExtra(MessageNotifications.EXTRA_CONVERSATION_ID)
+        intent?.getStringExtra(AndroidNotificationSink.EXTRA_CONVERSATION_ID)
 }
