@@ -23,12 +23,13 @@ import us.voidpoint.arqs.e2ee.store.RelationshipState
 class PairingRouteSessions(
     private val coordinatorFor: (origin: String?) -> PairingCoordinator?,
 ) : RouteSessions {
-    override fun abandonRoutes(scope: RouteScope): Boolean {
+    override fun abandonRoutes(scope: RouteScope, disabledAtMs: Long): Boolean {
         val coordinator = coordinatorFor(null) ?: return false
         val recovery = coordinator.recoverPending()
         var done = recovery.unreadable.isEmpty()
-        if (!coordinator.abandonRepairSessions { matches(it, scope) }) done = false
-        for (session in recovery.routePending.filter { it.mode != PairingMode.RouteOnly && matches(it, scope) }) {
+        val covered = { it: PairingSession -> it.startedAtMs <= disabledAtMs && matches(it, scope) }
+        if (!coordinator.disableRepairs(covered)) done = false
+        for (session in recovery.routePending.filter { it.mode != PairingMode.RouteOnly && covered(it) }) {
             if (coordinator.keepIdentityOnly(session.id) !is PairingResult.Ok) done = false
         }
         return done
@@ -38,7 +39,8 @@ class PairingRouteSessions(
         val recovery = coordinatorFor(null)?.recoverPending() ?: return false
         var done = recovery.unreadable.isEmpty()
         for (session in recovery.cleanupPending.filter { matches(it, scope) }) {
-            val coordinator = coordinatorFor(session.origin)
+            // A retired origin has no coordinator of its own; the current one finishes it locally.
+            val coordinator = coordinatorFor(session.origin) ?: coordinatorFor(null)
             if (coordinator?.retryCleanup(session.id) !is PairingResult.Ok) done = false
         }
         return done

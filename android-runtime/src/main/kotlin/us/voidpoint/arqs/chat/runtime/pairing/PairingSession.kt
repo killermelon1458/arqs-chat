@@ -136,6 +136,18 @@ data class PairingSession(
     val approvalDigest: String? = null,
     /** Route-only offerer: the link the authenticated response names. */
     val expectedLinkId: String? = null,
+    /** When the exchange began here; unlike [createdAtMs] it never changes. */
+    val startedAtMs: Long = createdAtMs,
+    /**
+     * Route-only: this attempt expired or was superseded, so a link its offer or redemption made
+     * is left for a later repair to adopt. A disconnect, block or removal clears it.
+     */
+    val keepsOrphan: Boolean = false,
+    /**
+     * The endpoint or server this session used is no longer ours, so a link it may have made could
+     * not be listed or revoked. For disclosure to the user.
+     */
+    val linkMayRemain: Boolean = false,
 ) {
 
     /** Contract-facing view of this session. */

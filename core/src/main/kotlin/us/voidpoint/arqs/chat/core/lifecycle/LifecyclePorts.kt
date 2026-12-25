@@ -65,6 +65,11 @@ data class CleanupJob(
      * afterwards are never touched by this job.
      */
     val routesGivenUp: Boolean = false,
+    /**
+     * When the disable that last scheduled this job committed, as stored. A session job repeated
+     * later gives up only sessions that had started by then.
+     */
+    val disabledAtMs: Long = Long.MAX_VALUE,
 ) {
     companion object {
         const val PARKED: Long = Long.MAX_VALUE
@@ -173,8 +178,12 @@ sealed interface RouteScope {
 
 /** Pairing sessions that could still establish, or still own, a route. */
 interface RouteSessions {
-    /** Local only: keeps the identity and gives up the route. True when none can still promote. */
-    fun abandonRoutes(scope: RouteScope): Boolean
+    /**
+     * Local only: keeps the identity and gives up the route of the sessions that had started by
+     * [disabledAtMs]; later ones are a new decision of the user. True when none of the former can
+     * still promote.
+     */
+    fun abandonRoutes(scope: RouteScope, disabledAtMs: Long): Boolean
 
     /** Revokes links those sessions own. True when nothing is left. */
     suspend fun cleanUp(scope: RouteScope): Boolean

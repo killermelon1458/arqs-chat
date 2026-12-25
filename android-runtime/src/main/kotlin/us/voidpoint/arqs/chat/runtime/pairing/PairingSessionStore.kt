@@ -405,6 +405,9 @@ class ChatStorePairingSessionStore(
             put("relationship_ownership", JsonPrimitive(session.relationshipOwnership.name))
             put("replacing", JsonPrimitive(session.replacing))
             put("created_at_ms", JsonPrimitive(session.createdAtMs))
+            put("started_at_ms", JsonPrimitive(session.startedAtMs))
+            put("keeps_orphan", JsonPrimitive(session.keepsOrphan))
+            put("link_may_remain", JsonPrimitive(session.linkMayRemain))
             put("route_abandoned", JsonPrimitive(session.routeAbandoned))
             session.localEndpoint?.let { put("local_endpoint", JsonPrimitive(it)) }
             session.contactId?.let { put("contact_id", JsonPrimitive(it)) }
@@ -512,6 +515,9 @@ class ChatStorePairingSessionStore(
             approvalMessageId = obj["approval_message_id"]?.jsonPrimitive?.content,
             approvalDigest = obj["approval_digest"]?.jsonPrimitive?.content,
             expectedLinkId = obj["expected_link_id"]?.jsonPrimitive?.content,
+            startedAtMs = obj["started_at_ms"]?.jsonPrimitive?.content?.toLongOrNull() ?: createdAtMs,
+            keepsOrphan = obj["keeps_orphan"]?.jsonPrimitive?.content?.toBoolean() ?: false,
+            linkMayRemain = obj["link_may_remain"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             approval = obj["approval"]?.jsonObject?.let { intent ->
                 ApprovalIntent(
                     replaceContactId = intent["replace_contact"]?.jsonPrimitive?.content,

@@ -89,6 +89,9 @@ class RuntimeDependencies(
     internal var routeOnlyEnabled: Boolean = false
 }
 
+/** The skew pairing allows past a code's expiry. */
+private const val CODE_SKEW_SECONDS = 120L
+
 private const val ROUTE_KEY = "route:"
 private const val CLEANUP_KEY = "cleanup:"
 private const val MISSING_KEY = "missing:"
@@ -208,7 +211,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     /**
      * A retired origin gets no coordinator: a second one over the same sessions would race the
-     * first. Its session cleanup stays outstanding and visible.
+     * first. The current one finishes its session cleanup once the offer's code has expired.
      */
     private fun coordinatorFor(origin: String?): PairingCoordinator? {
         val current = binding()
@@ -515,11 +518,23 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     /** Finishes what cancelled or abandoned pairing sessions of this origin still own. */
     private suspend fun retryPairingCleanup(current: Binding) {
-        val observed = current.observed ?: return
-        val pending = current.coordinator.recoverPending().cleanupPending.filter { it.origin == current.origin }
+        val observed = current.observed
+        if (observed == null) {
+            // Without a client only local cleanup happens, such as for an endpoint no longer ours.
+            for (session in current.coordinator.recoverPending().cleanupPending) {
+                current.coordinator.retryCleanup(session.id)
+            }
+            return
+        }
+        val (pending, retired) = current.coordinator.recoverPending().cleanupPending
+            .partition { it.origin == current.origin }
         forget(CLEANUP_KEY, pending.map { it.id.value.toString() })
+        // Nothing of a retired origin can reach a relay; this only ends it once its code expired.
+        for (session in retired) current.coordinator.retryCleanup(session.id)
         for (session in pending) {
-            paced(CLEANUP_KEY + session.id.value, current.serverId, observed) {
+            // An offer's cleanup cannot finish before its code expires, so no pause overshoots that.
+            val finishable = session.linkOfferExpiresAt?.let { (it + CODE_SKEW_SECONDS + 1) * 1_000 }
+            paced(CLEANUP_KEY + session.id.value, current.serverId, observed, finishable) {
                 current.coordinator.retryCleanup(session.id) is PairingResult.Ok
             }
         }
@@ -555,6 +570,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         key: String,
         serverId: Int?,
         observed: ObservedTransport,
+        notLaterThanMs: Long? = null,
         attempt: suspend () -> Boolean,
     ): Boolean {
         val now = deps.clock()
@@ -564,7 +580,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         if (last != null && last.timeMs > now) return false
         val attempts = (last?.attempts ?: 0) + 1
         val delays = timing.retryDelaysMs
-        val next = now + delays[minOf(attempts, delays.size) - 1]
+        val paced = now + delays[minOf(attempts, delays.size) - 1]
+        val next = notLaterThanMs?.takeIf { it in now + 1 until paced } ?: paced
         deps.retries.put(key, Deferral(attempts, next))
         observed.reset()
         val done = attempt()

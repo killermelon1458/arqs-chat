@@ -184,7 +184,7 @@ class LifecycleEngine(
             if (job.routesGivenUp) continue
             val scope = store.transaction { sessionScope(job) } ?: continue
             val given = try {
-                sessions.abandonRoutes(scope)
+                sessions.abandonRoutes(scope, job.disabledAtMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

@@ -175,8 +175,10 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         val current = transport.cleanupTask(taskId(job))
         if (current != null) {
             transport.updateCleanupTask(
+                // createdAtMs is the time of the disable that scheduled the job, so a repeat renews it.
                 current.copy(
-                    state = CleanupState.Pending, nextAttemptAtMs = null, terminalReason = null, updatedAtMs = nowMs,
+                    state = CleanupState.Pending, nextAttemptAtMs = null, terminalReason = null,
+                    createdAtMs = nowMs, updatedAtMs = nowMs,
                 ),
             )
             return
@@ -196,7 +198,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         val contactId = it.id.removePrefix(CleanupJob.storageId(kind, "", "").dropLast(1)).substringBefore(':')
         CleanupJob(
             kind, contactId, it.targetId, it.attemptCount, it.nextAttemptAtMs, it.lastError,
-            routesGivenUp = it.terminalReason == GIVEN_UP,
+            routesGivenUp = it.terminalReason == GIVEN_UP, disabledAtMs = it.createdAtMs,
         )
     }
 

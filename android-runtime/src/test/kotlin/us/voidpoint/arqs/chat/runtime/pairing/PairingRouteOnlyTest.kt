@@ -353,9 +353,20 @@ class PairingRouteOnlyTest : RepairFixture() {
 
     @Test
     fun aLostResponseIsRepairedByANewOfferThatAdoptsTheSameLink() {
-        answer(offer())
+        val older = offer()
+        answer(older)
         val link = relay.links.single()
-        repair()
+        val newer = offer()
+        // The superseded offer's cleanup runs at every step and never takes the link.
+        cleanUp(alice, older)
+        assertEquals(link, relay.links.single())
+        passExpiry(alice)
+        cleanUp(alice, older).ok()
+        assertEquals("left for adoption, and disclosed", link, relay.links.single())
+        assertEquals(setOf(link.id.toString()), alice.session(older).retainedLinkIds)
+        alice.clock.nowMillis -= 800_000
+        finish(answer(newer))
+        assertTrue("in use, no longer a leftover", alice.coordinator.recoverPending().retainedLinkIds.isEmpty())
         assertEquals(link, relay.links.single())
         assertEquals("adopted, not redeemed again", 1, bob.transport!!.redeemCalls)
         assertEquals(link.id.toString(), route(alice)!!.linkId)
