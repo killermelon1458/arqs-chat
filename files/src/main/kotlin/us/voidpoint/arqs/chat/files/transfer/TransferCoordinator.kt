@@ -185,13 +185,32 @@ class TransferCoordinator(
 
     // Frames.
 
+    /**
+     * True when a transfer began or ended. Progress in between is recorded by [tick], so that each
+     * chunk does not cost a pass over every transfer.
+     */
     @Synchronized
-    fun onFrame(context: String, frame: ByteArray) {
-        if (!controls.peerAllowed(context)) return
+    fun onFrame(context: String, frame: ByteArray): Boolean {
+        if (!controls.peerAllowed(context)) return false
+        var changed = false
         for (event in engine.receive(context, frame)) {
-            if (event is EngineEvent.Offered) onManifest(event.offer)
+            val key = when (event) {
+                is EngineEvent.Offered -> {
+                    onManifest(event.offer)
+                    changed = true
+                    continue
+                }
+                is EngineEvent.Changed -> event.key
+            }
+            val record = store.get(key)?.takeIf { it.state == TransferState.Active } ?: continue
+            val status = engine.status(key) ?: continue
+            if (status.phase != EnginePhase.Receiving && status.phase != EnginePhase.Repairing) {
+                observe(record, status)
+                changed = true
+            }
         }
-        tick()
+        requestChunks()
+        return changed
     }
 
     private fun onManifest(offer: Offer) {

@@ -497,6 +497,8 @@ class InboundAcceptor(
             // Marked again when the engine releases the entry.
         }
         try {
+            // Almost every envelope was never held; two empty transactions are then not worth their cost.
+            if (!held.holds(digest)) return
             // Acceptance marks a held row itself; this covers a duplicate. Marked before removal.
             store.inTransaction { held.accepted(digest) }
             held.release(digest)

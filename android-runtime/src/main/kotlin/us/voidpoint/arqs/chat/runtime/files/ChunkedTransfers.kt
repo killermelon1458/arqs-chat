@@ -191,7 +191,10 @@ class ChunkedTransfers(
         if (store.get(TransferKey(context, id)) != null) coordinator.onCancel(context, id)
     }
 
-    fun frame(context: String, bytes: ByteArray) = event { coordinator.onFrame(context, bytes) }
+    @Synchronized
+    fun frame(context: String, bytes: ByteArray) {
+        if (coordinator.onFrame(context, bytes)) history()
+    }
 
     @Synchronized
     private fun event(block: () -> Unit) {

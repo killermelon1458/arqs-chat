@@ -67,6 +67,8 @@ internal class HeldCustody(
         Held(it.envelope.copyOfRange(ENDPOINT_BYTES, it.envelope.size), decodeEndpoints(it.envelope))
     }
 
+    fun holds(digest: String): Boolean = store.transportDao().quarantine(id(digest)) != null
+
     fun isAccepted(digest: String): Boolean =
         store.transportDao().quarantine(id(digest))?.state == QuarantineState.Consumed
 

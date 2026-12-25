@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat.core.inbound
 
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -69,9 +70,18 @@ class InboundDispatcher(
     private suspend fun acknowledge(deliveries: List<Delivery>): List<DeliveryReport>? = coroutineScope {
         val gate = Semaphore(ACKS_IN_FLIGHT)
         val reports = ArrayList<Deferred<DeliveryReport>>(deliveries.size)
-        for (delivery in deliveries) {
-            val disposition = dispose(delivery)
+        // The next envelope is decoded and opened while this one is accepted and stored.
+        var ahead: Deferred<ByteArray?>? = null
+        deliveries.forEachIndexed { index, delivery ->
+            val envelope = if (index == 0) decode(delivery) else ahead?.await()
+            ahead = deliveries.getOrNull(index + 1)?.let { next ->
+                async(Dispatchers.Default) {
+                    decode(next)?.also { runCatching { acceptance.prepare(it) } }
+                }
+            }
+            val disposition = dispose(delivery, envelope)
             if (disposition == InboundDisposition.IdentityLost) {
+                ahead?.cancel()
                 identityLost = true
                 reports.awaitAll()
                 return@coroutineScope null
@@ -117,9 +127,10 @@ class InboundDispatcher(
         batch = maxOf(batch, next)
     }
 
-    private fun dispose(delivery: Delivery): InboundDisposition {
-        val envelope = CarrierEnvelope.envelopeOf(delivery.packet, limits)
-            ?: return InboundDisposition.Release(AckReason.Rejected)
+    private fun decode(delivery: Delivery) = CarrierEnvelope.envelopeOf(delivery.packet, limits)
+
+    private fun dispose(delivery: Delivery, envelope: ByteArray?): InboundDisposition {
+        if (envelope == null) return InboundDisposition.Release(AckReason.Rejected)
         return try {
             acceptance.accept(envelope, PacketRoute(delivery.packet.from, delivery.packet.to))
         } catch (_: Exception) {
