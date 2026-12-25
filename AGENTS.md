@@ -64,3 +64,9 @@ Use the [resource-allocation assessment](docs/implementation/resource-allocation
 - Give narrow tasks with exact files and tests, in the worker's own worktree. No credentials, private repositories, live server or device access. Check the diff and test results before merging.
 - Run `kilo run` non-interactively from the assigned worktree. Keep existing Kilo permissions and use the [build environment](docs/implementation/build.md). Make prompts self-contained and keep worker reads and edits inside the worktree. Pass the pinned Maven path only as the Gradle `-ParqsMaven="$CHAT_MAVEN"` argument; the coordinator verifies the artifacts. Avoid entering the main checkout from a worker.
 - Bound each invocation with a coordinator-owned shell timeout sized to the assignment, record exit status 124 as a wrapper timeout, and write output and exit code to a task log directory outside the repository.
+
+## Device screens
+
+Owner rule, 2026-12-25.
+
+When using ADB, keep device screens off unless a step needs them on. Wake the screen for that step, then turn it off again when it ends, between tests, and when you finish or stop. Use KEYCODE_WAKEUP and KEYCODE_SLEEP, not KEYCODE_POWER, which toggles. Don't leave stay-awake on.
