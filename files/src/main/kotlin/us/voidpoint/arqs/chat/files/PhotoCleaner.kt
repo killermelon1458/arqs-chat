@@ -15,6 +15,8 @@ object PhotoCleaner {
             bytes.matches(0, "\u00ff\u00d8") -> jpeg(bytes)
             bytes.matches(0, "\u0089PNG\r\n\u001a\n") -> png(bytes)
             bytes.matches(0, "RIFF") && bytes.matches(8, "WEBP") -> webp(bytes)
+            bytes.matches(0, "GIF87a") || bytes.matches(0, "GIF89a") -> GifCleaner.clean(bytes)
+            bytes.matches(4, "ftyp") -> HeifCleaner.clean(bytes)
             else -> null
         }
     }.getOrNull() // an index out of range is a damaged file
@@ -30,7 +32,7 @@ object PhotoCleaner {
         }
 
     /** The orientation tag of a TIFF block, or null when there is nothing to keep. */
-    private fun orientation(tiff: ByteArray): Int? = runCatching {
+    internal fun orientation(tiff: ByteArray): Int? = runCatching {
         val little = tiff.matches(0, "II")
         if (!little && !tiff.matches(0, "MM")) return null
         val directory = tiff.number(4, 4, little).toInt()
@@ -42,7 +44,7 @@ object PhotoCleaner {
     }.getOrNull()
 
     /** A TIFF block holding the orientation and nothing else. */
-    private fun tiff(orientation: Int) = byteArrayOf(
+    internal fun tiff(orientation: Int) = byteArrayOf(
         0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation.toByte(), 0, 0, 0, 0, 0, 0,
     )
 

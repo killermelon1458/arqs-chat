@@ -150,7 +150,9 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     /** The text, if any, is its own message; the engine queues both or neither. */
     private fun sendWithAttachment(id: ConversationId, composer: Composer, attachment: PendingAttachment) {
-        val bytes = attachment.bytes ?: return
+        if (!attachment.ready) return
+        val source = attachment.source
+        val bytes = if (source == null) checkNotNull(attachment.bytes) else ByteArray(0)
         val text = composer.text
         val replyTo = composer.replyTo
         if (text.isBlank() && replyTo != null) {
@@ -161,10 +163,11 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         composer.inFlight = true
         viewModelScope.launch {
             try {
-                val action = SendFile(attachment.id, id, attachment.name, attachment.mediaType, bytes, caption)
+                val action = SendFile(attachment.id, id, attachment.name, attachment.mediaType, bytes, caption, source)
                 when (val result = engine.sendFile(action)) {
                     is Admission.Accepted -> {
                         if (attachments[id]?.id == attachment.id) attachments.remove(id)
+                        source?.delete()
                         if (caption != null) {
                             edit(id, composer.text.removePrefix(text), composer.replyTo.takeIf { it != replyTo })
                         }

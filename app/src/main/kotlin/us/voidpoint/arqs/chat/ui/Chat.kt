@@ -144,7 +144,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     reply = replyTo?.let { original?.text ?: "Original message" },
                     replyThumbnail = original?.let { rememberPhoto(model, screen.id, it) },
                     canSend = if (pending == null) canSend(gate, composer.text, composer.inFlight)
-                    else gate.allowed && !composer.inFlight && pending.bytes != null,
+                    else gate.allowed && !composer.inFlight && pending.ready,
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
                     onSend = { model.send(screen.id) },
@@ -156,7 +156,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                         model.message = "This person cannot receive files yet. Their app may need an update."
                     },
                     attachment = pending,
-                    onRemoveAttachment = { model.attachments.remove(screen.id) },
+                    onRemoveAttachment = { model.attachments.remove(screen.id)?.source?.delete() },
                 )
             }
         },
@@ -192,6 +192,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     photo = rememberPhoto(model, screen.id, message),
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
                                     onOpenPhoto = { viewing = key },
+                                    onDownload = { model.submit(Command.DownloadFile(screen.id, message.id)) },
                                 )
                             }
                         }
@@ -410,7 +411,7 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
                         picture, "Photo to send", Modifier.height(96.dp).widthIn(max = 160.dp),
                         contentScale = ContentScale.Fit,
                     )
-                    attachment.bytes == null && attachment.error == null ->
+                    !attachment.ready && attachment.error == null ->
                         CircularProgressIndicator(Modifier.size(32.dp))
                     else -> Text("${shortName(attachment.name)}, ${formatSize(attachment.size)}", maxLines = 3)
                 }

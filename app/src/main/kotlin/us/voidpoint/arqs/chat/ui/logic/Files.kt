@@ -10,6 +10,7 @@ import us.voidpoint.arqs.chat.contract.FileLimitCause
 import us.voidpoint.arqs.chat.contract.FileRefusal
 import us.voidpoint.arqs.chat.contract.Message
 import us.voidpoint.arqs.chat.contract.SendStatus
+import us.voidpoint.arqs.chat.contract.TransferPhase
 
 fun formatSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
@@ -50,11 +51,15 @@ fun fileErrorText(code: ErrorCode): String? = when (code) {
     else -> null
 }
 
-/** PNG, JPEG or WebP, identified from the content and never from the name or declared type. */
+/** PNG, JPEG, WebP, GIF or HEIC, identified from the content and never from the name or declared type. */
 fun looksLikeImage(bytes: ByteArray): Boolean {
     fun matches(offset: Int, vararg values: Int) = bytes.size >= offset + values.size &&
         values.indices.all { bytes[offset + it] == values[it].toByte() }
-    return matches(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) || matches(0, 0xFF, 0xD8, 0xFF) ||
+    // HEIC and HEIF are ISO files told apart by their brand; a device that cannot decode one shows a file.
+    val heif = matches(4, 0x66, 0x74, 0x79, 0x70) && bytes.size >= 12 &&
+        String(bytes, 8, 4, Charsets.US_ASCII) in setOf("heic", "heix", "heim", "heis", "mif1", "msf1", "hevc", "avif")
+    val gif = matches(0, 0x47, 0x49, 0x46, 0x38)
+    return heif || gif || matches(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) || matches(0, 0xFF, 0xD8, 0xFF) ||
         (matches(0, 0x52, 0x49, 0x46, 0x46) && matches(8, 0x57, 0x45, 0x42, 0x50))
 }
 
@@ -68,6 +73,17 @@ fun imageBoundsAllowed(width: Int, height: Int): Boolean =
 fun attachmentNote(message: Message): String? {
     val attachment: Attachment = message.attachment ?: return null
     val outgoing = message.direction == Direction.Outgoing
+    attachment.transfer?.let { transfer ->
+        val percent = (transfer.fraction * 100).toInt()
+        return when (transfer.phase) {
+            TransferPhase.Offered -> if (outgoing) "Waiting for them to download it." else "Not downloaded yet."
+            TransferPhase.Active ->
+                if (outgoing) "Sending, $percent%. Keep the app open." else "Receiving, $percent%. Keep the app open."
+            TransferPhase.Done -> null
+            TransferPhase.Failed -> if (outgoing) "Not delivered." else "The download failed."
+            TransferPhase.Cancelled -> "Cancelled."
+        }
+    }
     return when (attachment.refusal) {
         FileRefusal.NoSpace ->
             if (outgoing) "The other device did not have enough space." else "Not saved: not enough free space."

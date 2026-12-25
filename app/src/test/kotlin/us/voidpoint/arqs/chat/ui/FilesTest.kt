@@ -58,7 +58,9 @@ class FilesTest {
     fun imagesAreRecognisedByContentAndBounded() {
         assertTrue(looksLikeImage(byteArrayOf(-1, -40, -1, 0)))
         assertTrue(looksLikeImage("RIFF0000WEBPxx".toByteArray()))
-        assertFalse(looksLikeImage("GIF89a".toByteArray()))
+        assertTrue(looksLikeImage("GIF89a".toByteArray()))
+        assertTrue(looksLikeImage(byteArrayOf(0, 0, 0, 24) + "ftypheic".toByteArray()))
+        assertFalse(looksLikeImage(byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray()))
         assertFalse(looksLikeImage(ByteArray(0)))
         assertTrue(imageBoundsAllowed(4000, 3000))
         assertFalse(imageBoundsAllowed(20_000, 1))

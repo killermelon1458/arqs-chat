@@ -30,9 +30,15 @@ fun rememberFileSaver(model: AppViewModel, conversation: ConversationId): (Messa
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val bytes = model.engine.fileBytes(conversation, target.second, target.first)
-            val saved = bytes != null && withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) } }.isSuccess
+            // Streamed from the app's copy; only an engine without files hands over bytes.
+            val file = model.engine.file(conversation, target.second, target.first)
+            val bytes = if (file == null) model.engine.fileBytes(conversation, target.second, target.first) else null
+            val saved = (file != null || bytes != null) && withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri, "wt")!!.use { out ->
+                        if (file != null) file.inputStream().use { it.copyTo(out) } else out.write(bytes!!)
+                    }
+                }.isSuccess
             }
             model.message = if (saved) "File saved." else "The file could not be saved. Check the free space."
         }

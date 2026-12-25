@@ -87,6 +87,7 @@ fun MessageBubble(
     photo: ImageBitmap? = null,
     quoted: Quoted? = null,
     onOpenPhoto: () -> Unit = {},
+    onDownload: () -> Unit = {},
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -121,7 +122,15 @@ fun MessageBubble(
             Modifier.padding(start = if (outgoing) 0.dp else slot, end = if (outgoing) slot else 0.dp),
             horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
         ) {
-            if (sendingInProgress(message)) LinearProgressIndicator(Modifier.width(160.dp))
+            val transfer = message.attachment?.transfer
+            if (transfer?.phase == TransferPhase.Active) {
+                LinearProgressIndicator({ transfer.fraction }, Modifier.width(160.dp))
+            } else if (transfer == null && sendingInProgress(message)) {
+                LinearProgressIndicator(Modifier.width(160.dp))
+            }
+            if (!outgoing && transfer?.phase == TransferPhase.Offered) {
+                TextButton(onClick = onDownload) { Text("Download") }
+            }
             attachmentNote(message)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(

@@ -8,6 +8,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,7 +28,16 @@ class PendingAttachment(
     val size: Long,
     val bytes: ByteArray? = null,
     val error: String? = null,
-)
+    /** A copy of the content in the cache, for one too large to hand over as bytes. */
+    val source: File? = null,
+) {
+    val ready: Boolean get() = bytes != null || source != null
+}
+
+/** Above this the engine gets a file rather than bytes, because it may have to send it in parts. */
+private const val AS_FILE_ABOVE = 100_000
+
+private const val DAY_MS = 24L * 60 * 60 * 1000
 
 /** A photo to clean may be much larger than what can be sent, but not unbounded. */
 private const val MAX_PHOTO_SOURCE = 48 * 1024 * 1024
@@ -34,7 +46,7 @@ private const val MAX_PHOTO_SOURCE = 48 * 1024 * 1024
 class CleanedPhoto(val bytes: ByteArray, val name: String, val mediaType: String)
 
 /**
- * JPEG, PNG and WebP keep their pixels and lose their metadata. Nothing is ever compressed again
+ * JPEG, PNG, WebP, GIF and HEIC keep their pixels and lose their metadata. Nothing is ever compressed again
  * (product rule), so any other format, and any damaged file, is refused.
  */
 fun cleanPhoto(source: ByteArray, name: String, mediaType: String): CleanedPhoto? = runCatching {
@@ -63,9 +75,11 @@ private suspend fun attach(model: AppViewModel, context: Context, conversation: 
     var name = described?.first.orEmpty()
     var type = described?.third.orEmpty()
     var size = described?.second ?: 0
-    fun finish(bytes: ByteArray?, error: String?) {
+    fun finish(bytes: ByteArray?, error: String?, source: File? = null) {
         if (current()) {
-            model.attachments[conversation] = PendingAttachment(id, photo, name, type, size, bytes, error)
+            model.attachments[conversation] = PendingAttachment(id, photo, name, type, size, bytes, error, source)
+        } else {
+            source?.delete()
         }
     }
     if (described == null) return finish(null, "That file could not be read.")
@@ -85,7 +99,7 @@ private suspend fun attach(model: AppViewModel, context: Context, conversation: 
             ?: return finish(
                 null,
                 if (looksLikeImage(data)) "The location could not be removed from this photo, so it cannot be sent."
-                else "Only JPEG, PNG and WebP photos can be sent as photos. Photos are never recompressed.",
+                else "Only JPEG, PNG, WebP, GIF and HEIC photos can be sent as photos. Photos are never recompressed.",
             )
         bytes = cleaned.bytes
         name = cleaned.name
@@ -99,13 +113,51 @@ private suspend fun attach(model: AppViewModel, context: Context, conversation: 
         return
     }
     if (size > allowance.maxBytes) return finish(null, tooLargeText(allowance))
-    if (bytes == null) {
-        val result = read(allowance.maxBytes)
-        bytes = result.getOrNull()
-            ?: return finish(null, if (result.isFailure) "That file could not be read." else tooLargeText(allowance))
-        size = bytes.size.toLong()
+    val prepared = bytes
+    if (prepared != null && prepared.size <= AS_FILE_ABOVE) return finish(prepared, null)
+    // The copy here and the engine's own copy both need room.
+    if (size > context.cacheDir.usableSpace / 3) return finish(null, "There is not enough free space to send that file.")
+    val result = withContext(Dispatchers.IO) {
+        runCatching {
+            val directory = File(context.cacheDir, "outgoing").apply { mkdirs() }
+            directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > DAY_MS }?.forEach { it.delete() }
+            val copy = File(directory, id.toString())
+            val written = if (prepared != null) {
+                copy.writeBytes(prepared)
+                prepared.size.toLong()
+            } else {
+                context.contentResolver.openInputStream(uri)!!.use { input ->
+                    copy.outputStream().use { input.copyBounded(it, allowance.maxBytes) }
+                }
+            }
+            if (written == null) {
+                copy.delete()
+                null
+            } else copy to written
+        }
     }
-    finish(bytes, null)
+    val (copy, written) = result.getOrNull()
+        ?: return finish(null, if (result.isFailure) "That file could not be read." else tooLargeText(allowance))
+    size = written
+    if (written <= AS_FILE_ABOVE) {
+        // A small file that did not declare its size.
+        val small = withContext(Dispatchers.IO) { copy.readBytes().also { copy.delete() } }
+        return finish(small, null)
+    }
+    finish(prepared, null, copy)
+}
+
+/** The bytes copied, or null when there are more than [limit]. */
+private fun InputStream.copyBounded(out: OutputStream, limit: Long): Long? {
+    val buffer = ByteArray(1 shl 16)
+    var total = 0L
+    while (true) {
+        val n = read(buffer)
+        if (n < 0) return total
+        total += n
+        if (total > limit) return null
+        out.write(buffer, 0, n)
+    }
 }
 
 class Attachers(val photo: () -> Unit, val file: () -> Unit)
