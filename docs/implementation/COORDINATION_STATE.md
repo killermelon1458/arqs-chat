@@ -8,9 +8,9 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the G
 
 ## State
 
-- Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4, IN, OUT, LIFE, RT, NETQ (measurements only). None is security or release accepted. No device case has run, and the engines are not yet wired into the app.
-- NETQ follow-up: `ArqsTransport` labels the server's HTTP 400 size rejection `Invalid`, not `Oversize`.
-- PAIR-R5: design proposed, not approved. INT, UI, WIREUP: blocked.
+- Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4 (with lost-key quarantine), IN, OUT, LIFE, RT, NETQ (measurements only), IN-FIX, and the INT device smoke test. None is security or release accepted. The engines are not yet wired into the app.
+- UI: `task/UI`, changes required by review (pairing stages misread); corrections running. Device run of `b63500a`: 8 of 10 instrumented tests on each phone.
+- PAIR-R5: design revised and reviewed; previous-link handling (A–D) awaits the owner; implementation not started. WIREUP and full INT: blocked.
 
 ## Method
 
@@ -21,6 +21,8 @@ One worker per task in its own worktree, separate read-only reviewer, coordinato
 Agent Exchange `projects/arqs-chat/implementation-orchestration/followups/2026-12-24-owner-decisions-and-next-work.md` at `dd49b5c` (owner-triggered). It records the owner's answers to all open decisions; they are now in the canonical documents. Publish reports under that job's `responses/`.
 
 Order: record decisions; signed test build and smoke test on both phones; UI; IN-FIX; PAIR-R4 lost-key quarantine; PAIR-R5 design, review, implementation; INT cases that are not blocked.
+
+Device notes: build and run steps are in `build.md`. The S7 screen times out after 15 s; send `input keyevent KEYCODE_WAKEUP` during UI tests. Install with `--user 0` (the S21 has a second profile).
 
 Devices (only these): `8e760c22` Galaxy S7, Android 8.0 (API 26); `R5CR3050Z7T` Galaxy S21, Android 14 (API 34). Allowed actions and prohibitions are in the assignment. Emulators are allowed; none is installed.
 

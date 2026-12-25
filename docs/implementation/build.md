@@ -62,7 +62,7 @@ Serialize this substantial Gradle run with PAIR builds. Record actual observed r
 
 ## Device smoke test
 
-Owner authorization and the permitted device actions are in the current coordination assignment. The debug APK and the instrumented test APK are signed with the local Android debug key in `~/.android/`, which is never committed. Build with `:android-runtime:assembleDebugAndroidTest`, name the serial on every `adb` call, install with `--user 0`, then run:
+Owner authorization and the permitted device actions are in the current coordination assignment. Debug and test APKs are signed with the development key described below. Build with `:android-runtime:assembleDebugAndroidTest`, name the serial on every `adb` call, install with `--user 0`, then run:
 
 ```bash
 adb -s "$SERIAL" install --user 0 -r -t android-runtime/build/outputs/apk/androidTest/debug/android-runtime-debug-androidTest.apk
@@ -71,3 +71,30 @@ adb -s "$SERIAL" uninstall us.voidpoint.arqs.chat.runtime.test
 ```
 
 Pass requires `OK` with every test run.
+
+### Development signing key
+
+Owner-authorized 2026-12-24 for debug and test builds only, never a release.
+
+| Item | Value |
+| --- | --- |
+| Keystore (PKCS12) | `$HOME/.config/arqs-chat/signing/dev.p12` on Gateway |
+| Password | first line of `password` in the same directory |
+| Key alias | `arqs-chat-dev` |
+| Certificate SHA-256 | `61:ED:81:84:8F:38:98:54:14:0E:8F:CE:C9:FE:57:68:7B:C6:0C:8B:12:28:83:1E:A3:71:AE:93:7A:80:08:C4` |
+
+The directory has mode `0700` and both files `0600`. They stay outside every Git checkout. Do not print the password, pass it on a command line or give it to workers. The root build reads it itself; `-PchatSigningDir=<dir>` selects another directory. Without the files, Android's default debug signing applies and offline checks still work, but such an APK will not update an installed one.
+
+Changing keys later means uninstalling the development build from each device first, which erases its local data, including its identity and history.
+
+### Unattended phones
+
+The owner is away from both phones and reports no passcode. Nobody can tap a prompt, replug a cable or power a phone on.
+
+- Restart only for cases that need a real reboot. Restart status is per phone (owner update, 2026-12-24). A phone is **confirmed** only if it was restarted during this work and returned to ADB as `device` untouched. A confirmed phone may be restarted whenever a test needs it. Do not restart an unconfirmed phone until all other useful device work is done or the owner says they are available, and never restart one just to confirm it. One phone does not confirm the other.
+- Current status: S7 `8e760c22` not confirmed; S21 `R5CR3050Z7T` not confirmed.
+- Restart one phone at a time, the S7 first where both are due, and wait until it is `device`, fully booted and able to launch ARQS Chat. If a confirmed phone ever fails to return on its own, stop all restarts and tell the owner.
+- Waking the screen and dismissing a non-secure swipe lock through ADB is allowed.
+- If a phone returns `unauthorized` or `offline`, or not at all, do not restart the other; continue elsewhere and report it. Attempt no recovery that risks its data.
+- Do not disable USB debugging, revoke ADB authorizations, change the USB mode, or make a network change that ADB over USB cannot reverse.
+- Record a case that needs a person at the phone as waiting on the owner.

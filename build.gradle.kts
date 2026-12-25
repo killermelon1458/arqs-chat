@@ -9,3 +9,28 @@ plugins {
 subprojects {
     dependencyLocking { lockAllConfigurations() }
 }
+
+// Development signing for debug and test APKs, from a directory outside every checkout.
+// Without it, Android's default debug signing applies, so offline checks still work.
+val devSigning = file(
+    providers.gradleProperty("chatSigningDir").orNull
+        ?: "${System.getProperty("user.home")}/.config/arqs-chat/signing",
+)
+
+subprojects {
+    listOf("com.android.application", "com.android.library").forEach { plugin ->
+        plugins.withId(plugin) {
+            val keystore = devSigning.resolve("dev.p12")
+            if (!keystore.isFile) return@withId
+            val secret = devSigning.resolve("password").readLines().first()
+            (extensions.getByName("android") as com.android.build.api.dsl.CommonExtension)
+                .signingConfigs.getByName("debug").apply {
+                    storeFile = keystore
+                    storeType = "PKCS12"
+                    storePassword = secret
+                    keyAlias = "arqs-chat-dev"
+                    keyPassword = secret
+                }
+        }
+    }
+}
