@@ -1,0 +1,133 @@
+package us.voidpoint.arqs.chat.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.ui.logic.*
+
+class MessageAction(val label: String, val enabled: Boolean = true, val run: () -> Unit)
+
+/** The actions that apply to [message], in menu order. */
+fun messageActions(
+    message: Message,
+    sendAllowed: Boolean,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onSave: () -> Unit,
+    onInfo: () -> Unit,
+    onRetry: () -> Unit,
+    onCancelSending: () -> Unit,
+    onDelete: () -> Unit,
+): List<MessageAction> = buildList {
+    add(MessageAction("Reply", run = onReply))
+    if (message.attachment == null) add(MessageAction("Copy", run = onCopy))
+    if (message.attachment?.available == true) add(MessageAction("Save", run = onSave))
+    add(MessageAction("Info", run = onInfo))
+    if (message.direction == Direction.Outgoing && message.retryable) add(MessageAction("Retry", sendAllowed, onRetry))
+    if (canCancelFile(message)) add(MessageAction("Cancel sending", run = onCancelSending))
+    add(MessageAction("Delete from this device", run = onDelete))
+}
+
+/**
+ * The held message stays where it was with its actions below; the caller blurs the chat behind.
+ * Anything added above the actions later (reactions) goes in this column.
+ */
+@Composable
+fun MessageMenu(
+    top: Int,
+    outgoing: Boolean,
+    actions: List<MessageAction>,
+    onDismiss: () -> Unit,
+    bubble: @Composable () -> Unit,
+) {
+    Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
+        MessageMenuContent(top, outgoing, actions, onDismiss, bubble)
+    }
+}
+
+@Composable
+fun MessageMenuContent(
+    top: Int,
+    outgoing: Boolean,
+    actions: List<MessageAction>,
+    onDismiss: () -> Unit,
+    bubble: @Composable () -> Unit,
+) {
+    val view = LocalView.current
+    val first = remember { FocusRequester() }
+    Layout(
+        modifier = Modifier.fillMaxSize()
+            .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close menu", onClick = onDismiss),
+        content = {
+            Column(
+                Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+                horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.heightIn(max = 240.dp).clipToBounds()) { bubble() }
+                Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 3.dp, shadowElevation = 3.dp) {
+                    Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 200.dp)) {
+                        actions.forEachIndexed { index, action ->
+                            DropdownMenuItem(
+                                { Text(action.label) },
+                                { onDismiss(); action.run() },
+                                if (index == 0) Modifier.focusRequester(first) else Modifier,
+                                enabled = action.enabled,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val content = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            val y = (top - location[1]).coerceIn(0, maxOf(0, constraints.maxHeight - content.height))
+            content.place(if (outgoing) constraints.maxWidth - content.width else 0, y)
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+}
+
+/** What the app knows about a message. It records no delivery or read times. */
+fun messageInfo(message: Message): List<String> = buildList {
+    message.attachment?.let {
+        add("Name: ${it.name}")
+        add("Size: ${formatSize(it.size)}")
+        add("Type: ${it.mediaType}")
+    }
+    val time = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
+        .format(message.timestamp.atZone(ZoneId.systemDefault()))
+    add(if (message.direction == Direction.Outgoing) "Sent: $time" else "Received: $time")
+    delivery(message)?.let { add("Status: ${it.label}") }
+}
+
+@Composable
+fun MessageInfoDialog(message: Message, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Message info") },
+        text = { Column { messageInfo(message).forEach { Text(it) } } },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
+}

@@ -2,6 +2,8 @@ package us.voidpoint.arqs.chat.ui
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
@@ -11,6 +13,7 @@ import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.ui.logic.LoadCache
 import us.voidpoint.arqs.chat.ui.logic.*
 
 class Composer(text: String, replyTo: MessageId?) {
@@ -39,7 +42,13 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         private set
     var message by mutableStateOf<String?>(null)
     /** Kept in memory only, so rotation preserves it. */
-    var chosenFile by mutableStateOf<ChosenFile?>(null)
+    /** The photo or file waiting in each message box. Not kept across process death. */
+    val attachments = mutableStateMapOf<ConversationId, PendingAttachment>()
+
+    /** Decoded pictures of the chat, so that scrolling does not decode them again. */
+    val photos = LoadCache<PhotoKey, ImageBitmap>(12) { key ->
+        engine.fileBytes(key.conversation, key.message, key.direction)?.let { decodeImage(it, 1024) }
+    }
     val screen get() = stack.last()
 
     private val composers = mutableMapOf<ConversationId, Composer>()
@@ -112,7 +121,9 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     fun send(id: ConversationId) {
         val composer = composer(id)
-        if (composer.inFlight || composer.text.isBlank()) return
+        if (composer.inFlight) return
+        attachments[id]?.let { return sendWithAttachment(id, composer, it) }
+        if (composer.text.isBlank()) return
         val action = composer.pending
             ?.takeIf { it.text == composer.text && it.replyTo == composer.replyTo }
             ?: SendText(UUID.randomUUID(), id, composer.text, composer.replyTo)
@@ -137,6 +148,35 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         }
     }
 
+    /** The text, if any, is its own message; the engine queues both or neither. */
+    private fun sendWithAttachment(id: ConversationId, composer: Composer, attachment: PendingAttachment) {
+        val bytes = attachment.bytes ?: return
+        val text = composer.text
+        val replyTo = composer.replyTo
+        if (text.isBlank() && replyTo != null) {
+            message = "A photo or file alone cannot be a reply. Add some text, or cancel the reply."
+            return
+        }
+        val caption = text.takeIf { it.isNotBlank() }?.let { SendText(UUID.randomUUID(), id, it, replyTo) }
+        composer.inFlight = true
+        viewModelScope.launch {
+            try {
+                val action = SendFile(attachment.id, id, attachment.name, attachment.mediaType, bytes, caption)
+                when (val result = engine.sendFile(action)) {
+                    is Admission.Accepted -> {
+                        if (attachments[id]?.id == attachment.id) attachments.remove(id)
+                        if (caption != null) {
+                            edit(id, composer.text.removePrefix(text), composer.replyTo.takeIf { it != replyTo })
+                        }
+                    }
+                    is Admission.Rejected -> reportFile(result.error)
+                }
+            } finally {
+                composer.inFlight = false
+            }
+        }
+    }
+
     /** Null when no file can be sent; the reason is reported. */
     suspend fun fileAllowance(id: ConversationId, name: String, mediaType: String): FileAllowance? =
         when (val result = engine.fileAllowance(id, name, mediaType)) {
@@ -146,16 +186,6 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                 null
             }
         }
-
-    fun sendFile(file: ChosenFile) {
-        chosenFile = null
-        viewModelScope.launch {
-            val result = engine.sendFile(
-                SendFile(UUID.randomUUID(), file.conversation, file.name, file.mediaType, file.bytes),
-            )
-            if (result is Admission.Rejected) reportFile(result.error)
-        }
-    }
 
     private fun reportFile(error: ChatError) {
         message = fileErrorText(error.code) ?: errorText(error)

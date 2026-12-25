@@ -15,6 +15,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -24,6 +25,7 @@ android {
 dependencies {
     implementation(project(":android-runtime"))
     implementation(project(":contract"))
+    implementation(project(":files"))
 
     implementation(platform("androidx.compose:compose-bom:2025.09.01"))
     implementation("androidx.compose.material3:material3")
@@ -38,6 +40,12 @@ dependencies {
     // The scripted fake engine exists for tests only.
     testImplementation(testFixtures(project(":contract")))
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation(platform("androidx.compose:compose-bom:2025.09.01"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation("androidx.test:runner:1.7.0")
+    testImplementation("androidx.test.espresso:espresso-core:3.7.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.09.01"))

@@ -1,6 +1,12 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.alpha
@@ -10,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
@@ -21,8 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -53,12 +56,17 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val summary = conversations.find { it.id == screen.id }
     val view = (contact as? Load.Data)?.value
     val composer = model.composer(screen.id)
-    val attach = rememberFileAttacher(model, screen.id)
+    val attach = rememberAttachers(model, screen.id)
     val save = rememberFileSaver(model, screen.id)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<MessageId?>(null) }
     var menu by remember { mutableStateOf(false) }
+    // The held message and where its bubble was.
+    var held by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+    var viewing by rememberSaveable { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
     // Saved as a string so that a finished jump is not repeated after rotation.
     var jumpTo by rememberSaveable { mutableStateOf(screen.target?.value?.toString()) }
     var highlighted by rememberSaveable { mutableStateOf<String?>(null) }
@@ -87,6 +95,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val gate = if (view == null) SendGate(false, null) else sendGate(view.trust, view.route, view.blocked)
     val title = summary?.title ?: view?.nickname ?: view?.peerName ?: "Chat"
     Scaffold(
+        modifier = if (held != null) Modifier.blur(12.dp) else Modifier,
         topBar = {
             @OptIn(ExperimentalMaterial3Api::class)
             TopAppBar(
@@ -126,22 +135,26 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 }
                 val replyTo = composer.replyTo
                 val acceptsFiles = summary?.acceptsFiles == true
+                val original = replyTo?.let { id -> shown.messages.find { it.id == id } }
+                val pending = model.attachments[screen.id]
                 ComposerBar(
                     text = composer.text,
-                    reply = replyTo?.let { id -> shown.messages.find { it.id == id }?.text ?: "Original message" },
-                    canSend = canSend(gate, composer.text, composer.inFlight),
+                    reply = replyTo?.let { original?.text ?: "Original message" },
+                    replyThumbnail = original?.let { rememberPhoto(model, screen.id, it) },
+                    canSend = if (pending == null) canSend(gate, composer.text, composer.inFlight)
+                    else gate.allowed && !composer.inFlight && pending.bytes != null,
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
                     onSend = { model.send(screen.id) },
                     canAttach = gate.allowed && acceptsFiles,
-                    onAttach = {
-                        if (attachDisabledButTappable(gate.allowed, acceptsFiles)) {
-                            model.message = "This person cannot receive files yet. Their app may need an update."
-                        } else {
-                            attach()
-                        }
-                    },
+                    onAttachPhoto = attach.photo,
+                    onAttachFile = attach.file,
                     attachDisabledButTappable = attachDisabledButTappable(gate.allowed, acceptsFiles),
+                    onAttachUnavailable = {
+                        model.message = "This person cannot receive files yet. Their app may need an update."
+                    },
+                    attachment = pending,
+                    onRemoveAttachment = { model.attachments.remove(screen.id) },
                 )
             }
         },
@@ -161,6 +174,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                         Column {
                             if (startsDay(older?.timestamp, message.timestamp)) DaySeparator(message.timestamp)
                             val outgoing = message.direction == Direction.Outgoing
+                            val key = messageKey(message)
                             MessageBubble(
                                 message,
                                 picture = pictureSlot(shown.messages, index, installation.avatar != null),
@@ -168,17 +182,13 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                 name = if (outgoing) installation.displayName.orEmpty() else title,
                                 highlighted = highlighted == message.id.value.toString(),
                                 sendAllowed = gate.allowed,
-                                onReply = { model.edit(screen.id, composer.text, message.id) },
-                                onDelete = { delete = message.id },
                                 onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                                 onRepair = { model.navigate(Screen.Contact(screen.contact)) },
                                 onJump = { jumpTo = it.value.toString() },
-                                attachment = { AttachmentContent(model, screen.id, message) },
-                                onSave = { save(message) },
-                                onCancelFile = {
-                                    cancelFileAlreadyAcceptedNotice(message)?.let { model.message = it }
-                                    model.submit(Command.CancelFile(screen.id, message.id))
-                                },
+                                onMenu = { held = key to it },
+                                photo = rememberPhoto(model, screen.id, message),
+                                quoted = quotedPhoto(model, screen.id, shown.messages, message),
+                                onOpenPhoto = { viewing = key },
                             )
                         }
                     }
@@ -195,13 +205,47 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
             }
         }
     }
-    ConfirmSendFile(model, screen.id)
+    fun find(key: String?) = shown.messages.find { messageKey(it) == key }
+    held?.let { (key, top) ->
+        val message = find(key) ?: return@let
+        val outgoing = message.direction == Direction.Outgoing
+        MessageMenu(
+            top, outgoing,
+            messageActions(
+                message, gate.allowed,
+                onReply = { model.edit(screen.id, composer.text, message.id) },
+                onCopy = { copyText(context, "Message", message.text) },
+                onSave = { save(message) },
+                onInfo = { info = key },
+                onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
+                onCancelSending = {
+                    cancelFileAlreadyAcceptedNotice(message)?.let { model.message = it }
+                    model.submit(Command.CancelFile(screen.id, message.id))
+                },
+                onDelete = { delete = message.id },
+            ),
+            { held = null },
+        ) {
+            BubbleBody(
+                message, false, rememberPhoto(model, screen.id, message),
+                quotedPhoto(model, screen.id, shown.messages, message), {}, null, {},
+            )
+        }
+    }
+    find(info)?.let { MessageInfoDialog(it) { info = null } }
+    find(viewing)?.let { PhotoViewer(model, screen.id, it, { save(it) }, { viewing = null }) }
     delete?.let { id ->
         Confirm(
             "Delete message?", "This deletes only your copy on this device. It is not recalled from the other person.",
             "Delete", { model.submit(Command.ConfirmDelete(screen.id, id)) }, { delete = null },
         )
     }
+}
+
+@Composable
+private fun quotedPhoto(model: AppViewModel, conversation: ConversationId, messages: List<Message>, message: Message): Quoted? {
+    val target = message.reply?.let { reply -> messages.find { it.id == reply.target } } ?: return null
+    return rememberPhoto(model, conversation, target)?.let { Quoted(it) }
 }
 
 /** Follows new messages only while the user is already at the newest one. */
@@ -272,152 +316,6 @@ fun DeliveryIcon(delivery: Delivery, described: Boolean = true) {
     Icon(icon, description, Modifier.size(22.dp), tint = tint)
 }
 
-/** Distinct per message, so that a screen reader does not list identical buttons. */
-fun actionsLabel(message: Message): String {
-    val whose = if (message.direction == Direction.Outgoing) "your" else "received"
-    val at = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(message.timestamp.atZone(ZoneId.systemDefault()))
-    return "Actions for $whose message at $at: ${message.text.take(30)}"
-}
-
-/**
- * The text sits in its own selection container, so long-press selects with handles and the system copy action.
- * Message actions live on a separate button so they never compete with selection or scrolling.
- */
-@Composable
-fun MessageBubble(
-    message: Message,
-    highlighted: Boolean,
-    sendAllowed: Boolean,
-    onReply: () -> Unit,
-    onDelete: () -> Unit,
-    onRetry: () -> Unit,
-    onRepair: () -> Unit,
-    onJump: (MessageId) -> Unit,
-    picture: PictureSlot = PictureSlot.None,
-    avatar: AvatarRef? = null,
-    name: String = "",
-    attachment: @Composable () -> Unit = { AttachmentContent(null, null, message) },
-    onSave: () -> Unit = {},
-    onCancelFile: () -> Unit = {},
-) {
-    val outgoing = message.direction == Direction.Outgoing
-    val status = delivery(message)
-    val context = LocalContext.current
-    var menu by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf(false) }
-    val retry = outgoing && message.retryable
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
-    ) {
-        // Decorative: each bubble already says whether it is yours or received.
-        val beside: @Composable RowScope.() -> Unit = {
-            val gap = if (outgoing) Modifier.padding(start = 6.dp) else Modifier.padding(end = 6.dp)
-            Box(Modifier.align(Alignment.Bottom).then(gap).size(32.dp)) {
-                if (picture == PictureSlot.Picture) Avatar(avatar, name, 32, initialsFallback = !outgoing)
-            }
-        }
-        if (!outgoing && picture != PictureSlot.None) beside()
-        Column(Modifier.weight(1f, fill = false), horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
-            Surface(
-                color = when {
-                    highlighted -> MaterialTheme.colorScheme.tertiaryContainer
-                    outgoing -> MaterialTheme.colorScheme.primaryContainer
-                    else -> MaterialTheme.colorScheme.surfaceVariant
-                },
-                shape = MaterialTheme.shapes.large,
-            ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    message.reply?.let { reply ->
-                        val label = when (reply.availability) {
-                            ReplyAvailability.Available -> "Reply to: ${reply.preview.orEmpty().take(80)}"
-                            ReplyAvailability.Missing -> "Reply to a message not on this device"
-                            ReplyAvailability.Deleted -> "Reply to a deleted message"
-                        }
-                        Text(
-                            label,
-                            if (reply.availability == ReplyAvailability.Available) {
-                                Modifier.clickable(onClickLabel = "Show original") { onJump(reply.target) }
-                                    .heightIn(min = 48.dp)
-                            } else Modifier,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (message.attachment != null) {
-                        attachment()
-                    } else SelectionContainer {
-                        Text(
-                            message.text,
-                            Modifier.semantics {
-                                contentDescription = (if (outgoing) "You: " else "Received: ") + message.text
-                            },
-                        )
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
-                        .format(message.timestamp.atZone(ZoneId.systemDefault())),
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                when (status?.mark) {
-                    null -> Unit
-                    DeliveryMark.Failed, DeliveryMark.Unconfirmed -> TextButton(
-                        onClick = { failure = true }, Modifier.heightIn(min = 48.dp),
-                    ) {
-                        DeliveryIcon(status, described = false)
-                        Spacer(Modifier.width(4.dp))
-                        Text(status.label)
-                    }
-                    else -> DeliveryIcon(status)
-                }
-            }
-        }
-        if (outgoing && picture != PictureSlot.None) beside()
-        Box {
-            IconButton(onClick = { menu = true }, Modifier.size(48.dp)) {
-                Icon(Icons.Default.MoreVert, actionsLabel(message))
-            }
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
-                if (message.attachment?.available == true) {
-                    DropdownMenuItem({ Text("Save file to...") }, { menu = false; onSave() })
-                }
-                if (canCancelFile(message)) {
-                    DropdownMenuItem({ Text("Cancel sending") }, { menu = false; onCancelFile() })
-                }
-                if (message.attachment == null) DropdownMenuItem({ Text("Copy message") }, {
-                    menu = false
-                    copyText(context, "Message", message.text)
-                })
-                if (retry) DropdownMenuItem({ Text("Retry") }, { menu = false; onRetry() }, enabled = sendAllowed)
-                DropdownMenuItem({ Text("Delete from this device") }, { menu = false; onDelete() })
-            }
-        }
-    }
-    if (failure && status != null) {
-        val refused = message.attachment?.refusal?.let { attachmentNote(message) }
-        val reason = refused ?: message.error?.let(::errorText) ?: if (status.mark == DeliveryMark.Unconfirmed) {
-            "No confirmation arrived in time. The message may or may not have been delivered."
-        } else {
-            "The message could not be sent."
-        }
-        AlertDialog(
-            onDismissRequest = { failure = false },
-            title = { Text(status.label) },
-            text = { Text(if (sendAllowed) reason else "$reason Restore the connection before retrying.") },
-            confirmButton = {
-                when {
-                    !sendAllowed -> TextButton(onClick = { failure = false; onRepair() }) { Text("Connection details") }
-                    retry -> TextButton(onClick = { failure = false; onRetry() }) { Text("Retry") }
-                }
-            },
-            dismissButton = { TextButton(onClick = { failure = false }) { Text("Close") } },
-        )
-    }
-}
-
 @Composable
 fun ComposerBar(
     text: String,
@@ -427,29 +325,86 @@ fun ComposerBar(
     onCancelReply: () -> Unit,
     onSend: () -> Unit,
     canAttach: Boolean = false,
-    onAttach: () -> Unit = {},
-    /** The attach button looks disabled but still handles taps (for example to explain why). */
+    onAttachPhoto: () -> Unit = {},
+    onAttachFile: () -> Unit = {},
+    /** The attach button looks disabled but still handles taps, to explain why. */
     attachDisabledButTappable: Boolean = false,
+    onAttachUnavailable: () -> Unit = {},
+    attachment: PendingAttachment? = null,
+    onRemoveAttachment: () -> Unit = {},
+    replyThumbnail: ImageBitmap? = null,
 ) {
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
         reply?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Replying to: ${it.take(80)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                replyThumbnail?.let { thumbnail ->
+                    Image(thumbnail, null, Modifier.padding(end = 8.dp).size(40.dp), contentScale = ContentScale.Crop)
+                }
+                val quoted = if (replyThumbnail != null) "photo" else it.take(80)
+                Text("Replying to: $quoted", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                 IconButton(onClick = onCancelReply, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Cancel reply") }
             }
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            IconButton(
-                onClick = onAttach,
-                Modifier.size(56.dp).alpha(if (attachDisabledButTappable) 0.38f else 1f),
-                enabled = canAttach || attachDisabledButTappable,
-            ) {
-                Icon(Icons.Default.AttachFile, "Attach a file")
+            var choosing by remember { mutableStateOf(false) }
+            Box {
+                IconButton(
+                    onClick = { if (attachDisabledButTappable) onAttachUnavailable() else choosing = true },
+                    Modifier.size(56.dp).alpha(if (attachDisabledButTappable) 0.38f else 1f),
+                    enabled = canAttach || attachDisabledButTappable,
+                ) {
+                    Icon(Icons.Default.AttachFile, "Attach a photo or file")
+                }
+                DropdownMenu(choosing, { choosing = false }) {
+                    DropdownMenuItem({ Text("Photo") }, { choosing = false; onAttachPhoto() })
+                    DropdownMenuItem({ Text("File") }, { choosing = false; onAttachFile() })
+                }
             }
-            OutlinedTextField(text, onText, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 6)
+            Surface(
+                Modifier.weight(1f), shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
+                Column {
+                    attachment?.let { AttachmentPreview(it, onRemoveAttachment) }
+                    TextField(
+                        text, onText, Modifier.fillMaxWidth(), placeholder = { Text("Message") }, maxLines = 6,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                        ),
+                    )
+                }
+            }
             IconButton(onClick = onSend, Modifier.size(56.dp), enabled = canSend) {
                 Icon(Icons.AutoMirrored.Filled.Send, "Send")
             }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Unit) {
+    val thumbnail by produceState<ImageBitmap?>(null, attachment.id, attachment.bytes) {
+        value = if (attachment.photo) attachment.bytes?.let { decodeImage(it, 256) } else null
+    }
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val picture = thumbnail
+            Box(Modifier.weight(1f)) {
+                when {
+                    picture != null -> Image(
+                        picture, "Photo to send", Modifier.height(96.dp).widthIn(max = 160.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                    attachment.bytes == null && attachment.error == null ->
+                        CircularProgressIndicator(Modifier.size(32.dp))
+                    else -> Text("${shortName(attachment.name)}, ${formatSize(attachment.size)}", maxLines = 3)
+                }
+            }
+            IconButton(onClick = onRemove, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Remove attachment") }
+        }
+        attachment.error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

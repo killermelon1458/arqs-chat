@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import java.io.ByteArrayInputStream
 import android.graphics.ImageDecoder
 import android.os.Build
 import androidx.compose.foundation.Image
@@ -185,12 +188,12 @@ fun InputStream.readBounded(limit: Int): ByteArray? {
 }
 
 /** Sampled decode so that a large picture cannot exhaust memory in the preview. */
-fun previewBitmap(bytes: ByteArray): Bitmap? {
+fun previewBitmap(bytes: ByteArray, maxSide: Int = 512): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
     // ImageDecoder applies the camera's rotation, which BitmapFactory ignores.
     if (Build.VERSION.SDK_INT >= 28) {
         return runCatching {
@@ -200,7 +203,29 @@ fun previewBitmap(bytes: ByteArray): Bitmap? {
             }
         }.getOrNull()
     }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    val bitmap = BitmapFactory.decodeByteArray(
+        bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
+    ) ?: return null
+    return upright(bitmap, bytes)
+}
+
+/** Android 8 has only BitmapFactory, so the camera's rotation is applied here. */
+private fun upright(bitmap: Bitmap, bytes: ByteArray): Bitmap {
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
+    }.getOrDefault(1)
+    val matrix = Matrix()
+    when (orientation) {
+        2 -> matrix.postScale(-1f, 1f)
+        3 -> matrix.postRotate(180f)
+        4 -> matrix.postScale(1f, -1f)
+        5 -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+        6 -> matrix.postRotate(90f)
+        7 -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+        8 -> matrix.postRotate(270f)
+        else -> return bitmap
+    }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
 /** Opens the system photo picker and returns a bounded, decodable image. Nothing is sent anywhere. */

@@ -51,7 +51,7 @@ class ChatUiTest {
     private fun bubble(message: Message, onRetry: () -> Unit = {}, sendAllowed: Boolean = true) {
         compose.setContent {
             ChatTheme(Appearance.Light, null) {
-                MessageBubble(message, false, sendAllowed, {}, {}, onRetry, {}, {})
+                MessageBubble(message, false, sendAllowed, onRetry, {}, {}, {})
             }
         }
     }
@@ -66,53 +66,15 @@ class ChatUiTest {
         }
     }
 
-    /** Compose offers Copy through its text context menu provider, which the platform toolbar normally backs. */
-    @Test fun messageTextSupportsPartialSelection() {
-        val body = "select part of this\nsecond line with Unicode \uD83D\uDE00"
-        var menu: TextContextMenuDataProvider? = null
-        val provider = object : TextContextMenuProvider {
-            override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
-                menu = dataProvider
-                awaitCancellation()
-            }
-        }
+    @Test fun messageActionsOpenByPressingAndHolding() {
+        var opened = false
         compose.setContent {
-            CompositionLocalProvider(LocalTextContextMenuToolbarProvider provides provider) {
-                ChatTheme(Appearance.Light, null) {
-                    MessageBubble(message(body, SendStatus.Settled, Evidence.Read), false, true, {}, {}, {}, {}, {})
-                }
+            ChatTheme(Appearance.Light, null) {
+                MessageBubble(message("hi", SendStatus.Settled, Evidence.PeerAccepted), false, true, {}, {}, {}, { opened = true })
             }
         }
-        // Android 8 creates a Handler inside this service, so it must be looked up on the main thread.
-        val clipboard = compose.runOnUiThread {
-            InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(ClipboardManager::class.java)
-        }
-        fun copied() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
-        compose.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("test", "")) }
-        compose.onNodeWithText(body).performTouchInput { longClick(Offset(8f, 8f)) }
-        compose.waitUntil(TIMEOUT_MILLIS) { menu != null }
-        compose.runOnUiThread {
-            val copy = menu!!.data().components.filterIsInstance<TextContextMenuItem>()
-                .single { it.key == TextContextMenuKeys.CopyKey }
-            copy.onClick(object : TextContextMenuSession {
-                override fun close() = Unit
-            })
-        }
-        compose.waitUntil(TIMEOUT_MILLIS) { !copied().isNullOrEmpty() }
-        val selected = compose.runOnUiThread { copied()!! }
-        assertTrue(body.contains(selected))
-        assertTrue(selected.length < body.length)
-        // Selecting must not open the message menu; selection and actions stay separate.
-        compose.onNodeWithText("Delete from this device").assertDoesNotExist()
-    }
-
-    @Test fun messageActionsAreOnALabelledButton() {
-        bubble(message("hi", SendStatus.Settled, Evidence.PeerAccepted))
-        compose.onNodeWithContentDescription("Actions for your message", substring = true).assertHasClickAction()
-            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
-        compose.onNodeWithText("Reply").assertExists()
-        compose.onNodeWithText("Copy message").assertExists()
-        compose.onNodeWithText("Delete from this device").assertExists()
+        compose.onNodeWithContentDescription("You: hi").performTouchInput { longClick() }
+        assertTrue(opened)
         compose.onNodeWithContentDescription("Delivered").assertExists()
     }
 

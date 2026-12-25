@@ -137,13 +137,17 @@ enum class FileLimitCause { PacketLimit, Memory, Storage }
 
 data class FileAllowance(val maxBytes: Long, val cause: FileLimitCause)
 
-/** [bytes] are sent unchanged. */
+/**
+ * [bytes] are sent unchanged. A [caption] is a separate text message placed directly before the file:
+ * both are admitted, or neither.
+ */
 class SendFile(
     val requestId: UUID,
     val conversation: ConversationId,
     val name: String,
     val mediaType: String,
     val bytes: ByteArray,
+    val caption: SendText? = null,
 )
 
 data class Draft(val text: String, val replyTo: MessageId?)

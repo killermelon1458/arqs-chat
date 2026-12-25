@@ -541,6 +541,28 @@ class RoomChatEngineTest {
         assertNull(bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
     }
 
+    @Test fun aCaptionAndItsFileAreQueuedTogetherOrNotAtAll() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        await { alice.engine.conversations.value.single().acceptsFiles }
+        val conversation = alice.engine.conversations.value.single().id
+        fun caption(text: String) = SendText(UUID.randomUUID(), conversation, text, null)
+        fun file(bytes: ByteArray, text: SendText) =
+            SendFile(UUID.randomUUID(), conversation, "p.png", "image/png", bytes, text)
+
+        // A refused file takes its text with it.
+        val tooLarge = ByteArray(2_000_000)
+        assertEquals(ErrorCode.Oversize, alice.engine.sendFile(file(tooLarge, caption("never"))).code())
+        // So does a text that cannot be queued: the file is not kept either.
+        val refused = file(byteArrayOf(1), caption(""))
+        assertTrue(alice.engine.sendFile(refused) is Admission.Rejected)
+
+        alice.engine.sendFile(file(byteArrayOf(9, 8, 7), caption("look"))).ok()
+        await { bob.messages().size == 2 }
+        val sent = alice.messages().sortedBy { it.order }
+        assertEquals(listOf("look", "p.png"), sent.map { it.text })
+        assertEquals(setOf("look", "p.png"), bob.messages().map { it.text }.toSet())
+    }
+
     @Test fun aPeerReusingOurMessageIdDoesNotShadowEitherFile() = runBlocking<Unit> {
         val (alice, bob) = connected()
         await { alice.engine.conversations.value.single().acceptsFiles }

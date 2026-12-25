@@ -268,7 +268,8 @@ class RoomChatEngine(
         }
         val outbound = runtime.outbound
         val file = SingleFile(action.requestId, name, type, Instant.ofEpochMilli(clock()), action.bytes)
-        val admitted: Admission<MessageId> = chat.inTransaction {
+        require(action.caption == null || action.caption?.conversation == action.conversation)
+        val admitted: Admission<MessageId> = try { chat.inTransaction {
             val peer = contact.activeIdentityId ?: return@inTransaction rejected(ErrorCode.RouteUnavailable)
             val local = deps.e2ee.fingerprintHex()
             val id = action.requestId.toString()
@@ -281,6 +282,11 @@ class RoomChatEngine(
                     rejected(ErrorCode.Invalid)
                 }
             }
+            // Admitted first so that it sorts first. A refusal of either rolls both back.
+            action.caption?.let {
+                val caption = outbound.send(it)
+                if (caption is Admission.Rejected) throw Refused(caption)
+            }
             val result = outbound.sendFile(action.conversation.value, action.requestId, name, FileFrame.encode(file))
             if (result is Admission.Accepted) {
                 // Our own copy, for display and saving; a failure here admits nothing.
@@ -291,11 +297,16 @@ class RoomChatEngine(
                     ),
                 )
             }
+            if (result is Admission.Rejected) throw Refused(result)
             result
+        } } catch (refused: Refused) {
+            refused.result
         }
         if (admitted is Admission.Accepted) runtime.onLocalChange()
         admitted
     }
+
+    private class Refused(val result: Admission<MessageId>) : RuntimeException()
 
     override suspend fun fileBytes(
         conversation: ConversationId,
