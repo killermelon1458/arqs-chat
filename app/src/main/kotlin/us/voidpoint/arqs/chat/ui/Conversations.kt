@@ -30,7 +30,7 @@ fun ConversationsScreen(model: AppViewModel) {
     Page(
         "ARQS Chat", null,
         actions = {
-            IconButton(onClick = { model.navigate(Screen.Settings) }) { Icon(Icons.Default.Settings, "Settings") }
+            IconButton(onClick = { model.navigate(Screen.Settings) }, Modifier.size(48.dp)) { Icon(Icons.Default.Settings, "Settings") }
         },
         bottomBar = {
             Row(

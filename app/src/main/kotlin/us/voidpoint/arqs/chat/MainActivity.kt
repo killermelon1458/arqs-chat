@@ -14,6 +14,7 @@ import us.voidpoint.arqs.chat.ui.ChatApp
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // FLAG_SECURE is intentionally not set; screenshot blocking is an open owner decision.
         enableEdgeToEdge()
         val application = application as ChatApplication
         val model = ViewModelProvider(this, viewModelFactory {

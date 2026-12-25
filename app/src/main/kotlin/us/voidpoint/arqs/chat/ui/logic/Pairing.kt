@@ -33,22 +33,34 @@ fun sourceDescription(source: PairingSource?) = when (source) {
     null -> "Unknown"
 }
 
+/**
+ * Stages as the pairing coordinator reports them: the responder approves in Review; the inviter approves in
+ * Response, once it has imported the response. Approval by either side gives Paired.
+ */
+fun awaitingApproval(view: PairingView) = when (view.role) {
+    PairingRole.Responder -> view.stage == PairingStage.Review
+    PairingRole.Initiator -> view.stage == PairingStage.Response
+}
+
+/** Still waiting on the inviter's side. An identity-only invitation is in the IdentityOnly stage. */
+fun outstandingInvitation(view: PairingView) = view.role == PairingRole.Initiator &&
+    view.stage in setOf(PairingStage.Invitation, PairingStage.IdentityOnly, PairingStage.Response)
+
 /** Nothing approves by itself. The engine, not the UI, judges whether a typed fingerprint matches. */
 fun canApprove(view: PairingView, method: Verification?, typed: String): Boolean =
-    view.stage == PairingStage.Review && view.review != null && view.fingerprint != null &&
+    awaitingApproval(view) && view.review != null && view.fingerprint != null &&
         method != null && method in methods(view.source) &&
         (method != Verification.IndependentFingerprint || typed.isNotBlank())
 
 enum class PairingPanel { Invitation, Review, ResponseQr, Outcome, Ended }
 
-fun panel(view: PairingView, reviewDismissed: Boolean, responseClosed: Boolean): PairingPanel = when (view.stage) {
-    PairingStage.Invitation -> PairingPanel.Invitation
-    PairingStage.Review ->
-        if (view.role == PairingRole.Initiator && reviewDismissed) PairingPanel.Invitation else PairingPanel.Review
-    PairingStage.Response ->
+fun panel(view: PairingView, reviewDismissed: Boolean, responseClosed: Boolean): PairingPanel = when {
+    view.stage == PairingStage.Expired || view.stage == PairingStage.Cancelled -> PairingPanel.Ended
+    view.stage == PairingStage.Paired ->
         if (view.role == PairingRole.Responder && !responseClosed) PairingPanel.ResponseQr else PairingPanel.Outcome
-    PairingStage.IdentityOnly, PairingStage.Paired -> PairingPanel.Outcome
-    PairingStage.Expired, PairingStage.Cancelled -> PairingPanel.Ended
+    view.role == PairingRole.Responder -> PairingPanel.Review
+    view.stage == PairingStage.Response && !reviewDismissed -> PairingPanel.Review
+    else -> PairingPanel.Invitation
 }
 
 data class RouteOptions(
@@ -61,27 +73,26 @@ data class RouteOptions(
 )
 
 /**
- * Discard is offered only while no route attempt has started. [attempted] is what this UI knows; any route state
- * other than Missing also proves an attempt.
+ * For a paired session. The view does not say whether a route attempt has started, and UI memory can be lost, so
+ * discard is offered only for identity-only pairings, which never attempt a route.
  */
-fun routeOptions(view: PairingView, attempted: Boolean): RouteOptions {
-    val started = attempted || view.route != Route.Missing
+fun routeOptions(view: PairingView): RouteOptions {
     val linked = view.route == Route.Active
-    val identityOnly = view.stage == PairingStage.IdentityOnly || view.mode == PairingMode.IdentityOnly
+    val identityOnly = view.mode == PairingMode.IdentityOnly
+    val pending = !identityOnly && view.route == Route.Pending
     val headline = when {
         linked -> "Identity approved and linked"
-        identityOnly -> "Identity approved, no link"
-        view.route == Route.Missing && !started -> "Identity approved, not linked"
-        else -> "Identity approved, link not confirmed"
+        pending -> "Identity approved, link not confirmed"
+        else -> "Identity approved, no link"
     }
     val remote = if (view.remoteCompletionKnown) "" else " This device cannot confirm that the other device finished."
     val detail = (if (linked) "Messages can be sent." else "Messages cannot be sent until a link is confirmed.") + remote
     return RouteOptions(
         headline, detail,
-        retry = !linked && !identityOnly,
-        keepIdentityOnly = !linked && !identityOnly,
-        discard = !linked && !identityOnly && !started,
-        removeContact = !linked && started && !identityOnly,
+        retry = pending,
+        keepIdentityOnly = pending,
+        discard = identityOnly && !linked,
+        removeContact = !linked,
     )
 }
 
@@ -97,7 +108,6 @@ suspend fun approveAndContinue(
     typed: String,
     replace: ContactId?,
     onResponse: (Admission<PairingBytes>) -> Unit,
-    onRouteAttempt: () -> Unit,
     onRouteResult: (Admission<OperationId>) -> Unit,
 ): Admission<OperationId> {
     val review = view.review ?: return Admission.Rejected(ChatError(ErrorCode.PairingMismatch, false, NextAction.None))
@@ -106,7 +116,6 @@ suspend fun approveAndContinue(
     if (result !is Admission.Accepted) return result
     if (view.role == PairingRole.Responder) onResponse(engine.exportPairing(view.id))
     if (view.mode != PairingMode.IdentityOnly) {
-        onRouteAttempt()
         routeScope.launch { onRouteResult(engine.submit(Command.RetryPairingRoute(view.id))) }
     }
     return result

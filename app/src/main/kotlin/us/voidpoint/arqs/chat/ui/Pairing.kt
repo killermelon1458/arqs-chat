@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -36,7 +37,6 @@ import us.voidpoint.arqs.chat.ui.logic.*
 fun NewChatScreen(model: AppViewModel) {
     val input = rememberPairingInput(model)
     var advanced by remember { mutableStateOf(false) }
-    val open = model.openPairing
     Page("New chat", model::back) { modifier ->
         Column(
             modifier.verticalScroll(rememberScrollState()).padding(20.dp),
@@ -47,13 +47,32 @@ fun NewChatScreen(model: AppViewModel) {
             WideButton("Scan invitation", onClick = input.scan)
             WideOutlinedButton("Paste pairing data", onClick = input.paste)
             WideOutlinedButton("Import pairing file", onClick = input.file)
-            if (open != null) WideOutlinedButton("Resume open pairing") { model.resumePairing(open) }
+            model.openPairings.asReversed().forEach { id -> ResumeButton(model, id) }
             TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced" else "Advanced") }
             if (advanced) {
                 WideOutlinedButton("Identity-only invitation") { model.startPairing(PairingMode.IdentityOnly) }
                 Note("Verifies identity without creating a link. Messages cannot be sent until a link exists.")
             }
         }
+    }
+}
+
+@Composable
+private fun ResumeButton(model: AppViewModel, id: SessionId) {
+    val load by remember(id) { model.engine.pairing(id) }.collectAsStateWithLifecycle(Load.Loading)
+    val view = (load as? Load.Data)?.value ?: return
+    val label = resumeLabel(view) ?: return
+    WideOutlinedButton(label) { model.resumePairing(id) }
+}
+
+fun resumeLabel(view: PairingView): String? {
+    val who = view.displayHint?.let { " ($it)" }.orEmpty()
+    return when (panel(view, reviewDismissed = false, responseClosed = false)) {
+        PairingPanel.Invitation -> "Resume invitation"
+        PairingPanel.Review -> "Resume review$who"
+        PairingPanel.ResponseQr -> "Show pairing response again$who"
+        PairingPanel.Outcome -> "Pairing status$who"
+        PairingPanel.Ended -> null
     }
 }
 
@@ -95,9 +114,9 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
             TextButton(onClick = { model.cancelPairing(view.id) }) { Text("Cancel pairing") }
         }
         PairingPanel.Review -> PairingReview(
-            view, state.method, state.typed, state.busy,
-            onMethod = { state.method = it },
-            onTyped = { state.typed = it },
+            view, state.method(view.review), state.typed(view.review), state.busy,
+            onMethod = { state.choose(view.review, it) },
+            onTyped = { state.type(view.review, it) },
             onApprove = { model.approve(view) },
             onDecline = {
                 if (view.role == PairingRole.Responder) {
@@ -115,7 +134,7 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
         }
         PairingPanel.Outcome -> {
             RouteStatus(
-                routeOptions(view, state.routeAttempted),
+                routeOptions(view),
                 onRetry = { model.retryRoute(view.id) },
                 onKeep = { model.submit(Command.KeepIdentityOnly(view.id)) },
                 onDiscard = { model.submit(Command.DiscardPending(view.id)) { model.finishPairing(view.id) } },
@@ -127,7 +146,7 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
                     }
                 },
             )
-            if (view.role == PairingRole.Responder && view.stage == PairingStage.Response) {
+            if (view.role == PairingRole.Responder && view.stage == PairingStage.Paired) {
                 WideOutlinedButton("Show response QR again") {
                     state.responseClosed = false
                     model.export(view.id)
@@ -165,7 +184,7 @@ private fun Artifact(model: AppViewModel, view: PairingView, state: PairingUiSta
         if (uri == null || bytes == null) return@rememberLauncherForActivityResult
         scope.launch {
             val written = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) } }
+                runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) } }
             }
             model.message = if (written.isSuccess) "Pairing file saved." else "The file could not be saved."
         }
@@ -175,8 +194,14 @@ private fun Artifact(model: AppViewModel, view: PairingView, state: PairingUiSta
     when {
         exported != null -> {
             val text = remember(exported) { exported.copyBytes().toString(Charsets.UTF_8) }
-            val bitmap = remember(text) { pairingQr(text)?.asImageBitmap() }
-            if (bitmap != null) {
+            // Encoded off the main thread. An empty result means encoding is still running.
+            val encoded by produceState<Result<ImageBitmap?>?>(null, text) {
+                value = withContext(Dispatchers.Default) { Result.success(pairingQr(text)?.asImageBitmap()) }
+            }
+            val bitmap = encoded?.getOrNull()
+            if (encoded == null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else if (bitmap != null) {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Image(
                         bitmap, if (response) "Response QR code" else "Invitation QR code",

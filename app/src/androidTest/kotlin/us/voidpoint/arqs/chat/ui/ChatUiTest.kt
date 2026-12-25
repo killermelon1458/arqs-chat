@@ -8,15 +8,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.TextToolbar
-import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +29,10 @@ import us.voidpoint.arqs.chat.ui.logic.routeOptions
 
 class ChatUiTest {
     @get:Rule val compose = createComposeRule()
+
+    private companion object {
+        const val TIMEOUT_MILLIS = 10_000L
+    }
 
     private fun message(text: String, status: SendStatus, evidence: Evidence, retryable: Boolean = false) = Message(
         MessageId(UUID(0, 1)), Direction.Outgoing, text, 1, Instant.EPOCH, null, evidence, status, retryable,
@@ -60,42 +68,37 @@ class ChatUiTest {
         }
     }
 
+    /** Compose offers Copy through its text context menu provider, which the platform toolbar normally backs. */
     @Test fun messageTextSupportsPartialSelection() {
         val body = "select part of this\nsecond line with Unicode \uD83D\uDE00"
-        var copy: (() -> Unit)? = null
-        val toolbar = object : TextToolbar {
-            override var status = TextToolbarStatus.Hidden
-            override fun showMenu(
-                rect: Rect,
-                onCopyRequested: (() -> Unit)?,
-                onPasteRequested: (() -> Unit)?,
-                onCutRequested: (() -> Unit)?,
-                onSelectAllRequested: (() -> Unit)?,
-            ) {
-                status = TextToolbarStatus.Shown
-                copy = onCopyRequested
-            }
-            override fun hide() {
-                status = TextToolbarStatus.Hidden
+        var menu: TextContextMenuDataProvider? = null
+        val provider = object : TextContextMenuProvider {
+            override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+                menu = dataProvider
+                awaitCancellation()
             }
         }
         compose.setContent {
-            CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+            CompositionLocalProvider(LocalTextContextMenuToolbarProvider provides provider) {
                 ChatTheme(Appearance.Light, null) {
                     MessageBubble(message(body, SendStatus.Settled, Evidence.Read), false, true, {}, {}, {}, {}, {})
                 }
             }
         }
-        compose.onNodeWithText(body).performTouchInput { longClick(Offset(8f, 8f)) }
-        compose.waitUntil { copy != null }
         val clipboard = InstrumentationRegistry.getInstrumentation().targetContext
             .getSystemService(ClipboardManager::class.java)
         fun copied() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        compose.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("test", "")) }
+        compose.onNodeWithText(body).performTouchInput { longClick(Offset(8f, 8f)) }
+        compose.waitUntil(TIMEOUT_MILLIS) { menu != null }
         compose.runOnUiThread {
-            clipboard.setPrimaryClip(ClipData.newPlainText("test", ""))
-            copy!!.invoke()
+            val copy = menu!!.data().components.filterIsInstance<TextContextMenuItem>()
+                .single { it.key == TextContextMenuKeys.CopyKey }
+            copy.onClick(object : TextContextMenuSession {
+                override fun close() = Unit
+            })
         }
-        compose.waitUntil { !copied().isNullOrEmpty() }
+        compose.waitUntil(TIMEOUT_MILLIS) { !copied().isNullOrEmpty() }
         val selected = compose.runOnUiThread { copied()!! }
         assertTrue(body.contains(selected))
         assertTrue(selected.length < body.length)
@@ -105,12 +108,24 @@ class ChatUiTest {
 
     @Test fun messageActionsAreOnALabelledButton() {
         bubble(message("hi", SendStatus.Settled, Evidence.PeerAccepted))
-        compose.onNodeWithContentDescription("Message actions").assertHasClickAction()
-            .assertWidthIsAtLeast(androidx.compose.ui.unit.Dp(48f)).performClick()
+        compose.onNodeWithContentDescription("Actions for your message", substring = true).assertHasClickAction()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Reply").assertExists()
         compose.onNodeWithText("Copy message").assertExists()
         compose.onNodeWithText("Delete from this device").assertExists()
         compose.onNodeWithContentDescription("Delivered").assertExists()
+    }
+
+    @Test fun composerButtonsAreLargeEnough() {
+        compose.setContent { ComposerBar("draft", "quoted", true, {}, {}, {}) }
+        listOf("Send", "Cancel reply").forEach {
+            compose.onNodeWithContentDescription(it).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
+    }
+
+    @Test fun backButtonIsLargeEnough() {
+        compose.setContent { BackButton {} }
+        compose.onNodeWithContentDescription("Back").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
     }
 
     @Test fun failedMessageExplainsAndRetries() {
@@ -150,7 +165,7 @@ class ChatUiTest {
 
     @Test fun inviterDismissKeepsTheInvitation() {
         var dismissed = false
-        review(view(PairingSource.Camera, PairingRole.Initiator), onDecline = { dismissed = true })
+        review(view(PairingSource.Camera, PairingRole.Initiator, PairingStage.Response), onDecline = { dismissed = true })
         compose.onNodeWithText("Decline").assertDoesNotExist()
         compose.onNodeWithText("Dismiss (keep my invitation)").performScrollTo().performClick()
         assertTrue(dismissed)
@@ -160,7 +175,7 @@ class ChatUiTest {
         compose.setContent {
             ChatTheme(Appearance.Dark, null) {
                 RouteStatus(
-                    routeOptions(view(PairingSource.Camera, stage = PairingStage.Paired, route = Route.Pending), false),
+                    routeOptions(view(PairingSource.Camera, stage = PairingStage.Paired, route = Route.Pending)),
                     {}, {}, {}, {},
                 )
             }

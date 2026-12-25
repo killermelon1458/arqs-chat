@@ -4,6 +4,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -61,50 +62,57 @@ class PairingLogicTest {
         assertFalse(canApprove(view(stage = PairingStage.Expired), Verification.TrustedChannel, ""))
     }
 
-    @Test fun discardOnlyBeforeARouteAttempt() {
-        val before = routeOptions(view(PairingStage.Paired), attempted = false)
-        assertTrue(before.discard)
-        assertFalse(before.removeContact)
-        listOf(
-            routeOptions(view(PairingStage.Paired), attempted = true),
-            routeOptions(view(PairingStage.Paired, route = Route.Pending), attempted = false),
-        ).forEach {
-            assertFalse(it.discard)
-            assertTrue(it.removeContact)
-            assertTrue(it.keepIdentityOnly)
-            assertTrue(it.headline.contains("not confirmed"))
+    @Test fun eachRoleApprovesInItsOwnStage() {
+        PairingStage.entries.forEach { stage ->
+            assertEquals(stage == PairingStage.Review, canApprove(view(stage), Verification.TrustedChannel, ""))
+            assertEquals(
+                stage == PairingStage.Response,
+                canApprove(view(stage, PairingRole.Initiator), Verification.TrustedChannel, ""),
+            )
         }
     }
 
+    @Test fun discardNeverDependsOnUiMemory() {
+        Route.entries.forEach { assertFalse(routeOptions(view(PairingStage.Paired, route = it)).discard) }
+        val pending = routeOptions(view(PairingStage.Paired, route = Route.Pending))
+        assertTrue(pending.retry && pending.keepIdentityOnly && pending.removeContact)
+        assertTrue(pending.headline.contains("not confirmed"))
+        assertFalse(routeOptions(view(PairingStage.Paired)).retry)
+    }
+
     @Test fun linkedAndIdentityOnlyOutcomes() {
-        val linked = routeOptions(view(PairingStage.Paired, route = Route.Active), true)
+        val linked = routeOptions(view(PairingStage.Paired, route = Route.Active))
         assertFalse(linked.retry || linked.discard || linked.removeContact)
-        val identity = routeOptions(view(PairingStage.IdentityOnly, mode = PairingMode.IdentityOnly), false)
-        assertFalse(identity.retry || identity.discard)
+        val identity = routeOptions(view(PairingStage.Paired, mode = PairingMode.IdentityOnly))
+        assertFalse(identity.retry)
+        assertTrue(identity.discard)
         assertTrue(identity.detail.contains("cannot confirm"))
     }
 
-    @Test fun panelsKeepTheInvitationOnDismissAndShowTheResponse() {
-        val inviter = view(role = PairingRole.Initiator)
-        assertEquals(PairingPanel.Review, panel(inviter, false, false))
-        assertEquals(PairingPanel.Invitation, panel(inviter, true, false))
-        assertEquals(PairingPanel.ResponseQr, panel(view(PairingStage.Response), false, false))
-        assertEquals(PairingPanel.Outcome, panel(view(PairingStage.Response), false, true))
+    @Test fun panelsFollowTheCoordinatorStages() {
+        fun inviter(stage: PairingStage) = view(stage, PairingRole.Initiator)
+        assertEquals(PairingPanel.Invitation, panel(inviter(PairingStage.Invitation), false, false))
+        assertEquals(PairingPanel.Invitation, panel(inviter(PairingStage.IdentityOnly), false, false))
+        assertEquals(PairingPanel.Review, panel(inviter(PairingStage.Response), false, false))
+        assertEquals(PairingPanel.Invitation, panel(inviter(PairingStage.Response), true, false))
+        assertEquals(PairingPanel.Outcome, panel(inviter(PairingStage.Paired), false, false))
+        assertEquals(PairingPanel.Review, panel(view(PairingStage.Review), false, false))
+        assertEquals(PairingPanel.ResponseQr, panel(view(PairingStage.Paired), false, false))
+        assertEquals(PairingPanel.Outcome, panel(view(PairingStage.Paired), false, true))
         assertEquals(PairingPanel.Ended, panel(view(PairingStage.Cancelled), false, false))
     }
 
     @Test fun responseIsExportedWithoutWaitingForTheRoute() = runTest {
         val engine = RecordingEngine()
         var exported = false
-        var attempted = false
         var finished = false
         approveAndContinue(
             engine, backgroundScope, view(), Verification.TrustedChannel, "ignored", null,
-            { exported = true }, { attempted = true }, { finished = true },
+            { exported = true }, { finished = true },
         )
-        advanceUntilIdle()
+        runCurrent() // The route attempt is in the background scope, which advanceUntilIdle does not wait for.
         assertTrue(exported)
-        assertTrue(attempted)
+        assertEquals("RetryPairingRoute", engine.calls[2])
         assertFalse(finished)
         assertEquals("ApprovePairing", engine.calls[0])
         assertEquals("export", engine.calls[1])
@@ -114,7 +122,7 @@ class PairingLogicTest {
     @Test fun typedFingerprintIsPassedUnchanged() = runTest {
         val engine = RecordingEngine()
         approveAndContinue(
-            engine, backgroundScope, view(), Verification.IndependentFingerprint, "ab-cd", null, {}, {}, {},
+            engine, backgroundScope, view(), Verification.IndependentFingerprint, "ab-cd", null, {}, {},
         )
         assertEquals("ab-cd", engine.approved!!.matchedFingerprint)
     }
@@ -124,7 +132,7 @@ class PairingLogicTest {
         val engine = RecordingEngine(rejected)
         val result = approveAndContinue(
             engine, backgroundScope, view(), Verification.TrustedChannel, "", null,
-            { fail("exported") }, { fail("route") }, {},
+            { fail("exported") }, { fail("route") },
         )
         advanceUntilIdle()
         assertEquals(rejected, result)

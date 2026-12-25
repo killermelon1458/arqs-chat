@@ -62,7 +62,7 @@ fun Page(
 
 @Composable
 fun BackButton(onBack: () -> Unit) {
-    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+    IconButton(onClick = onBack, Modifier.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
 }
 
 @Composable
@@ -156,7 +156,7 @@ fun previewBitmap(bytes: ByteArray): Bitmap? {
 
 /** Opens the system photo picker and returns a bounded, decodable image. Nothing is sent anywhere. */
 @Composable
-fun rememberPicturePicker(onPicked: (AvatarInput, ByteArray) -> Unit, onProblem: (String) -> Unit): () -> Unit {
+fun rememberPicturePicker(onPicked: (AvatarInput, Bitmap) -> Unit, onProblem: (String) -> Unit): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -166,11 +166,13 @@ fun rememberPicturePicker(onPicked: (AvatarInput, ByteArray) -> Unit, onProblem:
                 runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBounded(MAX_AVATAR_BYTES) } }
             }
             val data = bytes.getOrNull()
+            val preview = data?.takeIf { it.isNotEmpty() }
+                ?.let { withContext(Dispatchers.Default) { previewBitmap(it) } }
             when {
                 bytes.isFailure -> onProblem("That picture could not be read.")
                 data == null -> onProblem("That picture is larger than 8 MB.")
-                data.isEmpty() || previewBitmap(data) == null -> onProblem("That picture format is not supported.")
-                else -> onPicked(AvatarInput(data), data)
+                preview == null -> onProblem("That picture format is not supported.")
+                else -> onPicked(AvatarInput(data), preview)
             }
         }
     }

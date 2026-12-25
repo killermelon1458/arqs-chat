@@ -98,7 +98,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 },
                 navigationIcon = { BackButton(model::back) },
                 actions = {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Chat options") }
+                    IconButton(onClick = { menu = true }, Modifier.size(48.dp)) { Icon(Icons.Default.MoreVert, "Chat options") }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("Contact details") }, {
                             menu = false
@@ -216,7 +216,7 @@ private fun DaySeparator(at: Instant) {
 }
 
 @Composable
-fun DeliveryIcon(delivery: Delivery) {
+fun DeliveryIcon(delivery: Delivery, described: Boolean = true) {
     val icon = when (delivery.mark) {
         DeliveryMark.Pending -> Icons.Default.Schedule
         DeliveryMark.Sent -> Icons.Default.Check
@@ -229,7 +229,15 @@ fun DeliveryIcon(delivery: Delivery) {
         DeliveryMark.Failed -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Icon(icon, delivery.label, Modifier.size(18.dp), tint = tint)
+    // Undescribed where the same words are visible beside it, so they are read once.
+    Icon(icon, delivery.label.takeIf { described }, Modifier.size(18.dp), tint = tint)
+}
+
+/** Distinct per message, so that a screen reader does not list identical buttons. */
+fun actionsLabel(message: Message): String {
+    val whose = if (message.direction == Direction.Outgoing) "your" else "received"
+    val at = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(message.timestamp.atZone(ZoneId.systemDefault()))
+    return "Actions for $whose message at $at: ${message.text.take(30)}"
 }
 
 /**
@@ -300,8 +308,10 @@ fun MessageBubble(
                 )
                 when (status?.mark) {
                     null -> Unit
-                    DeliveryMark.Failed, DeliveryMark.Unconfirmed -> TextButton(onClick = { failure = true }) {
-                        DeliveryIcon(status)
+                    DeliveryMark.Failed, DeliveryMark.Unconfirmed -> TextButton(
+                        onClick = { failure = true }, Modifier.heightIn(min = 48.dp),
+                    ) {
+                        DeliveryIcon(status, described = false)
                         Spacer(Modifier.width(4.dp))
                         Text(status.label)
                     }
@@ -310,7 +320,9 @@ fun MessageBubble(
             }
         }
         Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Message actions") }
+            IconButton(onClick = { menu = true }, Modifier.size(48.dp)) {
+                Icon(Icons.Default.MoreVert, actionsLabel(message))
+            }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
                 DropdownMenuItem({ Text("Copy message") }, {
@@ -356,7 +368,7 @@ fun ComposerBar(
         reply?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Replying to: ${it.take(80)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                IconButton(onClick = onCancelReply) { Icon(Icons.Default.Close, "Cancel reply") }
+                IconButton(onClick = onCancelReply, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Cancel reply") }
             }
         }
         Row(verticalAlignment = Alignment.Bottom) {

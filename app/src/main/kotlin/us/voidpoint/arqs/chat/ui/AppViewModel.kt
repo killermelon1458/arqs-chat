@@ -23,15 +23,36 @@ class Composer(text: String, replyTo: MessageId?) {
 
 /** Pairing UI state. Kept in memory only, so rotation preserves it and nothing is written to saved state. */
 class PairingUiState {
-    var method by mutableStateOf<Verification?>(null)
-    var typed by mutableStateOf("")
+    private var choiceFor by mutableStateOf<ReviewHandle?>(null)
+    private var chosen by mutableStateOf<Verification?>(null)
+    private var entered by mutableStateOf("")
     var exported by mutableStateOf<PairingBytes?>(null)
     var exportError by mutableStateOf<ChatError?>(null)
     var dismissedReview by mutableStateOf<ReviewHandle?>(null)
     var responseClosed by mutableStateOf(false)
-    var routeAttempted by mutableStateOf(false)
     var replacement by mutableStateOf<List<ContactView>?>(null)
     var busy by mutableStateOf(false)
+
+    /** A choice and a typed value count only for the exact review they were made on. */
+    fun method(review: ReviewHandle?) = chosen.takeIf { review == choiceFor }
+    fun typed(review: ReviewHandle?) = if (review == choiceFor) entered else ""
+
+    fun choose(review: ReviewHandle?, method: Verification) {
+        reset(review)
+        chosen = method
+    }
+
+    fun type(review: ReviewHandle?, value: String) {
+        reset(review)
+        entered = value
+    }
+
+    private fun reset(review: ReviewHandle?) {
+        if (review == choiceFor) return
+        choiceFor = review
+        chosen = null
+        entered = ""
+    }
 }
 
 class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
@@ -46,8 +67,10 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     private val composers = mutableMapOf<ConversationId, Composer>()
     private val pairings = mutableStateMapOf<SessionId, PairingUiState>()
 
-    /** The last invitation shown, offered again from New chat until it is cancelled or finished. */
-    var openPairing by mutableStateOf(saved.get<String>(OPEN)?.let { SessionId(UUID.fromString(it)) })
+    /** Unfinished or just finished pairings, offered again from New chat. */
+    var openPairings by mutableStateOf(
+        saved.get<ArrayList<String>>(OPEN).orEmpty().map { SessionId(UUID.fromString(it)) },
+    )
         private set
 
     fun navigate(target: Screen) = update(stack + target)
@@ -62,10 +85,14 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         saved[STACK] = ArrayList(next.map(::encode))
     }
 
-    private fun remember(session: SessionId?) {
-        openPairing = session
-        saved[OPEN] = session?.value?.toString()
+    private fun setOpen(next: List<SessionId>) {
+        openPairings = next
+        saved[OPEN] = ArrayList(next.map { it.value.toString() })
     }
+
+    private fun remember(session: SessionId) = setOpen(openPairings - session + session)
+
+    private fun forget(session: SessionId) = setOpen(openPairings - session)
 
     fun report(error: ChatError) {
         message = errorText(error)
@@ -118,7 +145,10 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                 when (val result = engine.send(action)) {
                     is Admission.Accepted -> {
                         composer.pending = null
-                        edit(id, "", null)
+                        // Keep whatever was typed while the send was in flight.
+                        val rest = composer.text.removePrefix(action.text)
+                        val reply = composer.replyTo.takeIf { it != action.replyTo }
+                        edit(id, rest, reply)
                     }
                     // The draft stays for correction or a later attempt.
                     is Admission.Rejected -> report(result.error)
@@ -134,11 +164,13 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     fun startPairing(mode: PairingMode) {
         viewModelScope.launch {
             // Only one invitation is left outstanding by this UI.
-            openPairing?.let { old ->
+            openPairings.forEach { old ->
                 val view = (engine.pairing(old).first { it !is Load.Loading } as? Load.Data)?.value
-                val outstanding = view?.role == PairingRole.Initiator &&
-                    (view.stage == PairingStage.Invitation || view.stage == PairingStage.Review)
-                if (outstanding) engine.submit(Command.CancelPairing(old))
+                if (view != null && outstandingInvitation(view) &&
+                    engine.submit(Command.CancelPairing(old)) is Admission.Accepted
+                ) {
+                    forget(old)
+                }
             }
             when (val result = engine.submit(Command.StartPairing(mode, null))) {
                 is Admission.Accepted -> {
@@ -177,8 +209,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
             when (val result = engine.importPairing(PairingBytes(bytes), source)) {
                 is Admission.Accepted -> {
                     val state = pairingState(result.value)
-                    state.method = null
-                    state.typed = ""
+                    remember(result.value)
                     state.dismissedReview = null
                     if (screen != Screen.Pairing(result.value)) navigate(Screen.Pairing(result.value))
                 }
@@ -189,15 +220,14 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     fun approve(view: PairingView, replace: ContactId? = null) {
         val state = pairingState(view.id)
-        val method = state.method ?: return
+        val method = state.method(view.review) ?: return
         if (state.busy) return
         state.busy = true
         viewModelScope.launch {
             try {
                 val result = approveAndContinue(
-                    engine, viewModelScope, view, method, state.typed, replace,
+                    engine, viewModelScope, view, method, state.typed(view.review), replace,
                     onResponse = { exported(state, it) },
-                    onRouteAttempt = { state.routeAttempted = true },
                     onRouteResult = { if (it is Admission.Rejected) report(it.error) },
                 )
                 state.replacement = null
@@ -214,10 +244,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         }
     }
 
-    fun retryRoute(id: SessionId) {
-        pairingState(id).routeAttempted = true
-        submit(Command.RetryPairingRoute(id))
-    }
+    fun retryRoute(id: SessionId) = submit(Command.RetryPairingRoute(id))
 
     /** Inviter-side dismissal: deliberately no engine call, so the invitation stays valid. */
     fun dismissReview(view: PairingView) {
@@ -229,7 +256,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     fun finishPairing(id: SessionId) {
         pairings.remove(id)
-        if (openPairing == id) remember(null)
+        forget(id)
         back()
     }
 
@@ -248,7 +275,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     companion object {
         private const val STACK = "stack"
-        private const val OPEN = "openPairing"
+        private const val OPEN = "openPairings"
         const val MAX_ARTIFACT_BYTES = 16_384
     }
 }

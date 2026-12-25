@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat.ui
 
 import android.Manifest
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,9 +30,9 @@ const val DEFAULT_SERVER = "https://arqs.voidpoint.us"
 fun OnboardingScreen(model: AppViewModel, installation: Installation) {
     var name by rememberSaveable { mutableStateOf(installation.displayName.orEmpty()) }
     var server by rememberSaveable { mutableStateOf(installation.serverOrigin ?: DEFAULT_SERVER) }
-    var picture by remember { mutableStateOf<Pair<AvatarInput, ByteArray>?>(null) }
+    var picture by remember { mutableStateOf<Pair<AvatarInput, Bitmap>?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val pick = rememberPicturePicker({ input, bytes -> picture = input to bytes }, { model.message = it })
+    val pick = rememberPicturePicker({ input, preview -> picture = input to preview }, { model.message = it })
     val origin = httpsOrigin(server)
 
     fun setUp() {
@@ -60,9 +61,9 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         OutlinedTextField(
             name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Display name (required)") }, singleLine = true,
         )
-        picture?.let { (_, bytes) ->
-            val bitmap = remember(bytes) { previewBitmap(bytes)?.asImageBitmap() }
-            bitmap?.let { Image(it, "Your chosen picture", Modifier.size(96.dp), contentScale = ContentScale.Crop) }
+        picture?.let { (_, preview) ->
+            val bitmap = remember(preview) { preview.asImageBitmap() }
+            Image(bitmap, "Your chosen picture", Modifier.size(96.dp), contentScale = ContentScale.Crop)
         }
         WideOutlinedButton("Choose a picture (optional)", onClick = pick)
         Note("The picture stays on this device and is not shared.")

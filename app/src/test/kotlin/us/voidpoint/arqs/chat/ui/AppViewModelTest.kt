@@ -1,6 +1,8 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.lifecycle.SavedStateHandle
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -10,6 +12,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.fake.DemoEngine
 import us.voidpoint.arqs.chat.ui.logic.*
 
 private val conversation = ConversationId(UUID(0, 1))
@@ -126,5 +129,116 @@ class AppViewModelTest {
         val all = pagedHistory(engine, conversation, 5).first()
         assertEquals(121, all.messages.size)
         assertFalse(all.older)
+    }
+
+    private fun invitation() =
+        PairingBytes("FAKE-PAIRING-invitation-Combined-${UUID.randomUUID()}".toByteArray())
+
+    private suspend fun AppViewModel.view(id: SessionId) = (engine.pairing(id).first() as Load.Data).value
+
+    @Test fun responderApprovalExportsTheResponseAndTriesTheRoute() = runTest(dispatcher) {
+        val model = AppViewModel(DemoEngine())
+        model.import(invitation().copyBytes(), PairingSource.Camera)
+        advanceUntilIdle()
+        val id = (model.screen as Screen.Pairing).session
+        val review = model.view(id)
+        model.approve(review)
+        advanceUntilIdle()
+        assertNull(model.pairingState(id).exported)
+        model.pairingState(id).choose(review.review, Verification.InPerson)
+        model.approve(review)
+        advanceUntilIdle()
+        assertEquals(PairingStage.Paired, model.view(id).stage)
+        assertNotNull(model.pairingState(id).exported)
+        assertNull(model.message)
+    }
+
+    @Test fun inviterApprovesTheImportedResponse() = runTest(dispatcher) {
+        val model = AppViewModel(DemoEngine())
+        model.startPairing(PairingMode.Combined)
+        advanceUntilIdle()
+        val id = (model.screen as Screen.Pairing).session
+        model.import("FAKE-PAIRING-response-Combined-x".toByteArray(), PairingSource.Camera)
+        advanceUntilIdle()
+        val review = model.view(id)
+        assertEquals(PairingStage.Response, review.stage)
+        model.pairingState(id).choose(review.review, Verification.TrustedChannel)
+        model.approve(review)
+        advanceUntilIdle()
+        assertEquals(PairingStage.Paired, model.view(id).stage)
+    }
+
+    @Test fun startingAgainCancelsAnInvitationAwaitingReview() = runTest(dispatcher) {
+        val model = AppViewModel(DemoEngine())
+        model.startPairing(PairingMode.IdentityOnly)
+        advanceUntilIdle()
+        val first = model.openPairings.single()
+        model.import("FAKE-PAIRING-response-IdentityOnly-x".toByteArray(), PairingSource.Camera)
+        advanceUntilIdle()
+        model.startPairing(PairingMode.Combined)
+        advanceUntilIdle()
+        assertEquals(PairingStage.Cancelled, model.view(first).stage)
+        assertEquals(1, model.openPairings.size)
+    }
+
+    @Test fun pairingsAndNavigationSurviveRecreation() = runTest(dispatcher) {
+        val engine = DemoEngine()
+        val saved = SavedStateHandle()
+        val model = AppViewModel(engine, saved)
+        model.startPairing(PairingMode.Combined)
+        advanceUntilIdle()
+        model.back()
+        model.import(invitation().copyBytes(), PairingSource.Camera)
+        advanceUntilIdle()
+        val responding = (model.screen as Screen.Pairing).session
+        model.closePairing(responding)
+        advanceUntilIdle()
+        model.navigate(Screen.NewChat)
+
+        val recreated = AppViewModel(engine, saved)
+        assertEquals(Screen.NewChat, recreated.screen)
+        assertEquals(2, recreated.openPairings.size)
+        assertTrue(responding in recreated.openPairings)
+        assertEquals("Resume review (Fake peer)", resumeLabel(recreated.view(responding)))
+        // Nothing approved is remembered: the choice must be made again.
+        assertNull(recreated.pairingState(responding).method(recreated.view(responding).review))
+    }
+
+    @Test fun aChoiceBelongsToTheReviewItWasMadeOn() {
+        val state = PairingUiState()
+        val first = ReviewHandle(UUID(0, 1))
+        val second = ReviewHandle(UUID(0, 2))
+        state.choose(first, Verification.IndependentFingerprint)
+        state.type(first, "abcd")
+        assertNull(state.method(second))
+        assertEquals("", state.typed(second))
+        state.choose(second, Verification.TrustedChannel)
+        assertEquals("", state.typed(second))
+        assertNull(state.method(first))
+    }
+
+    @Test fun textTypedDuringASendIsKept() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val base = scenario()
+        val engine = object : ChatEngine by base {
+            override suspend fun send(action: SendText): Admission<MessageId> {
+                gate.await()
+                return base.send(action)
+            }
+        }
+        val model = AppViewModel(engine)
+        model.edit(conversation, "first", null)
+        model.send(conversation)
+        advanceUntilIdle()
+        model.edit(conversation, "first and more", null)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(" and more", model.composer(conversation).text)
+
+        model.edit(conversation, "one", null)
+        model.send(conversation)
+        model.edit(conversation, "something else", null)
+        advanceUntilIdle()
+        assertEquals("something else", model.composer(conversation).text)
     }
 }

@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.ui.logic.awaitingApproval
+import us.voidpoint.arqs.chat.ui.logic.outstandingInvitation
 
 /**
  * FAKE engine for UI development only. Nothing here touches a network, a key or a database, and no
@@ -20,28 +22,43 @@ class DemoEngine private constructor(private val base: ScenarioEngine) : ChatEng
     private val views = mutableMapOf<SessionId, PairingView>()
     override val installation = setup.asStateFlow()
 
+    private val imports = mutableMapOf<String, SessionId>()
+
+    // Pairing stages, route values and refusals follow the pairing coordinator.
     override suspend fun exportPairing(id: SessionId): Admission<PairingBytes> {
         val view = views[id] ?: return rejected(ErrorCode.Invalid)
-        val kind = if (view.role == PairingRole.Responder) "response" else "invitation"
-        return Admission.Accepted(PairingBytes("$PREFIX$kind-${id.value}".toByteArray()))
+        if (view.stage == PairingStage.Cancelled || view.stage == PairingStage.Expired) {
+            return rejected(ErrorCode.Cancelled)
+        }
+        val responder = view.role == PairingRole.Responder
+        if (responder && view.stage != PairingStage.Paired) return rejected(ErrorCode.VerificationRequired)
+        val kind = if (responder) "response" else "invitation"
+        return Admission.Accepted(PairingBytes("$PREFIX$kind-${view.mode.name}-${id.value}".toByteArray()))
     }
 
     override suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId> {
         val text = input.copyBytes().toString(Charsets.UTF_8)
         if (!text.startsWith(PREFIX)) return rejected(ErrorCode.Invalid)
-        val waiting = views.values.lastOrNull {
-            it.role == PairingRole.Initiator && it.stage == PairingStage.Invitation
-        }
-        val id = if (text.startsWith("${PREFIX}response") && waiting != null) waiting.id else SessionId(UUID.randomUUID())
-        val role = if (id == waiting?.id) PairingRole.Initiator else PairingRole.Responder
-        publish(
+        imports[text]?.let { if (views[it]?.stage != PairingStage.Cancelled) return Admission.Accepted(it) }
+        val parts = text.removePrefix(PREFIX).split('-')
+        val mode = PairingMode.entries.find { it.name == parts.getOrNull(1) } ?: return rejected(ErrorCode.Invalid)
+        val view = if (parts[0] == "response") {
+            val waiting = views.values.lastOrNull { it.mode == mode && outstandingInvitation(it) }
+                ?: return rejected(ErrorCode.PairingMismatch)
+            waiting.copy(
+                stage = PairingStage.Response, fingerprint = FINGERPRINT, source = source,
+                review = ReviewHandle(UUID.randomUUID()), displayHint = "Fake peer",
+            )
+        } else {
             PairingView(
-                id, waiting?.mode ?: PairingMode.Combined, role, PairingStage.Review,
+                SessionId(UUID.randomUUID()), mode, PairingRole.Responder, PairingStage.Review,
                 Instant.now().plusSeconds(600), FINGERPRINT, source, ReviewHandle(UUID.randomUUID()),
                 Route.Missing, false, "Fake peer",
-            ),
-        )
-        return Admission.Accepted(id)
+            )
+        }
+        publish(view)
+        imports[text] = view.id
+        return Admission.Accepted(view.id)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -72,37 +89,44 @@ class DemoEngine private constructor(private val base: ScenarioEngine) : ChatEng
         }
         is Command.StartPairing -> {
             val id = SessionId(UUID.randomUUID())
+            val identityOnly = command.mode == PairingMode.IdentityOnly
             publish(
                 PairingView(
-                    id, command.mode, PairingRole.Initiator, PairingStage.Invitation,
-                    Instant.now().plusSeconds(600), null, null, null, Route.Missing, false,
+                    id, command.mode, PairingRole.Initiator,
+                    if (identityOnly) PairingStage.IdentityOnly else PairingStage.Invitation,
+                    Instant.now().plusSeconds(600), null, null, ReviewHandle(UUID.randomUUID()),
+                    if (identityOnly) Route.Missing else Route.Pending, false,
                 ),
             )
             accepted(id)
         }
-        is Command.ResumePairing -> session(command.session) { it }
+        is Command.ResumePairing -> session(command.session, { true }) { it }
         is Command.ClosePairing -> accepted(Unit)
-        is Command.CancelPairing -> session(command.session) { it.copy(stage = PairingStage.Cancelled, review = null) }
-        is Command.DeclinePairing -> session(command.session) { it.copy(stage = PairingStage.Cancelled, review = null) }
-        is Command.DiscardPending -> session(command.session) { it.copy(stage = PairingStage.Cancelled, review = null) }
-        is Command.KeepIdentityOnly -> session(command.session) {
-            it.copy(stage = PairingStage.IdentityOnly, route = Route.Missing)
-        }
+        is Command.CancelPairing -> session(command.session, { it.stage != PairingStage.Paired }, ::cancelled)
+        is Command.DeclinePairing -> session(command.session, { it.stage != PairingStage.Paired }, ::cancelled)
+        is Command.DiscardPending -> session(command.session, { it.route != Route.Active }, ::cancelled)
+        is Command.KeepIdentityOnly -> session(command.session, ::needsRoute) { it.copy(route = Route.Missing) }
         is Command.RetryPairingRoute -> {
-            session(command.session) { it.copy(route = Route.Pending) }
-            accepted(OperationId(UUID.randomUUID()))
+            val view = views[command.session]
+            if (view == null || !needsRoute(view)) rejected(ErrorCode.Invalid)
+            else accepted(OperationId(UUID.randomUUID()))
         }
         is Command.ApprovePairing -> {
             val view = views[command.session]
             when {
-                view?.stage != PairingStage.Review || view.review != command.review ->
-                    rejected(ErrorCode.PairingMismatch)
+                view == null || !awaitingApproval(view) || view.review != command.review ->
+                    rejected(ErrorCode.Invalid)
                 command.verification == Verification.IndependentFingerprint &&
                     normalized(command.matchedFingerprint) != normalized(view.fingerprint) ->
                     rejected(ErrorCode.VerificationRequired)
                 else -> {
-                    val next = if (view.role == PairingRole.Responder) PairingStage.Response else PairingStage.Paired
-                    publish(view.copy(stage = next, review = null))
+                    publish(
+                        view.copy(
+                            stage = PairingStage.Paired,
+                            route = if (view.mode == PairingMode.IdentityOnly) Route.Missing else Route.Pending,
+                            remoteCompletionKnown = view.role == PairingRole.Initiator,
+                        ),
+                    )
                     accepted(OperationId(UUID.randomUUID()))
                 }
             }
@@ -121,11 +145,20 @@ class DemoEngine private constructor(private val base: ScenarioEngine) : ChatEng
         return accepted(Unit)
     }
 
-    private fun session(id: SessionId, change: (PairingView) -> PairingView): Admission<Unit> {
-        val view = views[id] ?: return rejected(ErrorCode.Invalid)
+    private fun session(
+        id: SessionId,
+        allowed: (PairingView) -> Boolean,
+        change: (PairingView) -> PairingView,
+    ): Admission<Unit> {
+        val view = views[id]?.takeIf(allowed) ?: return rejected(ErrorCode.Invalid)
         publish(change(view))
         return accepted(Unit)
     }
+
+    private fun cancelled(view: PairingView) = view.copy(stage = PairingStage.Cancelled)
+
+    private fun needsRoute(view: PairingView) = view.stage == PairingStage.Paired &&
+        view.mode != PairingMode.IdentityOnly && view.route == Route.Pending
 
     private fun publish(view: PairingView) {
         views[view.id] = view
