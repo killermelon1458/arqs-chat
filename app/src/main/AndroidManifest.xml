@@ -1,3 +1,30 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:allowBackup="false" android:label="ARQS Chat" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <application
+        android:name=".ChatApplication"
+        android:allowBackup="false"
+        android:label="ARQS Chat (FAKE)"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Orientation is deliberately not locked for the scanner. -->
+        <activity
+            android:name=".ui.PairingScannerActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:theme="@style/zxing_CaptureTheme"
+            tools:replace="android:screenOrientation"
+            xmlns:tools="http://schemas.android.com/tools" />
+    </application>
 </manifest>

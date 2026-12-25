@@ -1,0 +1,134 @@
+package us.voidpoint.arqs.chat.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.ui.logic.*
+
+@Composable
+private fun Choices(options: List<Pair<String, Boolean>>, onChoose: (Int) -> Unit) {
+    Column(Modifier.selectableGroup()) {
+        options.forEachIndexed { index, (label, selected) ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .selectable(selected, role = Role.RadioButton, onClick = { onChoose(index) }),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected, onClick = null)
+                Spacer(Modifier.width(12.dp))
+                Text(label)
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(model: AppViewModel) {
+    val installation by model.engine.installation.collectAsStateWithLifecycle()
+    val preferences by model.engine.preferences.collectAsStateWithLifecycle()
+    val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var name by rememberSaveable(installation.displayName) { mutableStateOf(installation.displayName.orEmpty()) }
+    var server by rememberSaveable(installation.serverOrigin) { mutableStateOf(installation.serverOrigin ?: DEFAULT_SERVER) }
+    var switchTo by remember { mutableStateOf<String?>(null) }
+    val pick = rememberPicturePicker(
+        { input, _ -> model.submit(Command.SetOwnAvatar(input)) { model.message = "Picture saved." } },
+        { model.message = it },
+    )
+    fun update(next: Preferences) = model.submit(Command.UpdatePreferences(next))
+    Page("Settings", model::back) { modifier ->
+        Column(
+            modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Heading("You")
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Display name") })
+            WideOutlinedButton(
+                "Save name", enabled = name.trim() != installation.displayName && nameProblem(name) == null,
+            ) { model.submit(Command.SetOwnName(name.trim())) }
+            WideOutlinedButton("Choose picture", onClick = pick)
+            if (installation.avatar != null) {
+                TextButton(onClick = { model.submit(Command.SetOwnAvatar(null)) }) { Text("Remove picture") }
+            }
+            Note("Your name is shared with contacts. Your picture stays on this device.")
+            Text("Your identity fingerprint")
+            SelectionContainer { Text(installation.fingerprint ?: "Unavailable") }
+            installation.fingerprint?.let { value ->
+                TextButton(onClick = { copyText(context, "Fingerprint", value) }) { Text("Copy fingerprint") }
+            }
+
+            HorizontalDivider()
+            Heading("Server")
+            Text("Status: " + enrollmentText(installation.enrollment))
+            val origin = httpsOrigin(server)
+            OutlinedTextField(
+                server, { server = it }, Modifier.fillMaxWidth(), singleLine = true, isError = origin == null,
+                label = { Text("Server address") },
+            )
+            WideOutlinedButton("Change server", enabled = origin != null && origin != installation.serverOrigin) {
+                switchTo = origin
+            }
+            if (installation.enrollment != EnrollmentStatus.Active) {
+                WideOutlinedButton("Retry enrollment") { model.submit(Command.RetryEnrollment) }
+            }
+
+            HorizontalDivider()
+            Heading("Privacy and notifications")
+            SwitchRow("Send read receipts", preferences.sendReadReceipts) { update(preferences.copy(sendReadReceipts = it)) }
+            Note("Delivery receipts are always sent.")
+            SwitchRow("Show sender and message in notifications", preferences.notificationPreviews) {
+                update(preferences.copy(notificationPreviews = it))
+            }
+            BackgroundExplanation()
+
+            HorizontalDivider()
+            Heading("Theme")
+            Choices(Appearance.entries.map { it.name to (preferences.appearance == it) }) {
+                update(preferences.copy(appearance = Appearance.entries[it]))
+            }
+            Heading("Accent")
+            Choices(ACCENTS.map { it.first to (preferences.accent == it.second) }) {
+                update(preferences.copy(accent = ACCENTS[it].second))
+            }
+
+            HorizontalDivider()
+            Heading("Diagnostics")
+            Text("Server connection: " + enrollmentText(diagnostics.enrollment))
+            Text("Last activity: " + (diagnostics.lastActivity?.toString() ?: "none"))
+            diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
+            val version = remember {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }
+            Text("ARQS Chat version $version")
+            Note("A reachable server does not mean a contact is online.")
+        }
+    }
+    switchTo?.let { target ->
+        Confirm(
+            "Change server?",
+            "Links on the current server are retired and contacts must be paired again on the new one. History is kept.",
+            "Change", { model.submit(Command.ConfirmServerSwitch(target)) }, { switchTo = null },
+        )
+    }
+}
+
+private fun enrollmentText(status: EnrollmentStatus) = when (status) {
+    EnrollmentStatus.Unconfigured -> "Not configured"
+    EnrollmentStatus.Pending -> "Enrolling"
+    EnrollmentStatus.Active -> "Enrolled"
+    EnrollmentStatus.Unreachable -> "Server unreachable"
+    EnrollmentStatus.Uncertain -> "Unconfirmed"
+}
