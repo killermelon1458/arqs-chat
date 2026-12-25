@@ -2,7 +2,28 @@
 
 Run from the checkout or task worktree with OpenJDK 21 and Android SDK platform 36 / build tools 36.1.0. Gradle is pinned at 9.3.1 with a distribution checksum. AGP 9.1.1, Kotlin 2.2.10, JVM 17 bytecode, coroutines 1.10.2 and JUnit 4.13.2 are pinned. The library profile additionally pins Room 2.7.2, ARQS Kotlin 0.1.1 and E2EE Android 0.2.0-dev.2. Gradle locks capture the resolved transitive versions for the validated paths. App identity is `us.voidpoint.arqs.chat`, min SDK 26, target SDK 36.
 
-The app UI pins the Compose compiler plugin `org.jetbrains.kotlin.plugin.compose` 2.2.10, Compose BOM 2025.09.01 (Compose UI 1.9.2, Material 3 1.4.0, material icons 1.7.8), activity-compose 1.11.0, lifecycle 2.9.4, coroutines-android and coroutines-test 1.10.2, and `com.journeyapps:zxing-android-embedded` 4.3.0 with ZXing core 3.4.1 for QR display and scanning (Apache-2.0, no Google Play services, already used by Pumping Tracker). Instrumented tests use androidx.test runner 1.7.0, ext-junit 1.3.0 and Espresso 3.7.0. The UI currently ships a fake engine and is labelled as a fake build. Device tests are built with `:app:assembleDebugAndroidTest`; the coordinator installs both APKs and runs `adb -s "$SERIAL" shell am instrument -w -r us.voidpoint.arqs.chat.test/androidx.test.runner.AndroidJUnitRunner`.
+The app UI pins the Compose compiler plugin `org.jetbrains.kotlin.plugin.compose` 2.2.10, Compose BOM 2025.09.01 (Compose UI 1.9.2, Material 3 1.4.0, material icons 1.7.8), activity-compose 1.11.0, lifecycle 2.9.4, coroutines-android and coroutines-test 1.10.2, and `com.journeyapps:zxing-android-embedded` 4.3.0 with ZXing core 3.4.1 for QR display and scanning (Apache-2.0, no Google Play services, already used by Pumping Tracker). Instrumented tests use androidx.test runner 1.7.0, ext-junit 1.3.0 and Espresso 3.7.0. Device tests are built with `:app:assembleDebugAndroidTest`; the coordinator installs both APKs and runs `adb -s "$SERIAL" shell am instrument -w -r us.voidpoint.arqs.chat.test/androidx.test.runner.AndroidJUnitRunner`.
+
+## Rebuilding a released version
+
+Needs Git, OpenJDK 21 (`JAVA_HOME`), the Android SDK with platform 36 and build tools 36.1.0 (`ANDROID_HOME`, licences accepted) and network access for the first Gradle run. All three repositories are public. Start in an empty directory:
+
+```bash
+git clone https://github.com/killermelon1458/arqs-chat
+git clone https://github.com/killermelon1458/arqs
+git clone https://github.com/killermelon1458/arqs-e2ee
+git -C arqs-chat checkout v0.6.0   # the version wanted
+mkdir src maven
+git -C arqs archive 471ddc7e0ecd86b745294072cc308d239f19f47d --prefix=arqs/ | tar x -C src
+git -C arqs-e2ee archive 8c83d1ae19816c28aa39c059b15addfeae95ae92 --prefix=arqs-e2ee/ | tar x -C src
+export CHAT_MAVEN="$PWD/maven"
+(cd src/arqs/apis/kotlin && ./gradlew --no-daemon publishLibraryPublicationToLocalBuildRepository && cp -r build/repository/us "$CHAT_MAVEN"/)
+(cd src/arqs-e2ee/kotlin && ./gradlew --no-daemon -p android -ParqsLocalMavenRepo="$CHAT_MAVEN" publishAllPublicationsToArqsLocalRepository)
+(cd maven && sha256sum -c ../arqs-chat/gradle/arqs-artifacts.sha256)
+cd arqs-chat && ./gradlew --no-daemon -ParqsMaven="$CHAT_MAVEN" :app:assembleDebug
+```
+
+The APK is `app/build/outputs/apk/debug/app-debug.apk`. Without our development key it is signed with your own debug key, so it cannot update an installed copy of ours. Checked on 2026-12-25 from fresh clones with an empty Gradle cache: the rebuilt libraries matched the checksum manifest exactly and the app built.
 
 ## Headless checks
 
