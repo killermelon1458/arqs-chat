@@ -52,7 +52,8 @@ A plain `am instrument` over the whole test APK skips the phased cases; only the
 | A job performing sync in a new process | No `ChatRuntimeOwner` outside WIREUP. A separate seam would be a test `Application`, which needs an `androidTest` manifest or runner declaration |
 | Credential storage and relaunch with a real enrollment | No credential store yet (WIREUP) |
 | Onboarding, pairing UI and camera, text selection, rotation, notification tap, app foreground and background | The app uses the fake engine until WIREUP |
-| Two-device exchange, catch-up, lost response, network reconnect, server outage, link revocation, ACK and commit durability | Need the network |
+| Two-device exchange, catch-up, lost response, link revocation, ACK and commit durability | Written as the [two-phone live cases](#two-phone-live-cases); not run |
+| Network reconnect, server outage | Need a phone network change or control of the server |
 | Delivery timing under battery saver or background restriction | Needs the app and the network |
 | Cloud backup and device transfer actually excluding data | Needs a backup transport change or a second device and a person |
 | Lock screen content | Needs a lock screen setting and a person |
@@ -60,3 +61,51 @@ A plain `am instrument` over the whole test APK skips the phased cases; only the
 | Permanent key loss on device | Runtime does not yet load through `AndroidE2ee.load` |
 
 Not written, though possible offline later: inbound acceptance interrupted by process death with a fake delivery, and temporary or lost Keystore key handling with a key of the test package.
+
+## Two-phone live cases
+
+`IntLiveTest` plus `scripts/int-live.py`, over the composed runtime and `ArqsTransport` against `https://arqs.voidpoint.us`, under the authorization and cleanup rules in [build.md](build.md#live-qualification). Written and compiled; the host logic passes offline tests against a fake server and fake phones. **Nothing has run on a phone or against the server**, so the expected results are not evidence.
+
+### Run
+
+Build the test APK as above, connect both phones, then:
+
+```bash
+python3 scripts/int-live-test.py   # offline, no phone or server
+scripts/int-live.py run            # --serial-a 8e760c22 --serial-b R5CR3050Z7T by default
+scripts/int-live.py cleanup        # only after a run that did not end clean
+```
+
+Exit status: 0 all cases passed and cleanup verified, 1 a case failed or the run aborted, 2 refused to start, 3 cleanup not verified, 130 interrupted. `INT_LIVE_HOME` overrides `$HOME/logs/arqs-chat/INT-LIVE/`, which holds `inventory/<run-id>.json` (0700/0600, outside Git, one per run) and `<run-id>/` with `summary.txt`, instrumentation output and per-process logcat, with credentials and pairing artifacts redacted. A new run is refused while an inventory is unfinished.
+
+### What it creates and changes
+
+- Server: two identities named `arqs-chat-netq-<run-id>-a` and `-b`, each with its default endpoint. Two link codes and two links between them (one per round, never both active). About 30 packets, including receipts, with the seven-day TTL. No other endpoints. At most 80 host requests; phone polls are long polls of 10 s, at most six per step.
+- Phones: the test package, installed with `--user 0`, cleared once between rounds, force-stopped and uninstalled. The screen is woken. No network, settings or power changes, no reboot.
+- Credentials and pairing artifacts travel on adb's stdin and stdout to and from files in the test package's `no_backup` directory through `run-as`. They are never arguments, status values or log lines. Both phones must pass a `run-as` round trip before anything is created on the server.
+
+Cleanup runs after success, failure, `SIGINT`, `SIGTERM` or `SIGHUP`: uninstall, then check that every visible link and queued delivery is between the two recorded endpoints (otherwise stop with state `escalate` and change nothing), ACK those deliveries, revoke those links, delete both identities and require HTTP 401 from both keys. Server deletion counts above what the inventory recorded end as `complete-with-mismatch`. A registration with no response may leave a node that nothing can delete: state `uncertain`, never retried; `cleanup --acknowledge-orphan` records that it was reported. `SIGKILL` or power loss leaves an unfinished inventory for `cleanup`.
+
+### Cases
+
+The S7 (`a`) invites in round 1 and the S21 (`b`) in round 2. A failed step skips the rest of its round; round 2 still runs.
+
+| Summary label | What it checks | Expected |
+| --- | --- | --- |
+| `1:pairing` | New identities, combined pairing through relayed artifacts, both publish, link redeemed and verified, routes Active | PASS |
+| `1:message-and-receipt`, `1:reverse-message-and-receipt` | Server accepted, stored once by the peer, ACKed, authenticated receipt back | PASS |
+| `1:lost-send-response` | The accepted response is discarded; the retry sends the same packet ID, the server answers duplicate, one row | PASS |
+| `1:lost-ack-redelivery` | Message committed, ACK withheld; redelivery released as duplicate, one row, receipt sent | PASS |
+| `1:replay-new-packet-id` | The stored envelope under a new packet ID is released as duplicate | PASS |
+| `1:offline-catch-up` | Receiver's process stopped while three messages are sent; all arrive once. The order is printed, not asserted | PASS |
+| `1:process-death-before-ack` | `am force-stop` after the commit and before the ACK; redelivery is a duplicate, one row, receipt sent | PASS |
+| `1:block` | A queued message is rejected after block, link revoked, sends refused locally; the peer's next send is refused by the server and two listings a minute apart (runtime clock advanced) retire its route | PASS |
+| `2:pairing`, `2:roles-swapped-message-and-receipt` | As round 1 with the roles exchanged | PASS |
+| `2:disconnect` | Link revoked, identity still Verified, both sides end up refusing sends | PASS |
+
+### What these do not show
+
+- The runtime has no enrollment or credential store: the host registers, the test writes the server row and supplies the `CredentialSource` from a private file. Enrollment on the phone and Keystore protection of the credential are not exercised.
+- The composition uses a no-op scheduler and explicit `drain`, `receive` and `maintain` calls. No background job, foreground loop or notification tap is exercised.
+- "Offline" means the receiving app is not running; the phone keeps its network. Lost responses and ACKs are injected in a wrapper around `ArqsTransport`, not on the wire.
+- Not covered: network reconnect, server outage or restart, packet expiry, re-pairing the same identities, unblock, remove, server switch.
