@@ -159,7 +159,6 @@ class PairingCoordinator(
     private val lock = Any()
     internal val store: PairingSessionStore = ChatStorePairingSessionStore(chatStore, keyProtector, clock::nowMillis)
     private val publisher = ContactPublisher(chatStore, clock::nowMillis)
-    private val replaced = ReplacedLinks(chatStore)
     private val jobs = RoomLifecycleStore(chatStore)
     /** Default invitation lifetime: ten minutes per the pairing specification. */
     private val invitationLifetimeMillis: Long = 10L * 60 * 1000
@@ -1391,8 +1390,7 @@ class PairingCoordinator(
                 ((it.isPending() && !it.isExpired(now)) || it.needsRoute())
             holds || mayClaim
         }
-        // A replaced link is left for the pending owner decision; see [ReplacedLinks].
-        if (inUse || hasRouteRow(linkId, activeOnly = true) || replaced.holds(linkId)) return true
+        if (inUse || hasRouteRow(linkId, activeOnly = true)) return true
         // An unanswered offer does not name its peer yet, so this link could turn out to be its link.
         val undecided = discovered && others.any {
             it.role == PairingRole.Initiator && it.isPending() && !it.isExpired(now) &&
@@ -1468,7 +1466,11 @@ class PairingCoordinator(
             previous.localEndpoint == local.toString() && previous.remoteEndpoint == remote.toString()
         ) return
         val now = clock.nowMillis()
-        if (previous != null) replaced.retire(previous, now)
+        if (previous != null) {
+            // Only the link being replaced is revoked, by a durable job committed with the new route.
+            if (previous.linkId == linkId.toString()) transport.retireRoute(previous.id, now, now)
+            else RoomLifecycleStore(chatStore).replaceRoute(previous.id, now)
+        }
         transport.insertRoute(RouteEntity(
             id = chatStore.newId(), linkId = linkId.toString(), contactId = contactId, serverId = server.id,
             localEndpoint = local.toString(), remoteEndpoint = remote.toString(), status = RouteState.Active,
@@ -1879,8 +1881,7 @@ class PairingCoordinator(
     /**
      * A retired link of this contact that the relay still lists blocks a new link on its endpoint
      * pair and must not be adopted again, so it is revoked before the offer is requested or
-     * redeemed. A link that was only replaced is left alone (see [ReplacedLinks]), which stops a
-     * redemption on its pair. [remote] is null while the offerer does not know the peer's endpoint.
+     * redeemed. This includes a replaced link whose revocation job has not run yet. [remote] is null while the offerer does not know the peer's endpoint.
      */
     private suspend fun clearCondemned(
         contactId: String?,
@@ -1902,10 +1903,6 @@ class PairingCoordinator(
         }
         for (row in rows) {
             if (row.linkId !in live || transport.hasActiveRouteRow(row.linkId)) continue
-            if (replaced.holds(row.linkId)) {
-                if (remote != null) return cleanupPending()
-                continue
-            }
             val linkId = parseCanonicalUuid(row.linkId) ?: return cleanupPending()
             if (!routes.revoke(linkId)) return cleanupPending()
             transport.updateRoute(row.copy(status = RouteState.Revoked, updatedAtMs = clock.nowMillis()))

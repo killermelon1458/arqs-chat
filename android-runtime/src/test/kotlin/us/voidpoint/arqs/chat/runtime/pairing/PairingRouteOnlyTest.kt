@@ -411,29 +411,73 @@ class PairingRouteOnlyTest : RepairFixture() {
     }
 
     @Test
-    fun aReplacedLinkIsNeitherRevokedNorAccepted() {
-        val previousPeer = UUID.randomUUID()
-        val previous = oldRoute(bob, previousPeer)
+    fun promotionRevokesOnlyTheReplacedLinkAndRetriesAcrossARestart() {
+        val previous = oldRoute(bob, UUID.randomUUID())
+        val unrelated = RouteLink(UUID.randomUUID(), bob.transport!!.endpoint, UUID.randomUUID(), true)
+        relay.links += unrelated
         repair()
-        assertTrue(linked(previous))
         val retired = bob.chatStore.transportDao().route(previous.id)!!
         assertNull(retired.activeKey)
-        assertEquals(RouteState.Active, retired.status)
-        assertEquals(0, bob.transport!!.revokeCalls)
+        assertEquals(RouteState.CleanupPending, retired.status)
+        assertEquals("the job runs outside promotion", 0, bob.transport.revokeCalls)
+
+        bob.transport.revokeFailure = TransportFailure.Temporary
+        assertEquals(1, runBlocking { engine(bob).runCleanup() })
+        assertTrue(linked(previous))
+        bob.transport.revokeFailure = null
+        bob.restart()
+        bob.clock.nowMillis += 60_000
+        assertEquals(0, runBlocking { engine(bob).runCleanup() })
+        assertFalse(linked(previous))
+        assertTrue(unrelated in relay.links)
+        assertTrue(relay.links.any { it.id.toString() == route(bob)!!.linkId })
+        assertEquals(RouteState.Revoked, bob.chatStore.transportDao().route(previous.id)!!.status)
+        assertEquals(RouteState.Active, route(bob)!!.status)
+    }
+
+    @Test
+    fun aMessageOnTheReplacedRouteIsAVisibleLossWithoutReplayState() {
+        val previousPeer = UUID.randomUUID()
+        oldRoute(bob, previousPeer)
+        repair()
+        val envelope = sealedText(alice, "old")
+        val rejected = InboundDisposition.Release(AckReason.Rejected)
+        assertEquals(rejected, deliver(envelope, previousPeer, bob))
+        assertEquals("a redelivery counts once", rejected, deliver(envelope, previousPeer, bob))
+        assertEquals(1, acceptor(bob).deferredStatus().refused)
+        // A pair that never was a route is refused as before.
+        assertEquals(rejected, deliver(sealedText(alice, "other"), UUID.randomUUID(), bob))
+        assertEquals(1, acceptor(bob).deferredStatus().refused)
+        // No replay record: the same bytes are still new on the active route.
         assertEquals(
-            "nothing is accepted on it", InboundDisposition.Release(AckReason.Rejected),
-            deliver(sealedText(alice, "old"), previousPeer, bob),
+            InboundDisposition.Release(AckReason.Committed),
+            deliver(envelope, alice.transport!!.endpoint, bob),
         )
     }
 
     @Test
-    fun repairingBackToAReplacedPairStopsWithoutRedeemingOrRevoking() {
-        val replaced = oldRoute(bob, alice.transport!!.endpoint, active = false)
-        val approved = approve(bob, bob.import(alice.export(offer())))
-        assertCode(ErrorCode.CleanupPending, bob.routeResult(approved))
-        assertEquals(0, bob.transport!!.redeemCalls)
-        assertEquals(0, bob.transport.revokeCalls)
-        assertTrue(linked(replaced))
+    fun aMessageOnTheReplacedRouteFromABlockedContactIsNotCounted() {
+        val previousPeer = UUID.randomUUID()
+        oldRoute(bob, previousPeer)
+        repair()
+        change(bob) { it.copy(blocked = true) }
+        assertEquals(
+            InboundDisposition.Release(AckReason.Rejected),
+            deliver(sealedText(alice, "old"), previousPeer, bob),
+        )
+        assertEquals(0, acceptor(bob).deferredStatus().refused)
+    }
+
+    @Test
+    fun repairingBackToAReplacedPairRevokesItsOldLinkFirst() {
+        val replaced = oldRoute(bob, alice.transport!!.endpoint, RouteState.CleanupPending, active = false)
+        val between = oldRoute(bob, UUID.randomUUID())
+        repair()
+        assertFalse(linked(replaced))
+        assertEquals(alice.transport.endpoint.toString(), route(bob)!!.remoteEndpoint)
+        assertEquals(0, runBlocking { engine(bob).runCleanup() })
+        assertFalse(linked(between))
+        assertEquals(1, relay.links.size)
     }
 
     @Test
