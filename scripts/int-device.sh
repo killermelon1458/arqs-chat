@@ -25,11 +25,12 @@ BATTERY_FAKED=0
 STANDBY_SET=0
 HOLD_PID=""
 PASSED=0
+RESTORE_FAILED=0
 FAILED=0
 SKIPPED=0
 
 # The serial is named on every call; stdin is closed so adb cannot consume the script's.
-adb_() { "$ADB" -s "$SERIAL" "$@" </dev/null; }
+adb_() { timeout "${ADB_TIMEOUT:-300}" "$ADB" -s "$SERIAL" "$@" </dev/null; }
 sh_() { adb_ shell "$@" | tr -d '\r'; }
 
 note() { printf '%s\n' "$*" | tee -a "$LOGS/summary.txt"; }
@@ -41,7 +42,7 @@ wake() { sh_ input keyevent KEYCODE_WAKEUP >/dev/null || true; }
 
 restore_idle() {
     if [ "$IDLE_FORCED" = 1 ]; then
-        sh_ dumpsys deviceidle unforce >/dev/null && IDLE_FORCED=0 || note "WARNING: deviceidle unforce failed"
+        sh_ dumpsys deviceidle unforce >/dev/null && IDLE_FORCED=0 || { RESTORE_FAILED=1; note "WARNING: deviceidle unforce failed"; }
     fi
 }
 
@@ -55,27 +56,30 @@ restore_standby() {
         STANDBY_SET=0
     fi
     if [ "$BATTERY_FAKED" = 1 ]; then
-        sh_ dumpsys battery reset >/dev/null && BATTERY_FAKED=0 || note "WARNING: battery reset failed"
+        sh_ dumpsys battery reset >/dev/null && BATTERY_FAKED=0 || { RESTORE_FAILED=1; note "WARNING: battery reset failed"; }
     fi
 }
 
 cleanup() {
     local status=$?
-    trap - EXIT INT TERM
+    trap - EXIT
+    trap '' INT TERM HUP
     set +e
     [ -n "$HOLD_PID" ] && kill "$HOLD_PID" 2>/dev/null
     restore_idle
     restore_standby
     if [ "$INSTALLED" = 1 ]; then
         sh_ am force-stop --user 0 "$PKG" >/dev/null
-        sh_ pm uninstall --user 0 "$PKG" >/dev/null || note "WARNING: uninstall of $PKG failed"
+        sh_ pm uninstall --user 0 "$PKG" >/dev/null || { RESTORE_FAILED=1; note "WARNING: uninstall of $PKG failed"; }
         wake
     fi
+    [ "$RESTORE_FAILED" = 0 ] || status=3
     exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Keeps only the lines logged by one test process.
 collect_log() { # pid name
@@ -119,7 +123,7 @@ mkdir -p "$LOGS"
 [ "$(adb_ get-state)" = device ] || { echo "$SERIAL is not ready" >&2; exit 2; }
 SDK="$(sh_ getprop ro.build.version.sdk)"
 note "serial=$SERIAL model=$(sh_ getprop ro.product.model) sdk=$SDK apk=$(sha256sum "$APK" | cut -d' ' -f1)"
-if sh_ pm list packages --user 0 "$PKG" | grep -qx "package:$PKG"; then
+if sh_ dumpsys package "$PKG" | grep -qF "Package [$PKG]"; then
     echo "$PKG is already installed on $SERIAL; not touching it" >&2
     exit 2
 fi
@@ -132,7 +136,7 @@ instrument backup-rules 'BackupRulesTest#everyDomainIsExcluded' || true
 instrument job-register 'JobSchedulingTest#register' || true
 
 wake
-"$ADB" -s "$SERIAL" shell am instrument --user 0 -w -r -e class "$CLASSES.ProcessDeathTest#seed" \
+timeout 300 "$ADB" -s "$SERIAL" shell am instrument --user 0 -w -r -e class "$CLASSES.ProcessDeathTest#seed" \
     -e intPhase seed -e intHold true "$RUNNER" </dev/null >"$LOGS/seed.txt" 2>&1 &
 HOLD_PID=$!
 ready=""
