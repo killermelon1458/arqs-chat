@@ -91,7 +91,7 @@ The owner is away from both phones and reports no passcode. Nobody can tap a pro
 
 - Restart only for cases that need a real reboot. Restart status is per phone (owner update, 2026-12-24). A phone is **confirmed** only if it was restarted during this work and returned to ADB as `device` untouched. A confirmed phone may be restarted whenever a test needs it. Do not restart an unconfirmed phone until all other useful device work is done or the owner says they are available, and never restart one just to confirm it. One phone does not confirm the other.
 - Current status: S7 `8e760c22` not confirmed; S21 `R5CR3050Z7T` not confirmed.
-- Restart one phone at a time and wait until it is `device` and fully booted. If a confirmed phone ever fails to return on its own, stop all restarts and tell the owner.
+- Restart one phone at a time, the S7 first where both are due, and wait until it is `device`, fully booted and able to launch ARQS Chat. If a confirmed phone ever fails to return on its own, stop all restarts and tell the owner.
 - Waking the screen and dismissing a non-secure swipe lock through ADB is allowed.
 - If a phone returns `unauthorized` or `offline`, or not at all, do not restart the other; continue elsewhere and report it. Attempt no recovery that risks its data.
 - Do not disable USB debugging, revoke ADB authorizations, change the USB mode, or make a network change that ADB over USB cannot reverse.
