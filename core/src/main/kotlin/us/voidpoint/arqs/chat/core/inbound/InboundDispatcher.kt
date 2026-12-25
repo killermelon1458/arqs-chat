@@ -1,5 +1,10 @@
 package us.voidpoint.arqs.chat.core.inbound
 
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
 import us.voidpoint.arqs.chat.core.ports.Delivery
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
@@ -51,19 +56,39 @@ class InboundDispatcher(
             }
             is TransportResult.Ok -> result.value.take(requested)
         }
-        val reports = ArrayList<DeliveryReport>(deliveries.size)
+        val reports = acknowledge(deliveries) ?: return PollReport.IdentityLost
+        adapt(requested, reports)
+        return PollReport.Processed(reports)
+    }
+
+    /**
+     * Disposes of [deliveries] in order, one at a time. Each acknowledgement leaves only after its own
+     * delivery is durably disposed of, but the next delivery does not wait for the server's answer.
+     * Null when the identity was lost.
+     */
+    private suspend fun acknowledge(deliveries: List<Delivery>): List<DeliveryReport>? = coroutineScope {
+        val gate = Semaphore(ACKS_IN_FLIGHT)
+        val reports = ArrayList<Deferred<DeliveryReport>>(deliveries.size)
         for (delivery in deliveries) {
             val disposition = dispose(delivery)
             if (disposition == InboundDisposition.IdentityLost) {
                 identityLost = true
-                return PollReport.IdentityLost
+                reports.awaitAll()
+                return@coroutineScope null
             }
-            val acknowledged = disposition is InboundDisposition.Release &&
-                transport.ackReceived(delivery.id) is TransportResult.Ok
-            reports += DeliveryReport(delivery.id, disposition, acknowledged)
+            // Taking the permit here bounds how far processing runs ahead of the server.
+            gate.acquire()
+            reports += async {
+                try {
+                    val acknowledged = disposition is InboundDisposition.Release &&
+                        transport.ackReceived(delivery.id) is TransportResult.Ok
+                    DeliveryReport(delivery.id, disposition, acknowledged)
+                } finally {
+                    gate.release()
+                }
+            }
         }
-        adapt(requested, reports)
-        return PollReport.Processed(reports)
+        reports.awaitAll()
     }
 
     private fun adapt(requested: Int, reports: List<DeliveryReport>) {
@@ -103,6 +128,7 @@ class InboundDispatcher(
     }
 
     private companion object {
+        const val ACKS_IN_FLIGHT = 4
         val SHRINKING = setOf(TransportFailure.Oversize, TransportFailure.Temporary, TransportFailure.Uncertain)
     }
 }

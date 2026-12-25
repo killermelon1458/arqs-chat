@@ -54,9 +54,6 @@ import java.time.Instant
 import java.util.Base64
 import java.util.IdentityHashMap
 import java.util.UUID
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
@@ -438,11 +435,7 @@ class InboundAcceptorTest {
         override suspend fun revokeLink(id: UUID): TransportResult<Unit> = error("unused")
     }
 
-    private fun poll(dispatcher: InboundDispatcher): PollReport {
-        var result: Result<PollReport>? = null
-        suspend { dispatcher.pollOnce(0) }.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
-        return result!!.getOrThrow()
-    }
+    private fun poll(dispatcher: InboundDispatcher): PollReport = kotlinx.coroutines.runBlocking { dispatcher.pollOnce(0) }
 
     @Test
     fun blockedAndRetiredSendersDoNotStarveTheQueueHead() {

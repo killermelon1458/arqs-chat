@@ -197,11 +197,11 @@ class TransferDeviceTest {
                 val session = if (step == "invite") {
                     engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok().also {
                         outgoing(it)
-                        assertEquals(it, engine.importPairing(incoming(), PairingSource.File).ok())
+                        assertEquals(it, engine.importPairing(incoming(), PairingSource.Paste).ok())
                         approve(it)
                     }
                 } else {
-                    engine.importPairing(incoming(), PairingSource.File).ok().also {
+                    engine.importPairing(incoming(), PairingSource.Paste).ok().also {
                         approve(it)
                         outgoing(it)
                     }
@@ -250,10 +250,19 @@ class TransferDeviceTest {
                 report("heic ${original.length()} -> ${cleaned.length()} decoded ${before.width}x${before.height} and ${after.width}x${after.height} same=${before.sameAs(after)}")
                 assertEquals(true, before.sameAs(after))
             }
+            "text" -> {
+                val id = engine.send(SendText(UUID.randomUUID(), conversation().id, "Test message from " + arguments.getString("from"), null)).ok()
+                await("delivery") {
+                    messages().single { it.id == id }.takeIf { it.evidence == Evidence.PeerAccepted || it.evidence == Evidence.Read }
+                }
+                report("text delivered")
+            }
             "receive" -> {
                 val name = arguments.getString("file")!!
                 val found = await("offer") {
-                    messages().lastOrNull { it.direction == Direction.Incoming && it.attachment?.name == name }
+                    messages().lastOrNull {
+                        it.direction == Direction.Incoming && it.attachment?.name == name && it.attachment?.transfer != null
+                    }
                 }
                 val started = System.currentTimeMillis()
                 if (found.attachment!!.transfer?.phase == TransferPhase.Offered) {

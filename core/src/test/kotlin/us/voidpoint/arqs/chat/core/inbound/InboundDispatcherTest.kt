@@ -16,18 +16,10 @@ import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 import java.util.Base64
 import java.util.UUID
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
 
 class InboundDispatcherTest {
 
-    /** The fake transport never suspends, so the coroutine completes on the calling thread. */
-    private fun <T> await(block: suspend () -> T): T {
-        var result: Result<T>? = null
-        block.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
-        return result!!.getOrThrow()
-    }
+    private fun <T> await(block: suspend () -> T): T = kotlinx.coroutines.runBlocking { block() }
 
     private class FakeTransport(var deliveries: List<Delivery> = emptyList()) : TransportPort {
         val acked = mutableListOf<UUID>()
