@@ -22,7 +22,6 @@ import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingSource
 import us.voidpoint.arqs.chat.contract.SendText
 import us.voidpoint.arqs.chat.contract.SessionId
-import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.chat.runtime.pairing.PairingCoordinator
 import us.voidpoint.arqs.chat.runtime.pairing.PairingResult
 import us.voidpoint.arqs.chat.runtime.pairing.PairingSession
@@ -227,7 +226,7 @@ class ProcessDeathTest {
         (party.coordinator.exportPairing(session.id) as Admission.Accepted<PairingBytes>).value
 
     private fun approve(party: Party, session: PairingSession): PairingSession = ok(
-        party.coordinator.approvePairing(session.id, session.review!!, Verification.TrustedChannel, null, null),
+        party.coordinator.approvePairing(session.id, session.review!!, null),
     )
 
     private fun ok(result: PairingResult): PairingSession {

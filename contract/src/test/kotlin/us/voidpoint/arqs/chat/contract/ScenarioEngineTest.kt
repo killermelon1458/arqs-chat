@@ -39,7 +39,7 @@ class ScenarioEngineTest {
             "fixture-only", PairingSource.Paste, handle, Route.Pending, false,
         ))
         assertEquals(Admission.Accepted(Unit), fake.submit(Command.CancelPairing(id)))
-        val approval = Command.ApprovePairing(id, handle, Verification.IndependentFingerprint, "fixture-only", null)
+        val approval = Command.ApprovePairing(id, handle, null)
         assertEquals(ErrorCode.Cancelled, (fake.submit(approval) as Admission.Rejected).error.code)
         val view = (fake.pairing(id).first() as Load.Data).value
         assertNull(view.review)

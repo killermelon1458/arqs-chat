@@ -21,7 +21,6 @@ import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingSource
 import us.voidpoint.arqs.chat.contract.Route
 import us.voidpoint.arqs.chat.contract.SendText
-import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.chat.core.inbound.AckReason
 import us.voidpoint.arqs.chat.core.inbound.DeliveryReport
 import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
@@ -295,7 +294,7 @@ class IntLiveTest {
         )
 
         private fun approve(session: PairingSession): PairingSession = ok(
-            runtime.pairing().approvePairing(session.id, session.review!!, Verification.TrustedChannel, null, null),
+            runtime.pairing().approvePairing(session.id, session.review!!, null),
         )
 
         private fun write(session: PairingSession) {

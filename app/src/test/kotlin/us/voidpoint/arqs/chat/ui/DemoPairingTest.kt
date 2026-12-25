@@ -13,7 +13,7 @@ class DemoPairingTest {
     private suspend fun <T> ok(result: Admission<T>) = (result as Admission.Accepted).value
     private suspend fun DemoEngine.view(id: SessionId) = (pairing(id).first() as Load.Data).value
     private suspend fun DemoEngine.approve(id: SessionId) = ok(
-        submit(Command.ApprovePairing(id, view(id).review!!, Verification.TrustedChannel, null, null)),
+        submit(Command.ApprovePairing(id, view(id).review!!, null)),
     )
 
     private suspend fun exchange(mode: PairingMode, invitationStage: PairingStage, pairedRoute: Route) {

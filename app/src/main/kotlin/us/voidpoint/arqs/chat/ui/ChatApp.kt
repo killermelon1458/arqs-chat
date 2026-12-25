@@ -40,6 +40,8 @@ fun ChatApp(model: AppViewModel) {
 @Composable
 private fun Screens(model: AppViewModel) {
     val holder = rememberSaveableStateHolder()
+    val confirmed by model.engine.confirmedPairings.collectAsStateWithLifecycle()
+    LaunchedEffect(confirmed) { model.pairingSucceeded(confirmed) }
     val screen = model.screen
     BackHandler(enabled = model.stack.size > 1) {
         if (screen is Screen.Pairing) model.closePairing(screen.session) else model.back()

@@ -39,7 +39,6 @@ import us.voidpoint.arqs.chat.runtime.pairing.PairingSession
 import us.voidpoint.arqs.chat.runtime.pairing.PublicationResult
 import us.voidpoint.arqs.chat.runtime.pairing.TEST_ORIGIN
 import us.voidpoint.arqs.chat.runtime.pairing.TestParty
-import us.voidpoint.arqs.chat.runtime.pairing.TrustMethod
 import us.voidpoint.arqs.chat.runtime.pairing.ok
 import us.voidpoint.arqs.chat.runtime.pairing.rejected
 import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
@@ -82,7 +81,7 @@ class ContactPublicationTest {
 
     private fun replaceUnpublished(session: PairingSession, relationshipId: String) =
         bob.coordinator.approveReplacingUnpublished(
-            session.id, session.review!!, TrustMethod.IndependentFingerprint, alice.identity, relationshipId,
+            session.id, session.review!!, relationshipId,
         )
 
     private fun addServer(party: TestParty) = party.chatStore.transportDao().insertServer(ServerEntity(
