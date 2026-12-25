@@ -24,14 +24,16 @@ fun ChatApp(model: AppViewModel) {
                     model.message = null
                 }
             }
-            Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalAvatars provides { model.engine.avatar(it) }) {
+              Box(Modifier.fillMaxSize()) {
                 when {
                     installation.identity == IdentityStatus.Lost -> IdentityLostScreen(model)
                     installation.identity != IdentityStatus.Available || installation.displayName == null ->
                         OnboardingScreen(model, installation)
                     else -> Screens(model)
                 }
-                SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter).imePadding())
+                SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding().imePadding())
+              }
             }
         }
     }
@@ -40,6 +42,8 @@ fun ChatApp(model: AppViewModel) {
 @Composable
 private fun Screens(model: AppViewModel) {
     val holder = rememberSaveableStateHolder()
+    val confirmed by model.engine.confirmedPairings.collectAsStateWithLifecycle()
+    LaunchedEffect(confirmed) { model.pairingSucceeded(confirmed) }
     val screen = model.screen
     BackHandler(enabled = model.stack.size > 1) {
         if (screen is Screen.Pairing) model.closePairing(screen.session) else model.back()

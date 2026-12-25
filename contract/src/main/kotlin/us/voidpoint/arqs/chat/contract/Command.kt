@@ -21,13 +21,11 @@ sealed interface Command<T> {
     data class ResumePairing(val session: SessionId) : Command<Unit>
     data class ClosePairing(val session: SessionId) : Command<Unit>
     data class CancelPairing(val session: SessionId) : Command<Unit>
-    data class ApprovePairing(
-        val session: SessionId,
-        val review: ReviewHandle,
-        val verification: Verification,
-        val matchedFingerprint: String?,
-        val replace: ContactId?,
-    ) : Command<OperationId>
+    /** The user's one confirmation that they trust the fingerprint of the reviewed artifact. */
+    data class ApprovePairing(val session: SessionId, val review: ReviewHandle, val replace: ContactId?) :
+        Command<OperationId>
+    /** The user has been told that this pairing succeeded. */
+    data class AcknowledgePairing(val session: SessionId) : Command<Unit>
     data class DeclinePairing(val session: SessionId) : Command<Unit>
     data class RetryPairingRoute(val session: SessionId) : Command<OperationId>
     data class KeepIdentityOnly(val session: SessionId) : Command<Unit>
@@ -47,4 +45,9 @@ sealed interface Command<T> {
      * that the pairing is given up and a server link it made may remain.
      */
     data class SetAsidePairing(val rowId: String, val acceptKeyLoss: Boolean) : Command<Unit>
+    /**
+     * Sets aside every pairing in [Diagnostics.lostKeyPairings], after the user was told how many
+     * and what is given up. Refused unless exactly [rowIds] still qualify.
+     */
+    data class SetAsideLostKeyPairings(val rowIds: Set<String>) : Command<Unit>
 }

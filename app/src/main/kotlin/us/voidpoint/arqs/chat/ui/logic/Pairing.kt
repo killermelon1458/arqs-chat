@@ -4,26 +4,26 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import us.voidpoint.arqs.chat.contract.*
 
-/** Direct-device confirmation is offered only for a camera scan. */
-fun methods(source: PairingSource?): List<Verification> = buildList {
-    if (source == PairingSource.Camera) add(Verification.InPerson)
-    add(Verification.TrustedChannel)
-    add(Verification.IndependentFingerprint)
-}
+const val TRUST_WARNING = "ARQS Chat can't confirm who this fingerprint belongs to."
 
-fun methodTitle(method: Verification) = when (method) {
-    Verification.InPerson -> "Direct device"
-    Verification.TrustedChannel -> "Trusted external channel"
-    Verification.IndependentFingerprint -> "Independent fingerprint comparison"
-}
+const val TRUST_EXPLANATION =
+    "Encryption protects your messages for whoever holds the key with this fingerprint. ARQS Chat cannot " +
+        "tell who that person is. You decide, based on where the code came from. If you like, you can also " +
+        "compare this fingerprint with the one the other person sees as their own in Settings."
 
-fun methodDescription(method: Verification) = when (method) {
-    Verification.InPerson ->
-        "I scanned this from the intended person's screen and their device is with me. The app does not check " +
-            "proximity. A screenshot or forwarded photo does not count."
-    Verification.TrustedChannel -> "I trust the channel this arrived through. The app does not check the channel."
-    Verification.IndependentFingerprint ->
-        "I compared the full fingerprint using a separate source, not a value sent along with this data."
+private const val SHOWN_NAME_CODE_POINTS = 64
+
+/** The unverified name from an artifact, made safe to show on one line; null when there is none. */
+fun shownName(hint: String?): String? {
+    if (hint == null) return null
+    val hidden = setOf(
+        Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.LINE_SEPARATOR.toInt(),
+        Character.PARAGRAPH_SEPARATOR.toInt(), Character.PRIVATE_USE.toInt(), Character.UNASSIGNED.toInt(),
+    )
+    val kept = StringBuilder()
+    hint.codePoints().filter { Character.getType(it) !in hidden }.limit(SHOWN_NAME_CODE_POINTS.toLong())
+        .forEach { kept.appendCodePoint(it) }
+    return kept.toString().trim().ifEmpty { null }
 }
 
 fun sourceDescription(source: PairingSource?) = when (source) {
@@ -46,18 +46,20 @@ fun awaitingApproval(view: PairingView) = when (view.role) {
 fun outstandingInvitation(view: PairingView) = view.role == PairingRole.Initiator &&
     view.stage in setOf(PairingStage.Invitation, PairingStage.IdentityOnly, PairingStage.Response)
 
-/** Nothing approves by itself. The engine, not the UI, judges whether a typed fingerprint matches. */
-fun canApprove(view: PairingView, method: Verification?, typed: String): Boolean =
-    awaitingApproval(view) && view.review != null && view.fingerprint != null &&
-        method != null && method in methods(view.source) &&
-        (method != Verification.IndependentFingerprint || typed.isNotBlank())
+/** Nothing approves by itself; this only says whether the user's confirmation can be given. */
+fun canApprove(view: PairingView): Boolean =
+    awaitingApproval(view) && view.review != null && view.fingerprint != null
 
 enum class PairingPanel { Invitation, Review, ResponseQr, Outcome, Ended }
 
 fun panel(view: PairingView, reviewDismissed: Boolean, responseClosed: Boolean): PairingPanel = when {
     view.stage == PairingStage.Expired || view.stage == PairingStage.Cancelled -> PairingPanel.Ended
     view.stage == PairingStage.Paired ->
-        if (view.role == PairingRole.Responder && !responseClosed) PairingPanel.ResponseQr else PairingPanel.Outcome
+        if (view.role == PairingRole.Responder && !responseClosed && !view.peerConfirmed) {
+            PairingPanel.ResponseQr
+        } else {
+            PairingPanel.Outcome
+        }
     view.role == PairingRole.Responder -> PairingPanel.Review
     view.stage == PairingStage.Response && !reviewDismissed -> PairingPanel.Review
     else -> PairingPanel.Invitation
@@ -80,13 +82,20 @@ fun routeOptions(view: PairingView): RouteOptions {
     val linked = view.route == Route.Active
     val identityOnly = view.mode == PairingMode.IdentityOnly
     val pending = !identityOnly && view.route == Route.Pending
+    val waiting = linked && view.awaitingPeer
     val headline = when {
+        view.peerConfirmed -> "Pairing successful"
+        waiting -> "Waiting for the other device"
         linked -> "Identity approved and linked"
         pending -> "Identity approved, link not confirmed"
         else -> "Identity approved, no link"
     }
     val remote = if (view.remoteCompletionKnown) "" else " This device cannot confirm that the other device finished."
-    val detail = (if (linked) "Messages can be sent." else "Messages cannot be sent until a link is confirmed.") + remote
+    val detail = if (waiting) {
+        "Nothing has arrived from the other device yet. You can leave; this finishes in the background."
+    } else {
+        (if (linked) "Messages can be sent." else "Messages cannot be sent until a link is confirmed.") + remote
+    }
     return RouteOptions(
         headline, detail,
         retry = pending,
@@ -104,15 +113,12 @@ suspend fun approveAndContinue(
     engine: ChatEngine,
     routeScope: CoroutineScope,
     view: PairingView,
-    method: Verification,
-    typed: String,
     replace: ContactId?,
     onResponse: (Admission<PairingBytes>) -> Unit,
     onRouteResult: (Admission<OperationId>) -> Unit,
 ): Admission<OperationId> {
     val review = view.review ?: return Admission.Rejected(ChatError(ErrorCode.PairingMismatch, false, NextAction.None))
-    val matched = typed.takeIf { method == Verification.IndependentFingerprint }
-    val result = engine.submit(Command.ApprovePairing(view.id, review, method, matched, replace))
+    val result = engine.submit(Command.ApprovePairing(view.id, review, replace))
     if (result !is Admission.Accepted) return result
     if (view.role == PairingRole.Responder) onResponse(engine.exportPairing(view.id))
     if (view.mode != PairingMode.IdentityOnly) {

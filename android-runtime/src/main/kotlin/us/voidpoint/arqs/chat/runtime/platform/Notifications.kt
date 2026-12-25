@@ -142,7 +142,6 @@ class AndroidNotificationSink(context: Context) : NotificationSink {
     private fun builder() = Notification.Builder(context, CHANNEL)
         .setSmallIcon(android.R.drawable.stat_notify_chat)
         .setCategory(Notification.CATEGORY_MESSAGE)
-        .setOnlyAlertOnce(true)
         .setAutoCancel(true)
 
     /** Opens the app with only the local conversation ID; null while there is no activity. */

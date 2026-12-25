@@ -59,6 +59,7 @@ fun SettingsScreen(model: AppViewModel) {
             WideOutlinedButton(
                 "Save name", enabled = name.trim() != installation.displayName && nameProblem(name) == null,
             ) { model.submit(Command.SetOwnName(name.trim())) }
+            installation.avatar?.let { Avatar(it, installation.displayName.orEmpty(), 72) }
             WideOutlinedButton("Choose picture", onClick = pick)
             if (installation.avatar != null) {
                 TextButton(onClick = { model.submit(Command.SetOwnAvatar(null)) }) { Text("Remove picture") }
@@ -92,7 +93,7 @@ fun SettingsScreen(model: AppViewModel) {
             SwitchRow("Show sender and message in notifications", preferences.notificationPreviews) {
                 update(preferences.copy(notificationPreviews = it))
             }
-            BackgroundExplanation()
+            DeliverySettings()
 
             HorizontalDivider()
             Heading("Theme")
@@ -110,6 +111,10 @@ fun SettingsScreen(model: AppViewModel) {
             diagnostics.connection?.let { Text(connectionText(it), color = MaterialTheme.colorScheme.error) }
             Text("Last activity: " + (diagnostics.lastActivity?.toString() ?: "none"))
             diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
+            if (diagnostics.lostMessages > 0) {
+                Text("Received data lost before it could be read: " + diagnostics.lostMessages)
+                TextButton(onClick = { model.submit(Command.AcknowledgeLostMessages) }) { Text("Dismiss loss record") }
+            }
             if (diagnostics.waitingMessages > 0) {
                 Text("Received data waiting for a pairing to finish: " + diagnostics.waitingMessages)
             }

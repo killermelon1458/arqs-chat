@@ -54,7 +54,7 @@ fun rememberPairingInput(model: AppViewModel): PairingInput {
                     context.contentResolver.openInputStream(uri)?.use { it.readBounded(AppViewModel.MAX_ARTIFACT_BYTES) }
                 }
             }
-            val bytes = read.getOrNull()
+            val bytes = read.getOrNull()?.let { it.toString(Charsets.UTF_8).trim().toByteArray(Charsets.UTF_8) }
             if (bytes == null) model.message = "That file could not be read or is too large."
             else model.import(bytes, PairingSource.File)
         }
@@ -73,7 +73,8 @@ fun rememberPairingInput(model: AppViewModel): PairingInput {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val value = pasted.trim()
+                        // Messaging apps may wrap the text; pairing data never contains spaces.
+                        val value = pasted.filterNot { it.isWhitespace() }
                         pasting = false
                         pasted = ""
                         model.import(value.toByteArray(Charsets.UTF_8), PairingSource.Paste)

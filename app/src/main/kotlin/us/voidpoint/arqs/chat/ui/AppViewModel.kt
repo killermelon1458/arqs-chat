@@ -23,36 +23,12 @@ class Composer(text: String, replyTo: MessageId?) {
 
 /** Pairing UI state. Kept in memory only, so rotation preserves it and nothing is written to saved state. */
 class PairingUiState {
-    private var choiceFor by mutableStateOf<ReviewHandle?>(null)
-    private var chosen by mutableStateOf<Verification?>(null)
-    private var entered by mutableStateOf("")
     var exported by mutableStateOf<PairingBytes?>(null)
     var exportError by mutableStateOf<ChatError?>(null)
     var dismissedReview by mutableStateOf<ReviewHandle?>(null)
     var responseClosed by mutableStateOf(false)
     var replacement by mutableStateOf<List<ContactView>?>(null)
     var busy by mutableStateOf(false)
-
-    /** A choice and a typed value count only for the exact review they were made on. */
-    fun method(review: ReviewHandle?) = chosen.takeIf { review == choiceFor }
-    fun typed(review: ReviewHandle?) = if (review == choiceFor) entered else ""
-
-    fun choose(review: ReviewHandle?, method: Verification) {
-        reset(review)
-        chosen = method
-    }
-
-    fun type(review: ReviewHandle?, value: String) {
-        reset(review)
-        entered = value
-    }
-
-    private fun reset(review: ReviewHandle?) {
-        if (review == choiceFor) return
-        choiceFor = review
-        chosen = null
-        entered = ""
-    }
 }
 
 class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
@@ -94,8 +70,8 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     private fun forget(session: SessionId) = setOpen(openPairings - session)
 
-    fun report(error: ChatError) {
-        message = errorText(error)
+    fun report(error: ChatError, invalid: String? = null) {
+        message = invalid.takeIf { error.code == ErrorCode.Invalid } ?: errorText(error)
     }
 
     fun <T> submit(command: Command<T>, onAccepted: (T) -> Unit = {}) {
@@ -213,20 +189,38 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                     state.dismissedReview = null
                     if (screen != Screen.Pairing(result.value)) navigate(Screen.Pairing(result.value))
                 }
-                is Admission.Rejected -> report(result.error)
+                is Admission.Rejected -> report(
+                    result.error,
+                    invalid = "That is not ARQS Chat pairing data, or part of it is missing. Copy or scan the " +
+                        "whole code and try again.",
+                )
             }
+        }
+    }
+
+    private val announced = mutableSetOf<SessionId>()
+
+    /** Says so once, and leaves a pairing screen that was still waiting. */
+    fun pairingSucceeded(sessions: List<SessionId>) {
+        val fresh = sessions.filter { announced.add(it) }
+        if (fresh.isEmpty()) return
+        message = "Pairing successful"
+        if (fresh.any { screen == Screen.Pairing(it) }) home()
+        fresh.forEach {
+            pairings.remove(it)
+            forget(it)
+            submit(Command.AcknowledgePairing(it))
         }
     }
 
     fun approve(view: PairingView, replace: ContactId? = null) {
         val state = pairingState(view.id)
-        val method = state.method(view.review) ?: return
         if (state.busy) return
         state.busy = true
         viewModelScope.launch {
             try {
                 val result = approveAndContinue(
-                    engine, viewModelScope, view, method, state.typed(view.review), replace,
+                    engine, viewModelScope, view, replace,
                     onResponse = { exported(state, it) },
                     onRouteResult = { if (it is Admission.Rejected) report(it.error) },
                 )

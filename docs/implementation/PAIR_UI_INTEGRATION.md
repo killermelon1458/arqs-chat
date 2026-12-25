@@ -48,25 +48,18 @@ responder's approval as proof that the initiator finished.
 
 ## Approval dialog
 
-Always show the full fingerprint, readable and copyable, the display name hint marked as unverified, and the
-acquisition source. The user picks one method; preselect nothing that approves by itself.
-
-| Method (`TrustMethod`) | Offer when | Wording to convey | Fingerprint entry |
-| --- | --- | --- | --- |
-| `DirectDevice` | Source is Camera only | "I scanned this from the intended person's screen and their device is with me." The app does not check proximity. A scanned screenshot or forwarded photo is not this. | Not asked |
-| `TrustedChannel` | Any source | "I trust the channel this arrived through." The app does not check the channel. | Not asked |
-| `IndependentFingerprint` | Any source | "I compared the full fingerprint using a separate source." Do not compare with a value sent alongside the artifact. | Required |
-
-Pass the typed value unchanged; PAIR ignores spaces, `:`, `-` and case. Any supplied value that differs is
-rejected under every method. `approvePairing` is the only way to create trust, and import never does.
+Always show the full fingerprint, readable and copyable, the display name hint marked as unverified when present,
+and the acquisition source. There is one confirmation, "I trust this fingerprint", and Cancel; no trust method is
+asked (owner decision 2026-12-24). A short red line says the app cannot confirm who the fingerprint belongs to
+and opens an explanation without adding a step. `approvePairing` is the only way to create trust, and import
+never does.
 
 On `ReplacementRequired`, the peer is already trusted. Explain that the earlier pairing with that contact will
 be replaced and, only after confirmation, approve again with that contact's ID.
 
 ## Differences from Pumping Tracker
 
-- **Trusted external channel** is a new explicit choice. Pumping requires a fingerprint comparison for anything
-  not scanned.
+- **One confirmation** replaces Pumping's required fingerprint comparison for anything not scanned.
 - Blocked-contact policy is enforced inside PAIR, not solely by the caller; a blocked identity cannot be
   imported or approved until the durable block is resolved.
 - **Copy and file export keep the link code.** Pumping strips it when copying. The specification requires QR,
@@ -80,9 +73,7 @@ be replaced and, only after confirmation, approve again with that contact's ID.
 
 ## Application integration
 
-- **Contract:** The shared `Verification` contract includes `TrustedChannel`; map `InPerson`,
-  `TrustedChannel` and `IndependentFingerprint` in `TrustMethod.of`. `PairingView` carries no selected method;
-  `PairingSession.trustMethod` does, if the view should show it.
+- **Contract:** `Command.ApprovePairing` carries no method. Earlier saved sessions that name one stay readable.
 - Call `prepareRouteOffer` before `exportPairing` whenever routing is configured, and construct
   `PairingRouteCoordinator` with the enrolled endpoint and the same origin.
 - Publish contacts and conversations before `retryPairingRoute`; publish paired-but-unpublished identities

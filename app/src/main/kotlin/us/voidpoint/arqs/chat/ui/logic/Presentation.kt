@@ -65,7 +65,9 @@ fun routeDescription(route: Route) = when (route) {
 
 fun errorText(error: ChatError): String = when (error.code) {
     ErrorCode.SetupRequired -> "Finish setup first."
-    ErrorCode.KeyUnavailable -> "Your identity key is temporarily unavailable. Try again."
+    ErrorCode.KeyUnavailable ->
+        if (error.nextAction == NextAction.Review) "A saved pairing's key is lost. See the notice on the chat list."
+        else "Your identity key is temporarily unavailable. Try again."
     ErrorCode.IdentityLost -> "Your identity was permanently lost. Only an explicit reset can continue."
     ErrorCode.Invalid -> "That is not valid here."
     ErrorCode.Oversize -> "That is too large."
@@ -73,7 +75,7 @@ fun errorText(error: ChatError): String = when (error.code) {
     ErrorCode.Expired -> "This pairing expired. Start a new one."
     ErrorCode.Cancelled -> "This pairing was cancelled."
     ErrorCode.PairingMismatch -> "This pairing data does not match the current pairing."
-    ErrorCode.VerificationRequired -> "Verification is required and the fingerprint must match exactly."
+    ErrorCode.VerificationRequired -> "Approve the pairing first."
     ErrorCode.ReplacementRequired -> "This person is already a contact. Confirm identity continuity to continue."
     ErrorCode.WrongOrigin -> "This pairing uses a different server."
     ErrorCode.NicknameConflict -> "Another contact already has that nickname."

@@ -10,7 +10,6 @@ import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingRole
 import us.voidpoint.arqs.chat.contract.PairingSource
 import us.voidpoint.arqs.chat.contract.PairingStage
-import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.chat.contract.Route
 import us.voidpoint.arqs.chat.contract.SessionId
 import us.voidpoint.arqs.chat.contract.ReviewHandle
@@ -267,7 +266,7 @@ class PairingCoordinatorTest {
     // ========================================================================
 
     @Test
-    fun approvePairingResponderCompletesWithExactFingerprint() {
+    fun approvePairingResponderCompletes() {
         val alice = newParty()
         val bob = newParty()
         try {
@@ -282,8 +281,6 @@ class PairingCoordinatorTest {
             val approve = bob.coordinator.approvePairing(
                 sessionId = bobSession.id,
                 review = bobSession.review!!,
-                verification = Verification.InPerson,
-                matchedFingerprint = alice.localIdentityId,
                 replace = null,
             )
             when (approve) {
@@ -317,7 +314,7 @@ class PairingCoordinatorTest {
             assertTrue(bobImport is PairingResult.Ok)
             val bobSession = (bobImport as PairingResult.Ok).session
             val bobApprove = bob.coordinator.approvePairing(
-                bobSession.id, bobSession.review!!, Verification.InPerson, alice.localIdentityId, null,
+                bobSession.id, bobSession.review!!, null,
             )
             assertTrue("expected Ok but got $bobApprove", bobApprove is PairingResult.Ok)
             val bobPaired = (bobApprove as PairingResult.Ok).session
@@ -335,34 +332,12 @@ class PairingCoordinatorTest {
             assertEquals(aliceSession.exchangeId, aliceResponse.exchangeId)
 
             val aliceComplete = alice.coordinator.approvePairing(
-                aliceResponse.id, aliceResponse.review!!, TrustMethod.TrustedChannel, null, null,
+                aliceResponse.id, aliceResponse.review!!, null,
             )
             assertTrue(aliceComplete is PairingResult.Ok)
             val alicePaired = (aliceComplete as PairingResult.Ok).session
             assertEquals(PairingStage.Paired, alicePaired.stage)
             assertEquals(bobPaired.relationshipId, alicePaired.relationshipId)
-        } finally {
-            alice.close(); bob.close()
-        }
-    }
-
-    @Test
-    fun approvePairingWrongFingerprintRejected() {
-        val alice = newParty()
-        val bob = newParty()
-        try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
-            val aliceSession = (aliceStart as PairingResult.Ok).session
-            val aliceExport = alice.coordinator.exportPairing(aliceSession.id)
-            val wrapper = (aliceExport as Admission.Accepted<*>).value as PairingBytes
-            val bobImport = bob.coordinator.importPairing(wrapper, PairingSource.Camera)
-            val bobSession = (bobImport as PairingResult.Ok).session
-
-            val approve = bob.coordinator.approvePairing(
-                bobSession.id, bobSession.review!!, Verification.InPerson, "00".repeat(16), null,
-            )
-            assertTrue(approve is PairingResult.Rejected)
-            assertEquals(ErrorCode.VerificationRequired, (approve as PairingResult.Rejected).error.code)
         } finally {
             alice.close(); bob.close()
         }
@@ -385,7 +360,7 @@ class PairingCoordinatorTest {
 
             bob.clock.nowMillis = bob.clock.nowMillis + 20L * 60 * 1000
             val approve = bob.coordinator.approvePairing(
-                expired.id, expired.review!!, Verification.InPerson, alice.localIdentityId, null,
+                expired.id, expired.review!!, null,
             )
             assertTrue(approve is PairingResult.Rejected)
             assertEquals(ErrorCode.Expired, (approve as PairingResult.Rejected).error.code)
@@ -442,7 +417,7 @@ class PairingCoordinatorTest {
             val bobImport = bob.coordinator.importPairing(wrapper, PairingSource.Camera)
             val bobSession = (bobImport as PairingResult.Ok).session
             val bobApprove = bob.coordinator.approvePairing(
-                bobSession.id, bobSession.review!!, Verification.InPerson, alice.localIdentityId, null,
+                bobSession.id, bobSession.review!!, null,
             )
             val relationshipId = (bobApprove as PairingResult.Ok).session.relationshipId!!
             assertEquals(RelationshipOwnership.Owned, bob.coordinator.session(bobSession.id)!!.relationshipOwnership)
@@ -471,7 +446,7 @@ class PairingCoordinatorTest {
             val wrapper = (alice.coordinator.exportPairing(start.id) as Admission.Accepted<*>).value as PairingBytes
             val review = (bob.coordinator.importPairing(wrapper, PairingSource.Camera) as PairingResult.Ok).session
             val paired = (bob.coordinator.approvePairing(
-                review.id, review.review!!, Verification.InPerson, alice.localIdentityId, null,
+                review.id, review.review!!, null,
             ) as PairingResult.Ok).session
             val relationshipId = paired.relationshipId!!
             verifiedContact(bob.chatStore, "contact-1", alice.localIdentityId, relationshipId.toHex())
@@ -510,7 +485,7 @@ class PairingCoordinatorTest {
             val wrapper = (alice.coordinator.exportPairing(start.id) as Admission.Accepted<*>).value as PairingBytes
             val review = (bob.coordinator.importPairing(wrapper, PairingSource.Camera) as PairingResult.Ok).session
             val paired = (bob.coordinator.approvePairing(
-                review.id, review.review!!, Verification.InPerson, alice.localIdentityId, null,
+                review.id, review.review!!, null,
             ) as PairingResult.Ok).session
             val relationshipId = paired.relationshipId!!
             assertEquals(Route.Pending, paired.route)
@@ -546,7 +521,7 @@ class PairingCoordinatorTest {
             bob.chatStore.installationDao().updateContact(contact.copy(blocked = true))
 
             val blockedApproval = bob.coordinator.approvePairing(
-                review.id, review.review!!, Verification.InPerson, alice.localIdentityId, null,
+                review.id, review.review!!, null,
             ) as PairingResult.Rejected
 
             assertEquals(ErrorCode.Blocked, blockedApproval.error.code)
@@ -706,7 +681,7 @@ class PairingCoordinatorTest {
             ))
             bob.coordinator.store.save(drifted)
             val approve = bob.coordinator.approvePairing(
-                bobSession.id, bobSession.review!!, Verification.InPerson, bobSession.fingerprint, null,
+                bobSession.id, bobSession.review!!, null,
             )
             assertTrue(approve is PairingResult.Rejected)
             assertEquals(ErrorCode.PairingMismatch, (approve as PairingResult.Rejected).error.code)

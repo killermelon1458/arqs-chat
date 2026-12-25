@@ -58,11 +58,9 @@ class ChatUiTest {
 
     private fun review(view: PairingView, onApprove: () -> Unit = {}, onDecline: () -> Unit = {}) {
         compose.setContent {
-            var method by remember { mutableStateOf<Verification?>(null) }
-            var typed by remember { mutableStateOf("") }
             ChatTheme(Appearance.Light, null) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    PairingReview(view, method, typed, false, { method = it }, { typed = it }, onApprove, onDecline)
+                    PairingReview(view, false, onApprove, onDecline)
                 }
             }
         }
@@ -146,30 +144,28 @@ class ChatUiTest {
         compose.onNodeWithText("may or may not have been delivered", substring = true).assertExists()
     }
 
-    @Test fun reviewPreselectsNothingAndShowsTheFingerprint() {
+    @Test fun reviewShowsNameAndFingerprintAndTakesOneConfirmation() {
         var approved = 0
-        review(view(PairingSource.Camera), { approved++ })
+        review(view(PairingSource.Paste), { approved++ })
+        compose.onNodeWithText("Name (not verified): Sam").assertExists()
         compose.onNodeWithContentDescription("Fingerprint AAAA BBBB CCCC").assertExists()
-        compose.onNodeWithText("Approve this identity").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithTag("method-InPerson").performScrollTo().assertIsNotSelected().performClick().assertIsSelected()
-        compose.onNodeWithText("Approve this identity").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("I trust this fingerprint").performScrollTo().assertIsEnabled().performClick()
         assertEquals(1, approved)
     }
 
-    @Test fun pastedDataOffersNoDirectDeviceMethod() {
-        review(view(PairingSource.Paste))
-        compose.onNodeWithTag("method-InPerson").assertDoesNotExist()
-        compose.onNodeWithTag("method-IndependentFingerprint").performScrollTo().performClick()
-        compose.onNodeWithText("Approve this identity").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithTag("typed-fingerprint").performScrollTo().performTextInput("aaaabbbbcccc")
-        compose.onNodeWithText("Approve this identity").performScrollTo().assertIsEnabled()
+    @Test fun theWarningExplainsWithoutBlocking() {
+        review(view(PairingSource.Camera))
+        compose.onNodeWithText("ARQS Chat can't confirm who this fingerprint belongs to.").performScrollTo()
+            .performClick()
+        compose.onNodeWithText("You decide", substring = true).assertExists()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("I trust this fingerprint").performScrollTo().assertIsEnabled()
     }
 
-    @Test fun inviterDismissKeepsTheInvitation() {
+    @Test fun inviterCancelKeepsTheInvitation() {
         var dismissed = false
         review(view(PairingSource.Camera, PairingRole.Initiator, PairingStage.Response), onDecline = { dismissed = true })
-        compose.onNodeWithText("Decline").assertDoesNotExist()
-        compose.onNodeWithText("Dismiss (keep my invitation)").performScrollTo().performClick()
+        compose.onNodeWithText("Cancel").performScrollTo().performClick()
         assertTrue(dismissed)
     }
 

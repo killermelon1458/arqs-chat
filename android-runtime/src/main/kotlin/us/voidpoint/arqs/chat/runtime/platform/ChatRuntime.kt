@@ -198,15 +198,17 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         } else {
             null
         }
-        val acceptor = endpoint?.let { InboundAcceptor(chat, deps.e2ee, it, nowMs = deps.clock) }
+        val coordinator = PairingCoordinator(
+            chat, deps.e2ee, deps.sessionKeyProtector, deps.pairingClock, origin, routes, deps.routeOnlyEnabled,
+        )
+        val acceptor = endpoint?.let {
+            InboundAcceptor(chat, deps.e2ee, it, nowMs = deps.clock, onPeerTraffic = coordinator::confirmPeer)
+        }
         val dispatcher = if (acceptor != null) {
             InboundDispatcher(transport, PeerEvents(acceptor, deps.e2ee, engine))
         } else {
             null
         }
-        val coordinator = PairingCoordinator(
-            chat, deps.e2ee, deps.sessionKeyProtector, deps.pairingClock, origin, routes, deps.routeOnlyEnabled,
-        )
         return Binding(server?.id, origin, endpoint, transport, acceptor, dispatcher, coordinator, observed)
             .also { cached = it }
     }
@@ -290,6 +292,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             cachedIdentity = null
             cached = null
         }
+    }
+
+    /** Loads the ID of a just replaced identity, before it is recorded as available. */
+    fun loadLocalIdentity() {
+        localIdentity()
     }
 
     /**

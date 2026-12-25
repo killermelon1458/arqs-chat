@@ -1,6 +1,9 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -91,7 +94,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                         }.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Initials(title, 32)
+                        Avatar(summary?.avatar ?: view?.avatar, title, 32)
                         Spacer(Modifier.width(8.dp))
                         Text(title, maxLines = 1)
                     }
@@ -224,13 +227,21 @@ fun DeliveryIcon(delivery: Delivery, described: Boolean = true) {
         DeliveryMark.Failed -> Icons.Default.Error
         DeliveryMark.Unconfirmed -> Icons.Default.QuestionMark
     }
+    val description = delivery.label.takeIf { described }
+    if (delivery.mark == DeliveryMark.Read) {
+        // A filled badge, so that read differs from delivered by shape as well as by color.
+        val colors = readColors(MaterialTheme.colorScheme.surface.luminance() < .5f)
+        Box(Modifier.background(colors.badge, CircleShape).padding(horizontal = 4.dp, vertical = 1.dp)) {
+            Icon(icon, description, Modifier.size(20.dp), tint = colors.mark)
+        }
+        return
+    }
     val tint = when (delivery.mark) {
-        DeliveryMark.Read -> MaterialTheme.colorScheme.primary
         DeliveryMark.Failed -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     // Undescribed where the same words are visible beside it, so they are read once.
-    Icon(icon, delivery.label.takeIf { described }, Modifier.size(18.dp), tint = tint)
+    Icon(icon, description, Modifier.size(22.dp), tint = tint)
 }
 
 /** Distinct per message, so that a screen reader does not list identical buttons. */

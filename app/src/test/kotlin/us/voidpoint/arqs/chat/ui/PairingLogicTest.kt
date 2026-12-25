@@ -46,30 +46,35 @@ private class RecordingEngine(val approval: Admission<Any> = Admission.Accepted(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PairingLogicTest {
-    @Test fun directDeviceIsOfferedOnlyForCameraScans() {
-        assertTrue(Verification.InPerson in methods(PairingSource.Camera))
-        listOf(PairingSource.Paste, PairingSource.File, null).forEach {
-            assertEquals(listOf(Verification.TrustedChannel, Verification.IndependentFingerprint), methods(it))
-        }
-    }
-
-    @Test fun nothingApprovesWithoutAnExplicitChoice() {
-        assertFalse(canApprove(view(), null, ""))
-        assertTrue(canApprove(view(), Verification.TrustedChannel, ""))
-        assertFalse(canApprove(view(source = PairingSource.Paste), Verification.InPerson, ""))
-        assertFalse(canApprove(view(), Verification.IndependentFingerprint, " "))
-        assertTrue(canApprove(view(), Verification.IndependentFingerprint, "ab:cd"))
-        assertFalse(canApprove(view(stage = PairingStage.Expired), Verification.TrustedChannel, ""))
+    @Test fun confirmationNeedsAReviewedFingerprint() {
+        assertTrue(canApprove(view()))
+        assertTrue(canApprove(view(source = PairingSource.Paste)))
+        assertFalse(canApprove(view().copy(fingerprint = null)))
+        assertFalse(canApprove(view().copy(review = null)))
+        assertFalse(canApprove(view(stage = PairingStage.Expired)))
     }
 
     @Test fun eachRoleApprovesInItsOwnStage() {
         PairingStage.entries.forEach { stage ->
-            assertEquals(stage == PairingStage.Review, canApprove(view(stage), Verification.TrustedChannel, ""))
-            assertEquals(
-                stage == PairingStage.Response,
-                canApprove(view(stage, PairingRole.Initiator), Verification.TrustedChannel, ""),
-            )
+            assertEquals(stage == PairingStage.Review, canApprove(view(stage)))
+            assertEquals(stage == PairingStage.Response, canApprove(view(stage, PairingRole.Initiator)))
         }
+    }
+
+    @Test fun theUnverifiedNameIsShownSafely() {
+        assertNull(shownName(null))
+        assertNull(shownName(" \u202E\n "))
+        assertEquals("Samevil", shownName("Sam\u202E\nevil"))
+        assertEquals("\uD83D\uDE00".repeat(64), shownName("\uD83D\uDE00".repeat(100)))
+    }
+
+    @Test fun successIsNeverClaimedFromLocalApproval() {
+        val waiting = view(PairingStage.Paired, route = Route.Active).copy(awaitingPeer = true)
+        assertEquals("Waiting for the other device", routeOptions(waiting).headline)
+        assertEquals(PairingPanel.ResponseQr, panel(waiting, false, false))
+        val confirmed = waiting.copy(awaitingPeer = false, peerConfirmed = true)
+        assertEquals("Pairing successful", routeOptions(confirmed).headline)
+        assertEquals(PairingPanel.Outcome, panel(confirmed, false, false))
     }
 
     @Test fun discardNeverDependsOnUiMemory() {
@@ -107,7 +112,7 @@ class PairingLogicTest {
         var exported = false
         var finished = false
         approveAndContinue(
-            engine, backgroundScope, view(), Verification.TrustedChannel, "ignored", null,
+            engine, backgroundScope, view(), null,
             { exported = true }, { finished = true },
         )
         runCurrent() // The route attempt is in the background scope, which advanceUntilIdle does not wait for.
@@ -116,22 +121,14 @@ class PairingLogicTest {
         assertFalse(finished)
         assertEquals("ApprovePairing", engine.calls[0])
         assertEquals("export", engine.calls[1])
-        assertNull(engine.approved!!.matchedFingerprint)
-    }
-
-    @Test fun typedFingerprintIsPassedUnchanged() = runTest {
-        val engine = RecordingEngine()
-        approveAndContinue(
-            engine, backgroundScope, view(), Verification.IndependentFingerprint, "ab-cd", null, {}, {},
-        )
-        assertEquals("ab-cd", engine.approved!!.matchedFingerprint)
+        assertNull(engine.approved!!.replace)
     }
 
     @Test fun rejectedApprovalDoesNothingElse() = runTest {
         val rejected = Admission.Rejected(ChatError(ErrorCode.VerificationRequired, false, NextAction.Review))
         val engine = RecordingEngine(rejected)
         val result = approveAndContinue(
-            engine, backgroundScope, view(), Verification.TrustedChannel, "", null,
+            engine, backgroundScope, view(), null,
             { fail("exported") }, { fail("route") },
         )
         advanceUntilIdle()

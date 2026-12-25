@@ -116,9 +116,6 @@ class DemoEngine private constructor(private val base: ScenarioEngine) : ChatEng
             when {
                 view == null || !awaitingApproval(view) || view.review != command.review ->
                     rejected(ErrorCode.Invalid)
-                command.verification == Verification.IndependentFingerprint &&
-                    normalized(command.matchedFingerprint) != normalized(view.fingerprint) ->
-                    rejected(ErrorCode.VerificationRequired)
                 else -> {
                     publish(
                         view.copy(
