@@ -11,6 +11,7 @@ import android.graphics.ImageDecoder
 import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.draw.clip
@@ -46,6 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.AvatarInput
+import us.voidpoint.arqs.chat.ui.logic.LoadCache
 import us.voidpoint.arqs.chat.ui.logic.initials
 
 const val MAX_AVATAR_BYTES = 8_388_608
@@ -97,22 +99,30 @@ fun WideOutlinedButton(text: String, enabled: Boolean = true, onClick: () -> Uni
     OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Text(text) }
 }
 
-/** Reads stored picture bytes; provided by the app root. */
-val LocalAvatars = staticCompositionLocalOf<suspend (AvatarRef) -> ByteArray?> { { null } }
+/** Decoded pictures shared by every place that shows one. A stored picture never changes under its reference. */
+fun avatarCache(read: suspend (AvatarRef) -> ByteArray?) = LoadCache<AvatarRef, ImageBitmap>(16) { ref ->
+    read(ref)?.let { bytes -> withContext(Dispatchers.Default) { previewBitmap(bytes)?.asImageBitmap() } }
+}
 
-/** The local picture when there is one, else initials. Decorative, like [Initials]. */
+/** Provided by the app root. */
+val LocalAvatars = staticCompositionLocalOf { avatarCache { null } }
+
+/**
+ * The local picture when there is one, else initials, or empty space when [initialsFallback] is false.
+ * Decorative, like [Initials].
+ */
 @Composable
-fun Avatar(ref: AvatarRef?, name: String, size: Int = 40) {
-    val load = LocalAvatars.current
-    // A stored picture never changes under its reference.
-    val picture by produceState<ImageBitmap?>(null, ref) {
-        value = ref?.let { load(it) }?.let { bytes ->
-            withContext(Dispatchers.Default) { previewBitmap(bytes)?.asImageBitmap() }
-        }
+fun Avatar(ref: AvatarRef?, name: String, size: Int = 40, initialsFallback: Boolean = true) {
+    val cache = LocalAvatars.current
+    val picture by key(cache, ref) {
+        produceState(ref?.let(cache::peek)) { value = ref?.let { cache.get(it) } }
     }
     val shown = picture
-    if (shown == null) Initials(name, size)
-    else Image(shown, null, Modifier.size(size.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+    when {
+        shown != null -> Image(shown, null, Modifier.size(size.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+        initialsFallback -> Initials(name, size)
+        else -> Spacer(Modifier.size(size.dp))
+    }
 }
 
 /** Decorative: the adjacent name is what gets read. */

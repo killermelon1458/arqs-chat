@@ -147,8 +147,12 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                         val older = shown.messages.getOrNull(index + 1)
                         Column {
                             if (startsDay(older?.timestamp, message.timestamp)) DaySeparator(message.timestamp)
+                            val outgoing = message.direction == Direction.Outgoing
                             MessageBubble(
                                 message,
+                                picture = pictureSlot(shown.messages, index, installation.avatar != null),
+                                avatar = if (outgoing) installation.avatar else summary?.avatar ?: view?.avatar,
+                                name = if (outgoing) installation.displayName.orEmpty() else title,
                                 highlighted = highlighted == message.id.value.toString(),
                                 sendAllowed = gate.allowed,
                                 onReply = { model.edit(screen.id, composer.text, message.id) },
@@ -265,6 +269,9 @@ fun MessageBubble(
     onRetry: () -> Unit,
     onRepair: () -> Unit,
     onJump: (MessageId) -> Unit,
+    picture: PictureSlot = PictureSlot.None,
+    avatar: AvatarRef? = null,
+    name: String = "",
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -276,6 +283,14 @@ fun MessageBubble(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
     ) {
+        // Decorative: each bubble already says whether it is yours or received.
+        val beside: @Composable RowScope.() -> Unit = {
+            val gap = if (outgoing) Modifier.padding(start = 6.dp) else Modifier.padding(end = 6.dp)
+            Box(Modifier.align(Alignment.Bottom).then(gap).size(32.dp)) {
+                if (picture == PictureSlot.Picture) Avatar(avatar, name, 32, initialsFallback = !outgoing)
+            }
+        }
+        if (!outgoing && picture != PictureSlot.None) beside()
         Column(Modifier.weight(1f, fill = false), horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
             Surface(
                 color = when {
@@ -330,6 +345,7 @@ fun MessageBubble(
                 }
             }
         }
+        if (outgoing && picture != PictureSlot.None) beside()
         Box {
             IconButton(onClick = { menu = true }, Modifier.size(48.dp)) {
                 Icon(Icons.Default.MoreVert, actionsLabel(message))
