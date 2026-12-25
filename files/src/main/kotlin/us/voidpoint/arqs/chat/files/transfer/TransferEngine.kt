@@ -42,6 +42,11 @@ sealed interface EngineEvent {
     data class Changed(val key: TransferKey) : EngineEvent
 }
 
+enum class FrameKind { Manifest, Chunk, Request, Complete, CompleteAck, Other }
+
+/** [chunkIndex] is set for [FrameKind.Chunk] only; the adapter reads it from the frame. */
+class OutgoingFrame(val transferId: UUID, val kind: FrameKind, val chunkIndex: Int?, val bytes: ByteArray)
+
 interface TransferEngine {
     /** Null when refused (limits, unreadable source). */
     fun send(context: String, transferId: UUID, sourceRef: String, chunkSize: Long, budget: Long): TransferKey?
@@ -49,7 +54,13 @@ interface TransferEngine {
     fun reject(offer: Offer)
     fun receive(context: String, frame: ByteArray): List<EngineEvent>
     /** The next frame to send to [context], or null when there is nothing to send now. */
-    fun poll(context: String): ByteArray?
+    fun poll(context: String): OutgoingFrame?
+    /**
+     * Receiver: asks for up to [limit] missing chunks at index [from] or later (TACR `missing` then
+     * `retry` with that selection) and returns their indexes. It replaces a selection that was not
+     * polled out yet.
+     */
+    fun requestMissing(key: TransferKey, from: Int, limit: Int): IntArray
     /** One bounded step of local work; true while more remains. */
     fun work(): Boolean
     /** Nothing moves by itself after a restart or a lost frame: this reasserts what is outstanding. */
