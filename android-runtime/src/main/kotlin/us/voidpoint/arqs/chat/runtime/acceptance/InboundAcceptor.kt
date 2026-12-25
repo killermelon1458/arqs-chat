@@ -18,6 +18,8 @@ import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
 import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import us.voidpoint.arqs.chat.files.AvatarFrame
 import us.voidpoint.arqs.chat.files.FileFrame
+import us.voidpoint.arqs.chat.files.FileNames
+import us.voidpoint.arqs.chat.runtime.files.ChunkedTransfers
 import us.voidpoint.arqs.chat.files.FileLimits
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
 import us.voidpoint.arqs.chat.runtime.files.StorageSpace
@@ -117,6 +119,8 @@ class InboundAcceptor(
     /** A peer refused a file of ours. Called inside the acceptance transaction. */
     private val onFileRefused: (peer: String, messageId: UUID, reason: ChatContent.FileCancel.Reason) -> Unit =
         { _, _, _ -> },
+    /** Events of chunked transfers; without it offers have no app effect. */
+    private val transfers: ChunkedTransfers? = null,
     /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
     private val onPeerTraffic: (relationshipId: String) -> Unit = {},
 ) : InboundAcceptance {
@@ -367,9 +371,25 @@ class InboundAcceptor(
         // A route offer or response belongs to pairing. Over the carrier it is refused before the
         // engine records anything, so the same bytes can still be imported.
         if (isRoutePayload(message.payload())) return rejected()
+        // A transfer frame is never kept: from a sender that may not send it now, it is dropped and
+        // the receiver asks again for what it lacks.
+        val frame = FileFrame.decodeTransfer(message.payload())
+        if (frame != null && admit(
+                message.senderIdentityId.toHex(), message.relationshipId.toHex(), route,
+            ) !is Admission.Authorized
+        ) return rejected()
         val result = e2ee.acceptVerified(message) { _, verified ->
-            applyMessage(verified, route)
+            if (frame == null) applyMessage(verified, route)
             held.accepted(digest)
+        }
+        if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) {
+            // After the commit and before the acknowledgement, so an interrupted step is repeated by
+            // the redelivery. Every one of these is safe to apply twice.
+            try {
+                applyTransfer(message, frame, route)
+            } catch (_: Exception) {
+                return retain()
+            }
         }
         // Durably accepted now or earlier, so it can no longer be lost, whatever recovery decides.
         if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) {
@@ -511,7 +531,57 @@ class InboundAcceptor(
             is ChatContent.Profile -> applyProfile(learnFeatures(contact, content.features), content)
             is ChatContent.Features -> learnFeatures(contact, content.features)
             is ChatContent.FileCancel -> onFileRefused(sender, content.transferId, content.reason)
+            is ChatContent.FileOffer ->
+                applyOffer(local, contact, message.relationshipId.toHex(), event, content, hex(payload))
+            is ChatContent.FileAccept -> Unit
         }
+    }
+
+    private fun applyTransfer(message: VerifiedMessage, frame: ByteArray?, route: PacketRoute?) {
+        val transfers = transfers ?: return
+        val context = message.relationshipId.toHex()
+        if (frame != null) return transfers.frame(context, frame)
+        if (isFileFrame(message.payload())) return
+        val content = decode(message.payload())?.content ?: return
+        if (content !is ChatContent.FileOffer && content !is ChatContent.FileAccept && content !is ChatContent.FileCancel) return
+        if (admit(message.senderIdentityId.toHex(), context, route) !is Admission.Authorized) return
+        when (content) {
+            is ChatContent.FileOffer -> transfers.offered(context, content.transferId, content.size)
+            is ChatContent.FileAccept -> transfers.accepted(context, content.transferId, content.maxFrame)
+            is ChatContent.FileCancel -> transfers.cancelled(context, content.transferId)
+            else -> Unit
+        }
+    }
+
+    /** The history entry of an offered file, committed with the offer's acceptance. */
+    private fun applyOffer(
+        local: String, contact: ContactEntity, relationshipId: String, event: ChatEvent,
+        offer: ChatContent.FileOffer, digest: String,
+    ) {
+        val sender = contact.identityOrThrow()
+        val id = offer.transferId.toString()
+        val messages = store.messageDao()
+        if (messages.tombstone(local, sender, id) != null || messages.dedup(local, sender, id) != null) return
+        val name = FileNames.sanitize(offer.name)
+        val now = nowMs()
+        val insertion = store.insertMessageIfAbsent(
+            local,
+            IncomingMessage(
+                messageId = id, conversationId = contact.conversationId, senderIdentityId = sender,
+                direction = Direction.Incoming, contentType = FILE_CONTENT, content = name,
+                contentDigest = digest, replyToId = null, senderTimestampMs = epochMillis(event),
+                evidence = Evidence.PeerAccepted, sendStatus = null, retryable = false, failureReason = null,
+                acceptedAtMs = now, updatedAtMs = now,
+            ),
+        )
+        check(insertion is MessageInsertion.Inserted)
+        countUnread(contact, now)
+        store.fileDao().save(
+            FileTransferEntity(
+                local, sender, id, contact.conversationId, relationshipId, name, FileNames.mediaType(offer.mediaType),
+                offer.size, "", null, null, now,
+            ),
+        )
     }
 
     private fun admit(sender: String, relationshipId: String, route: PacketRoute?): Admission {

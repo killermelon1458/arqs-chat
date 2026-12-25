@@ -23,6 +23,9 @@ interface AppDao {
     @Query("SELECT * FROM contact WHERE activeIdentityId = :identityId LIMIT 1")
     fun contactByActiveIdentity(identityId: String): ContactEntity?
 
+    @Query("SELECT * FROM contact WHERE relationshipId = :relationshipId LIMIT 1")
+    fun contactByRelationship(relationshipId: String): ContactEntity?
+
     @Query("SELECT * FROM contact WHERE retiredAtMs IS NULL ORDER BY updatedAtMs DESC, id ASC")
     fun activeContacts(): List<ContactEntity>
 
@@ -148,8 +151,29 @@ interface FileDao {
     @Query("SELECT COALESCE(SUM(size), 0) FROM file_transfer WHERE recipientIdentityId = :local AND localName IS NOT NULL")
     fun storedIncoming(local: String): Long
 
+    @Query("SELECT * FROM file_transfer WHERE messageId = :messageId")
+    fun byMessageId(messageId: String): List<FileTransferEntity>
+
     @Query("SELECT localName FROM file_transfer WHERE localName IS NOT NULL")
     fun localNames(): List<String>
+}
+
+@Dao
+interface TransferDao {
+    @Query("SELECT * FROM chunk_transfer WHERE context = :context AND transferId = :transferId")
+    fun transfer(context: String, transferId: String): ChunkTransferEntity?
+
+    @Query("SELECT * FROM chunk_transfer")
+    fun all(): List<ChunkTransferEntity>
+
+    @Query("SELECT * FROM chunk_transfer WHERE transferId = :transferId")
+    fun byId(transferId: String): List<ChunkTransferEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun save(entity: ChunkTransferEntity)
+
+    @Query("DELETE FROM chunk_transfer WHERE context = :context AND transferId = :transferId")
+    fun delete(context: String, transferId: String)
 }
 
 @Dao

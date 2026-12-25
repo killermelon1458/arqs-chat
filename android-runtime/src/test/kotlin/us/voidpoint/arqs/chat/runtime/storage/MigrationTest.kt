@@ -87,11 +87,11 @@ class MigrationTest {
         }
 
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
             assertEquals("Me", chat.installation()!!.displayName)
-            assertEquals("the profile is sent again", 6, chat.installation()!!.displayNameRevision)
+            assertEquals("the profile is sent again", 7, chat.installation()!!.displayNameRevision)
             val contact = chat.installationDao().contact("c")!!
             assertEquals("Nick", contact.nickname)
             assertNull(contact.features)

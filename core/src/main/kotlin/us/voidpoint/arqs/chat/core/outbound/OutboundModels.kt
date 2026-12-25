@@ -36,7 +36,7 @@ data class OutboundPolicy(
     }
 }
 
-enum class OutboundKind { Message, Receipt, Profile, Avatar }
+enum class OutboundKind { Message, Receipt, Profile, Avatar, Control }
 enum class OutboundState { Pending, Sending, Sent, Waiting, Failed, ConfirmationUnknown, Terminal }
 
 /** What created a packet attempt. */

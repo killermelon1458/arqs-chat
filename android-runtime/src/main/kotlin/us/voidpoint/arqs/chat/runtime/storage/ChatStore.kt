@@ -87,6 +87,7 @@ class ChatStore(private val database: ChatDatabase) {
     fun transportDao(): TransportDao = transport
 
     fun fileDao(): FileDao = database.fileDao()
+    fun transferDao() = database.transferDao()
 
     fun pairingSessionDao(): PairingSessionDao = pairingSessions
 

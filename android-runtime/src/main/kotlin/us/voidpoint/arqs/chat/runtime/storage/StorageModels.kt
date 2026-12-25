@@ -82,6 +82,7 @@ enum class PairingState {
 }
 
 enum class OutboxKind {
+    Control,
     Message,
     Receipt,
     Profile,
@@ -461,4 +462,25 @@ data class FileTransferEntity(
     val localName: String?,
     val refusal: String?,
     val createdAtMs: Long,
+)
+
+/** One chunked transfer, keyed by the relationship it belongs to. */
+@Entity(tableName = "chunk_transfer", primaryKeys = ["context", "transferId"])
+data class ChunkTransferEntity(
+    val context: String,
+    val transferId: String,
+    val sending: Boolean,
+    val state: String,
+    val size: Long,
+    val ref: String?,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+    val reason: String?,
+    val chunkCount: Int,
+    val validatedCount: Int,
+    val chunkSize: Long,
+    val budget: Long,
+    val chunkSends: Long,
+    val engineFailure: String?,
+    val cleanup: Boolean,
 )

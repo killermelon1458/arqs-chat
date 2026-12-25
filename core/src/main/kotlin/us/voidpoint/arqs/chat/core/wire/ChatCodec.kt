@@ -110,6 +110,16 @@ class ChatCodecImpl : ChatCodec {
                 }
             }
             is ChatContent.Features -> writeFeatures(sb, content.features)
+            is ChatContent.FileOffer -> {
+                writeField(sb, "transfer_id"); sb.append(':'); writeString(sb, content.transferId.toString()); sb.append(',')
+                writeField(sb, "name"); sb.append(':'); writeString(sb, content.name); sb.append(',')
+                writeField(sb, "media_type"); sb.append(':'); writeString(sb, content.mediaType); sb.append(',')
+                writeField(sb, "size"); sb.append(':'); sb.append(content.size)
+            }
+            is ChatContent.FileAccept -> {
+                writeField(sb, "transfer_id"); sb.append(':'); writeString(sb, content.transferId.toString()); sb.append(',')
+                writeField(sb, "max_frame"); sb.append(':'); sb.append(content.maxFrame)
+            }
             is ChatContent.FileCancel -> {
                 writeField(sb, "transfer_id")
                 sb.append(':')
@@ -131,6 +141,8 @@ class ChatCodecImpl : ChatCodec {
         is ChatContent.Profile -> "profile.v1"
         is ChatContent.Features -> "features.v1"
         is ChatContent.FileCancel -> "file.cancel.v1"
+        is ChatContent.FileOffer -> "file.offer.v1"
+        is ChatContent.FileAccept -> "file.accept.v1"
     }
 
     private fun writeFeatures(sb: StringBuilder, features: List<String>) {
@@ -159,6 +171,10 @@ class ChatCodecImpl : ChatCodec {
                 if (utf8ByteCount(content.displayName) > 256) throw CodecFailure(CodecError.Invalid)
             }
             is ChatContent.Receipt, is ChatContent.FileCancel -> Unit
+            is ChatContent.FileOffer -> if (content.size <= 0 || utf8ByteCount(content.name) !in 1..255 ||
+                utf8ByteCount(content.mediaType) !in 1..255
+            ) throw CodecFailure(CodecError.Invalid)
+            is ChatContent.FileAccept -> if (content.maxFrame <= 0) throw CodecFailure(CodecError.Invalid)
             is ChatContent.Features ->
                 if (content.features.size !in 1..MAX_FEATURES || !content.features.all(FEATURE::matches)) {
                     throw CodecFailure(CodecError.Invalid)
@@ -210,6 +226,22 @@ class ChatCodecImpl : ChatCodec {
                 val list = features(content.entries["features"])
                 if (list.isEmpty()) throw CodecFailure(CodecError.Invalid)
                 ChatEvent(id, createdAt, ChatContent.Features(list))
+            }
+            "file.offer.v1" -> {
+                val transfer = uuidMember(content.entries, "transfer_id") ?: throw CodecFailure(CodecError.Invalid)
+                val name = stringMember(content.entries, "name") ?: throw CodecFailure(CodecError.Invalid)
+                val type = stringMember(content.entries, "media_type") ?: throw CodecFailure(CodecError.Invalid)
+                val size = (content.entries["size"] as? Json.Num)?.text?.toLongOrNull() ?: throw CodecFailure(CodecError.Invalid)
+                val offer = ChatContent.FileOffer(transfer, name, type, size)
+                validateContent(offer)
+                ChatEvent(id, createdAt, offer)
+            }
+            "file.accept.v1" -> {
+                val transfer = uuidMember(content.entries, "transfer_id") ?: throw CodecFailure(CodecError.Invalid)
+                val max = (content.entries["max_frame"] as? Json.Num)?.text?.toLongOrNull() ?: throw CodecFailure(CodecError.Invalid)
+                val accept = ChatContent.FileAccept(transfer, max)
+                validateContent(accept)
+                ChatEvent(id, createdAt, accept)
             }
             "file.cancel.v1" -> {
                 val transfer = uuidMember(content.entries, "transfer_id") ?: throw CodecFailure(CodecError.Invalid)

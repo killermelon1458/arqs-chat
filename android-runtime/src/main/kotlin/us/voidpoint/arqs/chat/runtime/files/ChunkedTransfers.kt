@@ -1,0 +1,401 @@
+package us.voidpoint.arqs.chat.runtime.files
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import tacr.v1.Capacity
+import us.voidpoint.arqs.chat.contract.Admission
+import us.voidpoint.arqs.chat.contract.ChatError
+import us.voidpoint.arqs.chat.contract.ErrorCode
+import us.voidpoint.arqs.chat.contract.MessageId
+import us.voidpoint.arqs.chat.contract.NextAction
+import us.voidpoint.arqs.chat.core.outbound.OutboundEngine
+import us.voidpoint.arqs.chat.core.outbound.OutboundPath
+import us.voidpoint.arqs.chat.core.outbound.OutboundSealer
+import us.voidpoint.arqs.chat.core.outbound.SealResult
+import us.voidpoint.arqs.chat.core.ports.CarrierPacket
+import us.voidpoint.arqs.chat.core.ports.ChatContent
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.chat.core.ports.TransportPort
+import us.voidpoint.arqs.chat.core.ports.TransportResult
+import us.voidpoint.arqs.chat.files.ChunkPlan
+import us.voidpoint.arqs.chat.files.FileFrame
+import us.voidpoint.arqs.chat.files.FileLimits
+import us.voidpoint.arqs.chat.files.chunkPlan
+import us.voidpoint.arqs.chat.files.chunkWindow
+import us.voidpoint.arqs.chat.files.frameBudget
+import us.voidpoint.arqs.chat.files.storageNeeded
+import us.voidpoint.arqs.chat.files.transfer.TransferControls
+import us.voidpoint.arqs.chat.files.transfer.TransferCoordinator
+import us.voidpoint.arqs.chat.files.transfer.TransferFiles
+import us.voidpoint.arqs.chat.files.transfer.TransferKey
+import us.voidpoint.arqs.chat.files.transfer.TransferReason
+import us.voidpoint.arqs.chat.files.transfer.TransferRecord
+import us.voidpoint.arqs.chat.files.transfer.TransferState
+import us.voidpoint.arqs.chat.files.transfer.TransferStore
+import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.ChunkTransferEntity
+import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.SendStatus
+import us.voidpoint.arqs.chat.runtime.storage.FileTransferEntity
+
+/**
+ * Files that travel as TACR frames, one per envelope. The [TransferCoordinator] decides what
+ * happens; this class gives it storage, control messages and a sender, and keeps history in step.
+ * A transfer's context is the relationship it belongs to.
+ */
+class ChunkedTransfers(
+    private val chat: ChatStore,
+    private val files: LocalFiles,
+    private val outbound: OutboundEngine,
+    private val sealer: OutboundSealer,
+    private val transport: TransportPort,
+    private val limits: FileLimits,
+    private val space: StorageSpace,
+    private val clock: () -> Long,
+    private val localIdentity: () -> String,
+) {
+    private val root = File(files.directory, "chunked")
+    private val sources = File(root, "src")
+    private val objects = File(root, "obj")
+    private val pumping = Mutex()
+    /** Packets whose submission did not finish, repeated unchanged. */
+    private val unsent = ArrayList<CarrierPacket>()
+    @Volatile private var pausedUntil = 0L
+    private var tickedAt = 0L
+    private val budget = maxOf(112L, limits.frameBudget())
+    private var created: Pair<TacrTransferEngine, TransferCoordinator>? = null
+
+    /** True once any transfer exists; until then nothing of TACR is opened. */
+    private fun used() = created != null || chat.transferDao().all().isNotEmpty()
+
+    @get:Synchronized
+    private val parts: Pair<TacrTransferEngine, TransferCoordinator>
+        get() = created ?: run {
+            val engine = TacrTransferEngine(File(root, "state"), sources, objects, maxOf(budget, 1L shl 20))
+            val coordinator = TransferCoordinator(
+                engine, store, controls, discard, maxFrame = { budget }, window = { chunkWindow(budget) }, now = clock,
+            )
+            (engine to coordinator).also {
+                created = it
+                coordinator.start()
+            }
+        }
+
+    private val coordinator get() = parts.second
+
+    /** The largest file that may be offered now. */
+    fun plan(): ChunkPlan? = limits.chunkPlan(
+        { b, c -> Capacity.maxObjectLength(b, c) ?: 0 },
+        sourceCopyFree = space.availableForFiles(files.directory),
+    )
+
+    // User actions.
+
+    /**
+     * Copies [source] into app storage and offers it. The history entry, its file row and the caption
+     * are committed together; a crash before the offer is repeated from them by [reconcile].
+     */
+    @Synchronized
+    fun send(
+        conversationId: UUID,
+        id: UUID,
+        name: String,
+        mediaType: String,
+        source: File,
+        caption: () -> Admission<MessageId>?,
+    ): Admission<MessageId> {
+        val path = outbound.transferPath(conversationId) ?: return rejected(ErrorCode.RouteUnavailable)
+        val contact = chat.installationDao().contactByRelationship(path.relationshipId)
+            ?: return rejected(ErrorCode.RouteUnavailable)
+        chat.fileDao().byMessageId(id.toString()).firstOrNull()?.let {
+            return if (it.name == name && it.relationshipId == path.relationshipId) Admission.Accepted(MessageId(id))
+            else rejected(ErrorCode.Invalid)
+        }
+        val size = source.length()
+        val plan = plan() ?: return rejected(ErrorCode.Oversize)
+        if (size <= 0 || size > plan.limit.bytes) return rejected(ErrorCode.Oversize)
+        val ref = "s-" + UUID.randomUUID()
+        val copy = File(sources, ref)
+        val sha256 = try {
+            copyDurably(source, copy)
+        } catch (e: IOException) {
+            copy.delete()
+            return rejected(ErrorCode.StorageUnavailable)
+        }
+        var refused: Admission<MessageId>? = null
+        try {
+            chat.inTransaction {
+                caption()?.let { if (it is Admission.Rejected) { refused = it; throw Rollback() } }
+                val opened = outbound.openTransfer(conversationId, id, name, sha256)
+                if (opened is Admission.Rejected) { refused = opened; throw Rollback() }
+                chat.fileDao().save(
+                    FileTransferEntity(
+                        path.recipient, localIdentity(), id.toString(), contact.conversationId, path.relationshipId,
+                        name, mediaType, copy.length(), sha256, "chunked/src/$ref", null, clock(),
+                    ),
+                )
+            }
+        } catch (_: Rollback) {
+            copy.delete()
+            return refused!!
+        }
+        coordinator.send(path.relationshipId, id, ref, copy.length())
+        return Admission.Accepted(MessageId(id))
+    }
+
+    /** Asks for an offered file. */
+    @Synchronized
+    fun download(conversationId: UUID, id: UUID): Admission<Unit> {
+        val row = incoming(conversationId, id) ?: return rejected(ErrorCode.Invalid)
+        val key = TransferKey(row.relationshipId, id)
+        val record = store.get(key) ?: return rejected(ErrorCode.Invalid)
+        val chunk = maxOf(1, budget - TransferCoordinator.CHUNK_OVERHEAD)
+        // Destinations are sparse, so what other downloads still need is not yet taken from free space.
+        val promised = store.all().filter { !it.sending && it.state.open && it.state != TransferState.Offered }
+            .sumOf { storageNeeded(it.size, chunk) }
+        if (storageNeeded(record.size, chunk) + promised > space.availableForFiles(files.directory)) {
+            return rejected(ErrorCode.StorageUnavailable)
+        }
+        if (!coordinator.accept(key, "r-" + UUID.randomUUID())) return rejected(ErrorCode.RouteUnavailable)
+        return Admission.Accepted(Unit)
+    }
+
+    /** False when this message is not an unfinished chunked transfer. */
+    @Synchronized
+    fun cancel(conversationId: UUID, id: UUID): Boolean {
+        val row = chat.fileDao().byMessageId(id.toString()).firstOrNull { it.conversationId == conversationId.toString() }
+            ?: return false
+        val key = TransferKey(row.relationshipId, id)
+        if (store.get(key)?.state?.open != true) return false
+        coordinator.cancel(key)
+        history()
+        return true
+    }
+
+    // Peer events. The acceptor has authenticated and admitted the sender.
+
+    fun offered(context: String, id: UUID, size: Long) = event { coordinator.onOffer(context, id, size) }
+
+    fun accepted(context: String, id: UUID, maxFrame: Long) = event { coordinator.onAccept(context, id, maxFrame) }
+
+    fun cancelled(context: String, id: UUID) = event {
+        // A cancel for a single-packet file is not a transfer and must not leave a tombstone.
+        if (store.get(TransferKey(context, id)) != null) coordinator.onCancel(context, id)
+    }
+
+    fun frame(context: String, bytes: ByteArray) = event { coordinator.onFrame(context, bytes) }
+
+    @Synchronized
+    private fun event(block: () -> Unit) {
+        block()
+        history()
+    }
+
+    // Progress.
+
+    /**
+     * One step of local work and sending. Returns the pause before the next step, or null when no
+     * transfer is open.
+     */
+    suspend fun pump(): Long? {
+        if (!used() || !pumping.tryLock()) return null
+        try {
+            var more = false
+            val batch = synchronized(this) {
+                repeat(WORK_STEPS) { more = parts.first.work() }
+                if (clock() - tickedAt !in 0 until TICK_MS) {
+                    tickedAt = clock()
+                    reconcile()
+                    coordinator.tick()
+                    history()
+                }
+                if (clock() < pausedUntil) return@synchronized emptyList<CarrierPacket>()
+                val packets = ArrayList(unsent)
+                unsent.clear()
+                val open = store.all().filter { it.state.open }.map { it.key.context }.distinct()
+                // A finished receiver still owes nothing; a finished sender only answers frames.
+                for (context in open + store.all().filter { it.state == TransferState.Done }.map { it.key.context }) {
+                    val path = path(context) ?: continue
+                    while (packets.size < PARALLEL && outbound.chargeFileSend()) {
+                        val frame = coordinator.poll(context) ?: break
+                        val sealed = sealer.seal(context, FileFrame.encodeTransfer(frame)) as? SealResult.Sealed ?: break
+                        packets += outbound.framePacket(path, sealed.envelope)
+                    }
+                }
+                packets
+            }
+            if (batch.isNotEmpty()) submit(batch)
+            if (batch.isNotEmpty() && clock() >= pausedUntil || more) return 0
+            return if (store.all().any { it.state.open }) IDLE_MS else null
+        } finally {
+            pumping.unlock()
+        }
+    }
+
+    private suspend fun submit(batch: List<CarrierPacket>) = coroutineScope {
+        val results = batch.map { packet -> async { packet to transport.submit(packet) } }.awaitAll()
+        for ((packet, result) in results) {
+            if (result !is TransportResult.Failed) continue
+            when (result.kind) {
+                TransportFailure.RateLimited, TransportFailure.Temporary, TransportFailure.Uncertain,
+                TransportFailure.Unauthorized,
+                -> {
+                    synchronized(this@ChunkedTransfers) { if (unsent.size < PARALLEL) unsent += packet }
+                    pausedUntil = clock() + (result.retryAfterSeconds?.coerceIn(1, 3600)?.times(1000) ?: RETRY_MS)
+                }
+                // Dropped: the receiver asks again for what it lacks.
+                else -> Unit
+            }
+        }
+    }
+
+    private fun path(context: String): OutboundPath? {
+        val contact = chat.installationDao().contactByRelationship(context) ?: return null
+        if (contact.blocked || contact.retiredAtMs != null) return null
+        return outbound.transferPath(UUID.fromString(contact.conversationId))?.takeIf { it.relationshipId == context }
+    }
+
+    /** Repairs what a crash or a change elsewhere left between history and transfer records. */
+    private fun reconcile() {
+        val dao = chat.installationDao()
+        for (record in store.all().filter { it.state.open }) {
+            val contact = dao.contactByRelationship(record.key.context)
+            if (contact == null || contact.blocked || contact.retiredAtMs != null) {
+                coordinator.dropContact(record.key.context)
+            } else if (row(record.key) == null) {
+                coordinator.cancel(record.key)
+            }
+        }
+    }
+
+    /** Writes the state of each transfer into its history entry. */
+    private fun history() {
+        for (record in store.all()) {
+            val row = row(record.key) ?: continue
+            val messages = chat.messageDao()
+            val message = messages.message(row.recipientIdentityId, row.senderIdentityId, row.messageId) ?: continue
+            if (!record.sending && record.state == TransferState.Done && row.localName == null) {
+                chat.fileDao().save(row.copy(localName = "chunked/obj/${record.ref}"))
+            }
+            if (!record.sending) continue
+            val updated = when (record.state) {
+                TransferState.Done -> message.copy(
+                    evidence = if (message.evidence == Evidence.Read) Evidence.Read else Evidence.PeerAccepted,
+                    sendStatus = SendStatus.Settled, failureReason = null,
+                )
+                TransferState.Failed, TransferState.Cancelled -> message.copy(
+                    sendStatus = SendStatus.Failed, failureReason = "TRANSFER_" + record.reason?.name,
+                )
+                else -> continue
+            }
+            if (updated != message) messages.updateMessage(updated.copy(updatedAtMs = clock()))
+        }
+    }
+
+    private fun row(key: TransferKey): FileTransferEntity? =
+        chat.fileDao().byMessageId(key.transferId.toString()).firstOrNull { it.relationshipId == key.context }
+
+    private fun incoming(conversationId: UUID, id: UUID): FileTransferEntity? =
+        chat.fileDao().byMessageId(id.toString())
+            .firstOrNull { it.conversationId == conversationId.toString() && it.recipientIdentityId == localIdentity() }
+
+    /** Deletes files that no history entry and no open transfer refers to. */
+    @Synchronized
+    fun sweep() {
+        if (!used()) return
+        chat.inTransaction {
+            val kept = chat.fileDao().localNames().toHashSet()
+            for (record in store.all().filter { it.state.open && it.ref != null }) {
+                kept += "chunked/${if (record.sending) "src" else "obj"}/${record.ref}"
+            }
+            for (directory in listOf(sources, objects)) {
+                directory.listFiles()?.filter { "chunked/${directory.name}/${it.name}" !in kept }?.forEach { it.delete() }
+            }
+        }
+    }
+
+    private val controls = object : TransferControls {
+        override fun peerAllowed(context: String) = path(context) != null
+
+        override fun offer(key: TransferKey, size: Long) {
+            val row = row(key) ?: return
+            control(key, "offer", ChatContent.FileOffer(key.transferId, row.name, row.mediaType, size))
+        }
+
+        override fun accept(key: TransferKey, maxFrame: Long) =
+            control(key, "accept", ChatContent.FileAccept(key.transferId, maxFrame))
+
+        override fun cancel(key: TransferKey) =
+            control(key, "cancel", ChatContent.FileCancel(key.transferId, ChatContent.FileCancel.Reason.Cancelled))
+
+        private fun control(key: TransferKey, type: String, content: ChatContent) {
+            val contact = chat.installationDao().contactByRelationship(key.context) ?: return
+            outbound.control(UUID.fromString(contact.conversationId), "$type:${key.transferId}", content)
+        }
+    }
+
+    /** A sender's copy stays with its history entry; only a partial download is removed. */
+    private val discard = TransferFiles { ref, sending -> if (!sending) File(objects, ref).delete() }
+
+    private val store = object : TransferStore {
+        override fun get(key: TransferKey) =
+            chat.transferDao().transfer(key.context, key.transferId.toString())?.let(::record)
+
+        override fun all() = chat.transferDao().all().map(::record)
+
+        override fun put(record: TransferRecord) = with(record) {
+            chat.transferDao().save(
+                ChunkTransferEntity(
+                    key.context, key.transferId.toString(), sending, state.name, size, ref, createdAt, updatedAt,
+                    reason?.name, chunkCount, validatedCount, chunkSize, budget, chunkSends, engineFailure?.name, cleanup,
+                ),
+            )
+        }
+
+        override fun delete(key: TransferKey) = chat.transferDao().delete(key.context, key.transferId.toString())
+    }
+
+    private fun record(row: ChunkTransferEntity) = TransferRecord(
+        TransferKey(row.context, UUID.fromString(row.transferId)), row.sending, TransferState.valueOf(row.state),
+        row.size, row.ref, row.createdAtMs, row.updatedAtMs, row.reason?.let(TransferReason::valueOf),
+        row.chunkCount, row.validatedCount, row.chunkSize, row.budget, row.chunkSends,
+        row.engineFailure?.let(us.voidpoint.arqs.chat.files.transfer.EngineFailure::valueOf), row.cleanup,
+    )
+
+    private fun copyDurably(from: File, to: File): String {
+        sources.mkdirs()
+        val digest = MessageDigest.getInstance("SHA-256")
+        from.inputStream().use { input ->
+            FileOutputStream(to).use { out ->
+                val buffer = ByteArray(1 shl 16)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                    out.write(buffer, 0, n)
+                }
+                out.fd.sync()
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun rejected(code: ErrorCode) = Admission.Rejected(ChatError(code, false, NextAction.None))
+
+    private class Rollback : RuntimeException()
+
+    private companion object {
+        const val PARALLEL = 4
+        const val WORK_STEPS = 64
+        const val TICK_MS = 1_000L
+        const val IDLE_MS = 500L
+        const val RETRY_MS = 15_000L
+    }
+}

@@ -84,7 +84,7 @@ class SchemaExportTest : StorageTest() {
         accept(recipient, message)
 
         val database = fixture.database()
-        database.openHelper.writableDatabase.execSQL("PRAGMA user_version = 4")
+        database.openHelper.writableDatabase.execSQL("PRAGMA user_version = 5")
         database.openHelper.writableDatabase.execSQL("CREATE TABLE sentinel (id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
         database.openHelper.writableDatabase.execSQL("INSERT INTO sentinel (id, value) VALUES (1, 'keep')")
         fixture.closeDatabase()

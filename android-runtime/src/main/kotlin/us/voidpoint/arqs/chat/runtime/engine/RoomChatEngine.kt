@@ -64,8 +64,11 @@ fun interface Enroller {
     suspend fun enroll(origin: String): EnrollmentResult
 }
 
+/** The largest file handed to the UI as one array; larger ones are streamed. */
+private const val MAX_BYTES_IN_MEMORY = 48L * 1024 * 1024
+
 private val SNAPSHOT_TABLES = arrayOf(
-    "installation", "contact", "conversation", "message", "file_transfer", "server", "route", "cleanup_task",
+    "installation", "contact", "conversation", "message", "file_transfer", "chunk_transfer", "server", "route", "cleanup_task",
 )
 
 /** State that is not in the database. */
@@ -214,7 +217,7 @@ class RoomChatEngine(
     ) { views.contact(id, it) }
 
     override fun history(id: ConversationId, window: HistoryWindow): Flow<Load<MessagePage>> =
-        observe(chat.changes("message", "message_tombstone", "file_transfer")) { Load.Data(views.history(id, window)) }
+        observe(chat.changes("message", "message_tombstone", "file_transfer", "chunk_transfer")) { Load.Data(views.history(id, window)) }
 
     override fun search(query: SearchQuery): Flow<Load<SearchPage>> =
         observe(chat.changes("message", "contact")) { Load.Data(views.search(query)) }
@@ -251,7 +254,10 @@ class RoomChatEngine(
     ): Admission<FileAllowance> = guarded {
         identityError()?.let { return@guarded it }
         fileRecipient(conversation) ?: return@guarded rejected(ErrorCode.Unsupported)
-        val limit = fileLimit(FileNames.sanitize(name), FileNames.mediaType(mediaType))
+        val single = fileLimit(FileNames.sanitize(name), FileNames.mediaType(mediaType))
+        val contact = fileRecipient(conversation)
+        val chunked = if (contact?.acceptsTransfers() == true) runtime.transfers.plan()?.limit else null
+        val limit = if (chunked != null && chunked.bytes > single.bytes) chunked else single
         Admission.Accepted(FileAllowance(limit.bytes, FileLimitCause.valueOf(limit.cause.name)))
     }
 
@@ -261,13 +267,19 @@ class RoomChatEngine(
         val name = FileNames.sanitize(action.name)
         val type = FileNames.mediaType(action.mediaType)
         val limit = fileLimit(name, type)
-        if (action.bytes.size > limit.bytes) {
+        val length = action.source?.length() ?: action.bytes.size.toLong()
+        if (action.source != null && length > limit.bytes && contact.acceptsTransfers()) {
+            return@guarded sendChunked(action, name, type)
+        }
+        // A file given by its source that fits one packet goes the ordinary way.
+        val bytes = action.source?.takeIf { length <= limit.bytes }?.readBytes() ?: action.bytes
+        if (length > limit.bytes) {
             return@guarded rejected(
                 if (limit.cause == LimitCause.Storage) ErrorCode.StorageUnavailable else ErrorCode.Oversize,
             )
         }
         val outbound = runtime.outbound
-        val file = SingleFile(action.requestId, name, type, Instant.ofEpochMilli(clock()), action.bytes)
+        val file = SingleFile(action.requestId, name, type, Instant.ofEpochMilli(clock()), bytes)
         require(action.caption == null || action.caption?.conversation == action.conversation)
         val admitted: Admission<MessageId> = try { chat.inTransaction {
             val peer = contact.activeIdentityId ?: return@inTransaction rejected(ErrorCode.RouteUnavailable)
@@ -293,7 +305,7 @@ class RoomChatEngine(
                 chat.fileDao().save(
                     FileTransferEntity(
                         peer, local, id, contact.conversationId, checkNotNull(contact.relationshipId), name, type,
-                        action.bytes.size.toLong(), file.sha256, runtime.files.write(action.bytes), null, clock(),
+                        bytes.size.toLong(), file.sha256, runtime.files.write(bytes), null, clock(),
                     ),
                 )
             }
@@ -306,6 +318,28 @@ class RoomChatEngine(
         admitted
     }
 
+    private fun sendChunked(action: SendFile, name: String, type: String): Admission<MessageId> {
+        val source = action.source ?: return rejected(ErrorCode.Invalid)
+        require(action.caption == null || action.caption?.conversation == action.conversation)
+        val outbound = runtime.outbound
+        val result = runtime.transfers.send(action.conversation.value, action.requestId, name, type, source) {
+            action.caption?.let { outbound.send(it) }
+        }
+        if (result is Admission.Accepted) runtime.onLocalChange()
+        return result
+    }
+
+    override suspend fun file(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? =
+        withContext(io) {
+            try {
+                chat.fileDao().inConversation(
+                    conversation.value.toString(), message.value.toString(), StoredDirection.valueOf(direction.name),
+                )?.localName?.let { runtime.files.file(it) }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
     private class Refused(val result: Admission<MessageId>) : RuntimeException()
 
     override suspend fun fileBytes(
@@ -317,7 +351,7 @@ class RoomChatEngine(
             chat.fileDao().inConversation(
                 conversation.value.toString(), message.value.toString(), StoredDirection.valueOf(direction.name),
             )
-                ?.localName?.let { runtime.files.read(it) }
+                ?.takeIf { it.size <= MAX_BYTES_IN_MEMORY }?.localName?.let { runtime.files.file(it)?.readBytes() }
         } catch (_: Exception) {
             null
         }
@@ -336,6 +370,10 @@ class RoomChatEngine(
     )
 
     private fun cancelFile(command: Command.CancelFile): Admission<Unit> {
+        if (runtime.transfers.cancel(command.conversation.value, command.message.value)) {
+            runtime.onLocalChange()
+            return Admission.Accepted(Unit)
+        }
         val dao = chat.installationDao()
         val contact = dao.conversation(command.conversation.value.toString())?.let { dao.contact(it.contactId) }
         val peer = contact?.activeIdentityId ?: return rejected(ErrorCode.Invalid)
@@ -402,6 +440,8 @@ class RoomChatEngine(
             is Command.RetryMessage -> runtime.outbound
                 .retry(command.conversation.value, command.message.value).also { runtime.onLocalChange() }
             is Command.CancelFile -> cancelFile(command)
+            is Command.DownloadFile -> runtime.transfers.download(command.conversation.value, command.message.value)
+                .also { runtime.onLocalChange() }
             is Command.ConfirmDelete -> runtime.lifecycle
                 .deleteHistory(command.conversation.value.toString(), command.message?.value?.toString())
                 .also {

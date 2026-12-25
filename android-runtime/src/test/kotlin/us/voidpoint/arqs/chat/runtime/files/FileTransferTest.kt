@@ -57,6 +57,61 @@ class FileTransferTest {
 
     private fun Node.sent(peer: Node, id: UUID) = history(peer).single { it.messageId == id.toString() }
 
+    private suspend fun Node.sendLarge(peer: Node, bytes: ByteArray): UUID {
+        val source = java.io.File.createTempFile("large", ".bin").apply { writeBytes(bytes); deleteOnExit() }
+        val id = UUID.randomUUID()
+        val result = runtime.transfers.send(conversationId(peer), id, "photo.jpg", "image/jpeg", source) { null }
+        assertTrue(result.toString(), result is Admission.Accepted)
+        return id
+    }
+
+    private fun Node.state(id: UUID) = chat.transferDao().byId(id.toString()).singleOrNull()?.state
+
+    /** Runs both sides until [done] or the round limit. */
+    private suspend fun run(a: Node, b: Node, rounds: Int = 60, done: () -> Boolean): Boolean {
+        repeat(rounds) {
+            if (done()) return true
+            a.runtime.sync()
+            b.runtime.sync()
+        }
+        return done()
+    }
+
+    @Test
+    fun aLargeFileIsOfferedThenDownloadedAndReceipted() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob) // features
+        val bytes = content(3_000_000)
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        assertNull(bob.received(alice, id)!!.localName)
+        assertTrue(bob.runtime.transfers.download(bob.conversationId(alice), id) is Admission.Accepted)
+        run(alice, bob) { alice.state(id) == "Done" && bob.state(id) == "Done" }
+        assertTrue("${alice.state(id)} ${bob.state(id)} bob=${bob.outbox(alice).map { "${it.kind} ${it.dedupeKey} ${it.state}" }} alice=${alice.outbox(bob).map { "${it.kind} ${it.state}" }} inbox=${network.inboxes[alice.endpoint]?.size}", alice.state(id) == "Done" && bob.state(id) == "Done")
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+        assertEquals(Evidence.PeerAccepted, alice.sent(bob, id).evidence)
+        assertEquals(SendStatus.Settled, alice.sent(bob, id).sendStatus)
+        alice.runtime.maintain()
+        bob.runtime.maintain()
+        assertTrue("copies stay with history", alice.runtime.files.file(alice.received(bob, id)?.localName ?: alice.chat.fileDao().byMessageId(id.toString()).single().localName!!) != null)
+    }
+
+    @Test
+    fun aLargeFileContinuesAfterBothSidesRestartMidway() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val bytes = content(6_000_000)
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        assertTrue(run(alice, bob) { (bob.chat.transferDao().byId(id.toString()).single().validatedCount) > 0 })
+        assertNotEquals("Done", bob.state(id))
+        alice.restart()
+        bob.restart()
+        assertTrue("${alice.state(id)} ${bob.state(id)}", run(alice, bob, 120) { bob.state(id) == "Done" })
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+    }
+
     @Test
     fun calculatedSizesMatchRealSealedEnvelopes() {
         val alice = node()
@@ -303,9 +358,9 @@ class FileTransferTest {
             bob.runtime.maintain()
             exchange(bob, alice)
         }
-        assertEquals("avatar1,file1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
+        assertEquals("avatar1,file1,tacr1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
         // Bob has no name, so its features travel alone and no name appears.
-        assertEquals("avatar1,file1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
+        assertEquals("avatar1,file1,tacr1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
         assertEquals("Peer name", alice.chat.installationDao().contact(alice.contactId(bob))!!.peerName)
         val submitted = alice.submitted.size + bob.submitted.size
         repeat(3) {

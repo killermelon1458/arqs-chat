@@ -21,6 +21,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
+import us.voidpoint.arqs.chat.runtime.files.ChunkedTransfers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -140,6 +142,11 @@ data class MaintenanceReport(
  * publishing a contact or route. Nothing here logs.
  */
 class ChatRuntime(private val deps: RuntimeDependencies) {
+    private companion object {
+        const val BACKGROUND_TRANSFER_STEPS = 64
+        const val TRANSFER_RETRY_MS = 5_000L
+    }
+
     private val chat = deps.chat
     private val timing = deps.timing
     private val transports = TransportCache(deps.credentials, deps.transports)
@@ -171,6 +178,13 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         fileSendsPerMinute = FileLimits.FILE_SENDS_PER_MINUTE,
         filesInFlight = FileLimits.IN_FLIGHT_PER_CONTACT,
     )
+
+    /** Files that travel in several packets. */
+    val transfers = ChunkedTransfers(
+        chat, files, engine, E2eeOutboundSealer(deps.e2ee), ActiveTransport(::binding), deps.fileLimits,
+        deps.storageSpace, deps.clock, ::localIdentity,
+    )
+    private val transferWake = Channel<Unit>(Channel.CONFLATED)
 
     private val lifecycleEngine = LifecycleEngine(
         lifecycleStore,
@@ -229,6 +243,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 files = files, storageSpace = deps.storageSpace, limits = deps.fileLimits,
                 onFileRefused = { peer, id, reason -> engine.refuseFile(peer, id, reason) },
                 pictures = pictures,
+                transfers = transfers,
             )
         }
         val dispatcher = if (acceptor != null) {
@@ -310,6 +325,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(Unit) { notifications.publish() }
             step(Unit) { pictures.sweep() }
             step(Unit) { files.sweep() }
+            step(Unit) { transfers.sweep() }
             MaintenanceReport(allowed, established, revoked, deferred, problems, failed)
         }
     }
@@ -349,6 +365,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
      * may be called from the main thread.
      */
     fun onLocalChange() {
+        transferWake.trySend(Unit)
         // Registered here and in [start], so catch-up exists even if no pass ever finishes.
         deps.scheduler.ensurePeriodic()
         maintenanceRequested = true
@@ -379,6 +396,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 mergeDelivered()
                 notifications.publish()
                 workWake.trySend(Unit)
+                transferWake.trySend(Unit)
             }
         }
         report
@@ -395,7 +413,24 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             if (!more) break
         }
         drain()
+        // Background work moves a transfer a bounded step; continuous transfer needs the app open.
+        for (round in 0 until BACKGROUND_TRANSFER_STEPS) {
+            if (pumpTransfers() != 0L) break
+            receive(0)
+        }
         schedule()
+    }
+
+    /** One transfer step; see [ChunkedTransfers.pump]. */
+    suspend fun pumpTransfers(): Long? = withContext(deps.io) { if (ready()) transfers.pump() else null }
+
+    private suspend fun CoroutineScope.transferLoop() {
+        while (isActive) {
+            var wait: Long? = TRANSFER_RETRY_MS
+            isolated { wait = pumpTransfers() }
+            val pause = wait ?: timing.maintenanceIntervalMs
+            if (pause <= 0) yield() else withTimeoutOrNull(pause) { transferWake.receive() }
+        }
     }
 
     /** Registers the periodic job and a job for the earliest persisted deadline. */
@@ -440,6 +475,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         val scope = CoroutineScope(job + deps.io)
         scope.launch { workLoop() }
         scope.launch { pollLoop() }
+        scope.launch { transferLoop() }
         foreground = job
     }
 

@@ -264,7 +264,8 @@ class TransferCoordinator(
 
     private fun observe(record: TransferRecord, status: EngineStatus): TransferRecord {
         if (status.restoring) return record
-        val done = if (record.sending) status.phase == EnginePhase.Confirmed else
+        // A sender has its answer with COMPLETE; the receiver only once it verified the whole file.
+        val done = if (record.sending) status.phase == EnginePhase.SentComplete || status.phase == EnginePhase.Confirmed else
             status.phase == EnginePhase.Verified || status.phase == EnginePhase.Confirmed
         val progressed = status.validatedCount > record.validatedCount
         val reason = if (status.paused) TransferReason.Paused else null

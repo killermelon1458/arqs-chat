@@ -36,6 +36,7 @@ object FileFrame {
     private const val VERSION: Byte = 1
     private const val KIND_SINGLE: Byte = 1
     private const val KIND_AVATAR: Byte = 2
+    private const val KIND_TRANSFER: Byte = 3
     private const val PURPOSE = "file"
     private const val PURPOSE_AVATAR = "avatar"
     private val KEYS = setOf("transfer_id", "name", "media_type", "size", "sha256", "created_at", "purpose")
@@ -55,6 +56,17 @@ object FileFrame {
         file.content.copyInto(out, FileLimits.FRAME_HEADER_BYTES + metadata.size)
         return out
     }
+
+    /** One TACR frame of a chunked transfer behind the file frame header. */
+    fun encodeTransfer(frame: ByteArray): ByteArray =
+        byteArrayOf(0, 'A'.code.toByte(), 'C'.code.toByte(), 'F'.code.toByte(), VERSION, KIND_TRANSFER) + frame
+
+    fun decodeTransfer(payload: ByteArray): ByteArray? {
+        if (!isFileFrame(payload) || payload.size <= TRANSFER_HEADER || payload[4] != VERSION || payload[5] != KIND_TRANSFER) return null
+        return payload.copyOfRange(TRANSFER_HEADER, payload.size)
+    }
+
+    private const val TRANSFER_HEADER = 6
 
     /** The most metadata this name and type can need, for a limit known before the file is read. */
     fun maxMetadataBytes(name: String, mediaType: String): Int = metadata(

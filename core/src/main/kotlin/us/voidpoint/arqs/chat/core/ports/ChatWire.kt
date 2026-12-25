@@ -14,7 +14,13 @@ sealed interface ChatContent {
     /** The features of a sender that has no name to publish. */
     data class Features(val features: List<String>) : ChatContent
 
-    /** The recipient of a file says it will not keep it. */
+    /** A file too large for one packet is announced; nothing is sent until the recipient accepts. */
+    data class FileOffer(val transferId: UUID, val name: String, val mediaType: String, val size: Long) : ChatContent
+
+    /** The recipient wants the offered file and takes frames of at most [maxFrame] bytes. */
+    data class FileAccept(val transferId: UUID, val maxFrame: Long) : ChatContent
+
+    /** Either side of a file says it has stopped. */
     data class FileCancel(val transferId: UUID, val reason: Reason) : ChatContent {
         enum class Reason(val wire: String) { NoSpace("no_space"), Quota("quota"), Cancelled("cancelled") }
     }
@@ -38,7 +44,7 @@ interface ChatCodec {
 }
 
 /** Features this build advertises to its contacts. */
-val CHAT_FEATURES: List<String> = listOf("file1", "avatar1")
+val CHAT_FEATURES: List<String> = listOf("file1", "avatar1", "tacr1")
 
 /** Start of every binary application payload; JSON events start with `{`. */
 private val FILE_FRAME_MAGIC = byteArrayOf(0, 'A'.code.toByte(), 'C'.code.toByte(), 'F'.code.toByte())

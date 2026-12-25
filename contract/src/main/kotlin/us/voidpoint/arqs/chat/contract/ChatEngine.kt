@@ -130,7 +130,14 @@ data class Attachment(
     val size: Long,
     val available: Boolean,
     val refusal: FileRefusal? = null,
+    /** Set for a file that travels in several packets. */
+    val transfer: TransferState? = null,
 )
+
+enum class TransferPhase { Offered, Active, Done, Failed, Cancelled }
+
+/** [fraction] of the file that has arrived (receiving) or been sent once (sending). */
+data class TransferState(val phase: TransferPhase, val fraction: Float)
 
 /** Which input set the largest file that can be sent. */
 enum class FileLimitCause { PacketLimit, Memory, Storage }
@@ -148,6 +155,8 @@ class SendFile(
     val mediaType: String,
     val bytes: ByteArray,
     val caption: SendText? = null,
+    /** For a file too large to hand over as bytes: its content, which the engine copies. [bytes] is then empty. */
+    val source: java.io.File? = null,
 )
 
 data class Draft(val text: String, val replyTo: MessageId?)
@@ -243,6 +252,8 @@ interface ChatEngine {
      * sender: the peer may reuse one of ours, so [direction] is part of the key.
      */
     suspend fun fileBytes(conversation: ConversationId, message: MessageId, direction: Direction): ByteArray? = null
+    /** The app's own copy of a message's file, to stream it; null when there is none. */
+    suspend fun file(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? = null
     suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
     suspend fun exportPairing(id: SessionId): Admission<PairingBytes>
     suspend fun <T> submit(command: Command<T>): Admission<T>

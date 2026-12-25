@@ -513,14 +513,17 @@ class RoomChatEngineTest {
         await { bob.engine.conversations.value.single().acceptsFiles }
         val conversation = alice.engine.conversations.value.single().id
         val allowance = alice.engine.fileAllowance(conversation, "../photo.png", "image/png").ok()
-        assertEquals(FileLimitCause.PacketLimit, allowance.cause)
+        // The contact takes chunked transfers; what one packet holds is what bytes alone may carry.
+        val single = us.voidpoint.arqs.chat.files.FileLimits()
+            .singlePacket(us.voidpoint.arqs.chat.files.FileFrame.maxMetadataBytes("photo.png", "image/png")).bytes.toInt()
+        assertTrue(allowance.maxBytes > single)
 
-        val over = ByteArray(allowance.maxBytes.toInt() + 1)
+        val over = ByteArray(single + 1)
         assertEquals(
             ErrorCode.Oversize,
             alice.engine.sendFile(SendFile(UUID.randomUUID(), conversation, "photo.png", "image/png", over)).code(),
         )
-        val bytes = ByteArray(allowance.maxBytes.toInt()) { (it % 251).toByte() }
+        val bytes = ByteArray(single) { (it % 251).toByte() }
         val action = SendFile(UUID.randomUUID(), conversation, "../photo.png", "image/png", bytes)
         val id = alice.engine.sendFile(action).ok()
         assertEquals("a repeated request admits once", id, alice.engine.sendFile(action).ok())

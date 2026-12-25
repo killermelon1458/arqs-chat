@@ -22,8 +22,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CleanupTaskEntity::class,
         PairingSessionEntity::class,
         FileTransferEntity::class,
+        ChunkTransferEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -39,8 +40,10 @@ abstract class ChatDatabase : RoomDatabase() {
 
     abstract fun fileDao(): FileDao
 
+    abstract fun transferDao(): TransferDao
+
     companion object {
-        const val VERSION: Int = 3
+        const val VERSION: Int = 4
         const val DATABASE_NAME: String = "arqs-chat.db"
     }
 }
@@ -77,6 +80,21 @@ val MIGRATION_2_3: Migration = object : Migration(2, 3) {
         db.execSQL("ALTER TABLE `installation` ADD COLUMN `shareAvatar` INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `contact` ADD COLUMN `receivedAvatarRevision` INTEGER NOT NULL DEFAULT 0")
         // Contacts learn that this build takes pictures from a new profile revision.
+        db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
+    }
+}
+
+/** Additive: chunked transfers. The bumped own revision advertises the new feature to every contact. */
+val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `chunk_transfer` (`context` TEXT NOT NULL, `transferId` TEXT NOT NULL, " +
+                "`sending` INTEGER NOT NULL, `state` TEXT NOT NULL, `size` INTEGER NOT NULL, `ref` TEXT, " +
+                "`createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, `reason` TEXT, " +
+                "`chunkCount` INTEGER NOT NULL, `validatedCount` INTEGER NOT NULL, `chunkSize` INTEGER NOT NULL, " +
+                "`budget` INTEGER NOT NULL, `chunkSends` INTEGER NOT NULL, `engineFailure` TEXT, " +
+                "`cleanup` INTEGER NOT NULL, PRIMARY KEY(`context`, `transferId`))",
+        )
         db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
     }
 }

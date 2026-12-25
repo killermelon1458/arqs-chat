@@ -3,6 +3,7 @@ package us.voidpoint.arqs.chat.runtime.engine
 import java.time.Instant
 import java.util.UUID
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.files.transfer.TransferState as FileState
 import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
 import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
@@ -144,7 +145,21 @@ internal class EngineViews(private val chat: ChatStore) {
                 FileRefusal.Quota
             else -> null
         }
-        return Attachment(file.name, file.mediaType, file.size, file.localName != null, refusal)
+        val record = chat.transferDao().transfer(file.relationshipId, file.messageId)
+        val transfer = record?.let {
+            val phase = when (FileState.valueOf(it.state)) {
+                FileState.Offered -> TransferPhase.Offered
+                FileState.Accepted, FileState.Active -> TransferPhase.Active
+                FileState.Done -> TransferPhase.Done
+                FileState.Failed -> TransferPhase.Failed
+                FileState.Cancelled, FileState.Tombstone -> TransferPhase.Cancelled
+            }
+            val moved = if (it.sending) it.chunkSends else it.validatedCount.toLong()
+            val fraction = if (phase == TransferPhase.Done) 1f else
+                if (it.chunkCount > 0) (moved.toFloat() / it.chunkCount).coerceIn(0f, 1f) else 0f
+            TransferState(phase, fraction)
+        }
+        return Attachment(file.name, file.mediaType, file.size, file.localName != null, refusal, transfer)
     }
 
     private fun failure(reason: String?): ChatError {
@@ -205,5 +220,7 @@ internal class EngineViews(private val chat: ChatStore) {
 }
 
 internal fun ContactEntity.acceptsAvatar(): Boolean = features?.split(',')?.contains("avatar1") == true
+
+internal fun ContactEntity.acceptsTransfers(): Boolean = features?.split(',')?.contains("tacr1") == true
 
 internal fun ContactEntity.acceptsFiles(): Boolean = features?.split(',')?.contains("file1") == true

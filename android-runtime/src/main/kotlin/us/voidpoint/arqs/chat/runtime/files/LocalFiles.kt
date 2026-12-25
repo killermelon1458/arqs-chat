@@ -73,8 +73,9 @@ open class LocalFiles(
 
     fun read(name: String): ByteArray? = file(name)?.readBytes()
 
-    fun file(name: String): File? =
-        File(directory, name).takeIf { name.startsWith(PREFIX) && it.parentFile == directory && it.isFile }
+    fun file(name: String): File? = File(directory, name).takeIf {
+        it.isFile && (name.startsWith(PREFIX) && it.parentFile == directory || CHUNKED.matches(name))
+    }
 
     fun delete(name: String) {
         file(name)?.delete()
@@ -116,6 +117,8 @@ open class LocalFiles(
 
     private companion object {
         const val PREFIX = "f-"
+        /** A file of a chunked transfer, in a directory of its own that the transfers sweep. */
+        val CHUNKED = Regex("chunked/(src/s|obj/r)-[0-9a-f-]{36}")
         val REFERENCE = byteArrayOf(0) + "blob:".toByteArray()
     }
 }

@@ -139,6 +139,71 @@ class OutboundEngine(
         }
 
     /**
+     * Queues a transfer control event. While one with the same [subject] is unfinished, asking again
+     * adds nothing.
+     */
+    fun control(conversationId: UUID, subject: String, content: ChatContent): Admission<Unit> = store.transaction {
+        val path = when (val found = store.path(conversationId)) {
+            is PathResult.Ready -> found.path
+            is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+        }
+        val queued = store.items(path.recipient, OutboundKind.Control).filter { it.key.substringBeforeLast('#') == subject }
+        if (queued.any { it.state != OutboundState.Terminal && it.state != OutboundState.Failed && pinned(it, path) }) {
+            return@transaction Admission.Accepted(Unit)
+        }
+        val now = clock()
+        val bytes = (codec.encode(ChatEvent(UUID.randomUUID(), Instant.ofEpochMilli(now), content), limits) as? CodecResult.Value)
+            ?.value ?: return@transaction rejected(ErrorCode.Invalid)
+        store.insertItem(
+            newItem(OutboundKind.Control, conversationId, path, "$subject#${queued.size}-$now", bytes, now),
+        )
+        Admission.Accepted(Unit)
+    }
+
+    /**
+     * Records the history entry of a file that travels in frames of its own, not through the outbox.
+     * The caller records the file in the same transaction.
+     */
+    fun openTransfer(conversationId: UUID, id: UUID, name: String, sha256: String): Admission<MessageId> = store.transaction {
+        val path = when (val found = store.path(conversationId)) {
+            is PathResult.Ready -> found.path
+            is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+        }
+        if (store.message(path.recipient, id) != null || store.isDeleted(path.recipient, id)) {
+            return@transaction rejected(ErrorCode.Invalid)
+        }
+        val now = clock()
+        store.insertMessage(
+            OutboundMessage(
+                id, conversationId, path.recipient, name, null, sha256, Evidence.Queued, SendStatus.Sending,
+                false, null, now, now, FILE_CONTENT,
+            ),
+        )
+        Admission.Accepted(MessageId(id))
+    }
+
+    /** The current path of a conversation, for frames sent outside the outbox. Null when it has none. */
+    fun transferPath(conversationId: UUID): OutboundPath? =
+        store.transaction { (store.path(conversationId) as? PathResult.Ready)?.path }
+
+    /** The carrier packet of one transfer frame: a new packet ID, repeated exactly if the caller retries it. */
+    fun framePacket(path: OutboundPath, envelope: ByteArray, ttlSeconds: Int = 86_400): CarrierPacket =
+        PacketRequest.packet(
+            OutboundPacket(
+                itemId = "", number = 1, packetId = UUID.randomUUID(), envelope = envelope,
+                request = PacketRequest.encode(path.from, path.to, ttlSeconds), origin = PacketOrigin.Initial,
+                requestedTtlSeconds = ttlSeconds, createdAtMs = clock(),
+            ),
+        )
+
+    /** Takes one place in the file share of the send budget; false when it is used up. */
+    fun chargeFileSend(): Boolean = synchronized(fileSends) {
+        val now = clock()
+        while (fileSends.isNotEmpty() && fileSends.first() <= now - MINUTE_MS) fileSends.removeFirst()
+        if (fileSends.size >= fileSendsPerMinute) false else { fileSends.addLast(now); true }
+    }
+
+    /**
      * The recipient refused a file. Automatic work stops and the file is kept; only a manual retry
      * sends it again, sealed anew under a new packet ID. Safe inside the acceptance transaction.
      */
@@ -621,19 +686,17 @@ class OutboundEngine(
             }
         }
         if (item.kind == OutboundKind.Message && isFile(item)) {
-            while (fileSends.isNotEmpty() && fileSends.first() <= now - MINUTE_MS) fileSends.removeFirst()
-            if (fileSends.size >= fileSendsPerMinute) {
+            if (!chargeFileSend()) {
                 if (!manual) {
                     store.updateItem(
                         item.copy(
-                            state = OutboundState.Waiting, nextAttemptAtMs = fileSends.first() + MINUTE_MS,
+                            state = OutboundState.Waiting, nextAttemptAtMs = now + MINUTE_MS,
                             updatedAtMs = now,
                         ),
                     )
                 }
                 return Step.Limited
             }
-            fileSends.addLast(now)
         }
         val counted = isRetry || packet.origin != PacketOrigin.Initial
         if (counted) {
