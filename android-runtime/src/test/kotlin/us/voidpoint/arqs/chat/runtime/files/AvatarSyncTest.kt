@@ -115,4 +115,27 @@ class AvatarSyncTest {
         settle(carol, dave)
         assertNull(dave.contactOf(carol).receivedAvatarRef)
     }
+
+    /** The sweep must wait for a half-done receive: the file exists but its reference is not committed. */
+    @Test
+    fun theSweepCannotDeleteAPictureWhoseReferenceIsStillBeingSaved() = runBlocking {
+        val alice = node()
+        val bob = node()
+        connect(alice, bob)
+        var sweeper: Thread? = null
+        var finishedEarly = true
+        var ref = ""
+        bob.chat.inTransaction {
+            ref = bob.runtime.pictures.writeReceived(byteArrayOf(1))
+            sweeper = Thread { bob.runtime.pictures.sweep() }.apply {
+                start()
+                join(500)
+                finishedEarly = !isAlive
+            }
+            bob.chat.installationDao().updateContact(bob.contactOf(alice).copy(receivedAvatarRef = ref))
+        }
+        sweeper!!.join(5_000)
+        assertEquals("the sweep waited for the transaction", false, finishedEarly)
+        assertNotNull(bob.runtime.pictures.file(ref))
+    }
 }
