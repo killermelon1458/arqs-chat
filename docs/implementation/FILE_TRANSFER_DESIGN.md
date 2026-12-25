@@ -68,7 +68,11 @@ Parsing is strict: unknown version or kind, lengths that do not match, or extra 
 
 **Older builds** (protocol as of `8cbf49c`) reject all of these cleanly. New JSON types decode as `Unsupported`, binary frames as `Invalid`. Both paths commit the replay record, acknowledge the packet and change nothing. No receipt is sent. Only builds containing stage 1 can exchange single-packet files, and only builds containing stage 2 can exchange larger files.
 
-**Capability.** `profile.v1` gains an ignorable field `features: ["file1", "tacr1", "avatar1"]`, which old builds ignore. A new build sends one profile revision after upgrade. The send control is enabled only for contacts that advertised the feature, so a user does not send into silence.
+**Capability.** `profile.v1` gains an ignorable field `features: ["file1", "tacr1", "avatar1"]`, which old builds ignore. The send control is enabled only for contacts that advertised the feature.
+
+- Features are stored per contact identity from any authenticated profile, **also when the name decision is `NoOp` or `Stale`**.
+- After an upgrade, each new build sends its profile under a bumped own revision. When features are **first learned** from a contact, it bumps the revision and sends its own profile again, because that contact may have ignored the earlier one while still on an old build. This happens once per contact identity, so two new builds cannot loop.
+- `profile.v1` requires a non-empty name. With no own name set, the same list is sent as a `features.v1` control event instead, which old builds ignore. No placeholder name is invented.
 
 ## 4. Limits: one calculation
 
@@ -128,6 +132,8 @@ The receiver puts its own `max_frame` in `file.accept.v1`, and the sender uses `
 | SQLite cursor window (about 2 MB) | envelopes in outbox and custody rows | no file frame in a database row. Larger held envelopes go to files. Envelopes above the row-safe size are not offered to E2EE deferral. |
 | `Int` sizes | | `Long` for size, offset, progress. TACR chunk indexes are `Int`, checked. |
 | Server queue | 1 GiB per endpoint, 5 GiB per node | irrelevant with the window |
+| `OutboundPolicy.maxPayloadBytes` | 131,072 | bounds JSON events only. File payloads are admitted against `FileLimits`; a test proves a file above 131,072 passes. |
+| Held custody | 1 MiB per relationship, 8 MiB total | at 256 KiB about 5 single-packet files per contact; derive from the packet limit so that at least the 4-file cap fits, within a fixed memory and disk bound |
 | Proxy request body (Cloudflare) | not verified | about 100 MB on common plans. Only matters far above 7.6 MB packets. |
 
 ## 5. Sending, receiving and priority
@@ -141,7 +147,28 @@ The receiver puts its own `max_frame` in `file.accept.v1`, and the sender uses `
 
 `:contract:test` and `:core:test` stay runnable without library inputs.
 
-**Single packet.** The sender seals once, writes the envelope to a file under `noBackupFilesDir`, and retries it with the same packet ID until the server accepts it, under the V1 outbound policy (horizon, post-expiry resubmission, manual retry). Delivery and read receipts for `transfer_id` work as for text. A resubmission after expiry reseals from the source; the receiver deduplicates on `transfer_id` and `sha256`.
+**Single packet: sending.** The existing outbox engine fits and is reused, so there is no second state machine. A file is an outgoing history message (`contentType = file.v1`) with an outbox item of kind `Message`. The protected payload (kind 01 frame, with `created_at` fixed at first encoding) is the item payload.
+
+| Needed | Provided by |
+| --- | --- |
+| persisted packet ID, TTL, retry count and deadline | `outbox_attempt` rows |
+| pinned recipient, relationship, route and generation | the item; checked against `path()` in `prepare()` before **every** submit |
+| no retargeting | a mismatch stops the item. Only a manual **Retry** repins, and only towards the same recipient identity |
+| resend | the same envelope under its packet ID, or a new packet ID after expiry or for a limited early resend. A reseal (relationship change by manual retry) protects the byte-identical payload; HPKE randomness means the envelope itself differs |
+| horizon, post-expiry, `ConfirmationUnknown`, manual Retry | existing policy |
+| delivered and read | existing receipts for `transfer_id` |
+
+Changes needed in `core/outbound` and its Room adapter:
+
+- an admission call that takes prepared file bytes instead of text, and a content type on the outgoing message;
+- the adapter keeps file payloads and sealed envelopes in files, with a random local name in the blob column, so no large row is written. They are deleted when the item becomes `Terminal`;
+- block, disconnect, remove and replacement mark every unreceipted file `Failed` at once, not when it next falls due;
+- `file.cancel.v1` from the recipient stops the item as `Failed` with its reason. A manual Retry after such a refusal **reseals** and uses a new packet ID, because repeating the old envelope would be a replay duplicate and deliver nothing;
+- due text, receipts and control events are submitted before due files.
+
+**Cap.** At most 4 unreceipted single-packet files per contact are in flight (queued, sending, waiting or accepted by the server without a receipt). Further picks are refused with a reason until one is receipted, fails or is cancelled. Every file submission, first or repeated, is charged to the file share of the device send budget, and waits when that is used up.
+
+**Single packet: receiving.** Same admission and dispositions as text, on live delivery and on deferred and held reprocessing (section 6). The history row and file record commit in the acceptance transaction, and the delivery receipt is armed there.
 
 **TACR transfer.**
 
@@ -150,14 +177,16 @@ The receiver puts its own `max_frame` in `file.accept.v1`, and the sender uses `
 3. Sender calls `send(context = relationshipId hex, sourceRef, C, B, transferId)`. The 64-character context is exactly TACR's maximum. It runs `work()` to hash, and sends the MANIFEST.
 4. Receiver accepts the MANIFEST only if a record it has already accepted matches the sender, relationship, `transfer_id` and `size`. Otherwise it rejects. It calls `accept(offer, ref, requestMissing = false)`.
 5. Receiver requests a window: `retry(key, indexes)` with the next holes. The sender sends exactly those, one `poll()` at a time.
-6. When half the window has arrived, the receiver requests the next half.
+6. When half the window has arrived, the receiver requests the next half. A new selection **replaces** an unsent one in the engine, so the pump polls the request out before choosing again.
 7. TACR verifies the whole SHA-256, sends COMPLETE, and the sender answers COMPLETE_ACK. Only VERIFIED is shown as received. The sender shows delivered only on COMPLETE.
 
-**Sealing.** One frame is polled, sealed, submitted and dropped. Nothing is sealed ahead or persisted. The sealed packet is held in memory and retried with the same packet ID on a transient failure or 429. If the process dies, the receiver's next request recreates it. Chunk packets use a 24-hour TTL. Control events use the normal TTL.
+**Sealing (TACR).** One frame is polled, sealed, submitted and dropped. Nothing is sealed ahead or persisted. The sealed packet is held in memory and retried with the same packet ID on a transient failure or 429. If the process dies, the receiver's next request recreates it. Chunk packets use a 24-hour TTL. Control events use the normal TTL.
 
 **Window.** 16 outstanding chunks per receiving device in total, shared by all transfers and senders, fewer if the memory or packet size requires (target at most 4 MB in flight, at least 2 chunks). So the server holds about 4 MB per receiver, an offline receiver stops the flow, and file frames cannot fill the 200-delivery batch (IN-R2). Missing chunks are requested again after a timeout with backoff (30 s up to 1 h). A duplicate is harmless.
 
-**File frames are never retained.** A frame for an unknown, cancelled or finished transfer, or from a blocked, unpublished or mismatched sender, is acknowledged and dropped. It never enters held custody and never stays on the server. TACR frames from a finished transfer still reach the engine first, so a lost COMPLETE_ACK is answered. This needs an explicit branch in `InboundAcceptor`, because an unpublished sender would otherwise be held.
+**TACR frames are never retained.** A kind 02 frame for an unknown, cancelled or finished transfer, or from a blocked, unpublished or mismatched sender, is acknowledged and dropped. It never enters held custody and never stays on the server; the receiver asks again for what it lacks. Frames of a finished transfer still reach the engine first, so a lost COMPLETE_ACK is answered. This needs an explicit branch in `InboundAcceptor`. It applies to **kind 02 only**: single-packet files are not re-requested and follow the text rules.
+
+**Server 409.** ARQS uses 409 both for a queue or storage cap and for a packet-ID conflict, told apart only by the detail text. The transport currently maps every 409 to `Conflict`, which is terminal. It must report the reason: a cap is backoff and retry, a conflict stays terminal.
 
 **Priority.**
 
@@ -171,13 +200,27 @@ Expected ceiling at 256 KiB: `480 * 196,025 / 60` = 1.57 MB/s (13 minutes for 1.
 
 ## 6. Acceptance, custody and replay
 
-Order for an incoming file frame:
+`open()` authenticates, then `acceptVerified()` with the same admission check as text. A control event applies its database change inside that transaction; engine and file effects follow from database state and are repeated at startup.
 
-1. `open()` authenticates. Then `acceptVerified()` with the same admission checks as text (published, verified, unblocked contact, same relationship, active route).
-2. A control event applies its database change inside that transaction. Engine and file effects follow from the database state and are repeated at startup.
-3. A single-packet file is written to a temporary file, synced and renamed, then the history row commits in the acceptance transaction. Orphans are swept at startup.
-4. A TACR frame is given to the engine after acceptance, on both `ACCEPTED` and `DUPLICATE`, because the process may have died between the two. TACR ignores repeats.
-5. Then acknowledge. A lost chunk is requested again, so TACR's durable bitmap, not the server, is the source of truth.
+**Single-packet files (kind 01) follow the text dispositions exactly**, through the same code, including `reprocessDeferred()` for engine-deferred and app-held envelopes:
+
+| Condition | Disposition |
+| --- | --- |
+| paired sender without a published contact | app-held custody; if a bound refuses it, a recorded loss |
+| pairing not yet complete | engine deferral |
+| contact unverified, route missing or pending, repair window | retain on the server |
+| route since replaced | refuse and record the loss |
+| blocked or removed contact | permanent reject |
+| user-disconnected route, or a route that was never this contact's | permanent reject, as text does today |
+| transient storage failure | retain |
+
+**Writing the file.** Create a new file with a random local name, exclusively, write it, `fsync` it and its directory, and record that name. The peer's `transfer_id` never names a file, and nothing is renamed over an existing file. The new file is deleted unless the history insert returns `Inserted` and the transaction commits (so on `Duplicate`, `Conflict`, `Tombstoned`, rollback or replay conflict). The one other case that keeps it: the same message exists as a refused "not enough space" row and a resealed copy now fills it, in one transaction.
+
+**Storage full or quota reached** is a final answer, not a retry. In the acceptance transaction, insert a failed history row "not enough space", arm **no** delivery receipt, and queue `file.cancel.v1`; then acknowledge. A redelivery of that envelope arms no receipt and at most repeats the cancel, rate-limited. `ENOSPC` while writing is this case. Retain is only for transient I/O, including a database that cannot commit at all.
+
+**Duplicates.** A duplicate of a received file re-arms its delivery receipt, under the same suppression window as text (`recoverDuplicate` today handles only text).
+
+**TACR frames (kind 02)** are given to the engine after acceptance, on both `ACCEPTED` and `DUPLICATE`, because the process may have died between the two. TACR ignores repeats. Then acknowledge. A lost chunk is requested again, so TACR's durable bitmap, not the server, is the source of truth.
 
 **Replay state growth.** The pinned library stores one replay record for every accepted envelope and offers no pruning. A chunk costs about one record (roughly 300 bytes with its index, not yet measured): about 2 MB for 1.2 GB at 256 KiB, 7 MB for 19 GB at 1 MiB, 53 MB for 1 TB. It grows for the life of the relationship, plus one database transaction per chunk. The design keeps `acceptVerified` for every frame, since skipping it would break the library's custody contract and the protocol's "replay acceptance and dedup are both necessary". The stage 2 test measures database size and time per chunk. See decision D1.
 
@@ -185,9 +228,11 @@ Order for an incoming file frame:
 
 **Restart.** The transfer record (app database) and TACR's `FileStateStore` are both durable. Startup reconciles them: an app record without an engine transfer is restarted or failed; an engine transfer without an app record is cancelled and purged; unreferenced files are deleted. Android kills processes without `close()`, so receivers re-read validated chunks before resuming (default `restoreIntegrity`, not overridden). The app runs `work()` to completion, then requests the holes. A restarted sender has no pending requests and waits for the receiver's next one; the receiver re-requests on reconnect. A sender still hashing resumes hashing.
 
-A transfer with no progress for 7 days expires with a clear reason. Progress comes from `progressSequence`, so junk frames cannot keep it alive. Terminal TACR records are purged after 7 days, and before TACR's 4,096-record limit.
+A transfer with no progress for 7 days expires with a clear reason. On the receiver, progress is `progressSequence`, so junk frames cannot keep it alive. A sender's `progressSequence` moves only on phase changes, so the sender also counts a valid request for a not-yet-requested chunk as progress, and derives its progress bar the same way. Terminal TACR records are purged after 7 days, and before TACR's 4,096-record limit.
 
 **Source file.** Chosen with `ACTION_OPEN_DOCUMENT`, keeping a persistable read permission, and read by position through its file descriptor. No copy. If the provider gives no seekable descriptor or no persistable permission (for example a share intent), copy once into app storage after checking space, and delete the copy at the end. A missing, shortened or changed source fails the transfer with that reason. TACR's per-chunk CRC detects changed content.
+
+**Limits on a peer (stage 2).** Per contact: refusals and cancel replies are rate-limited (10 a minute), cancel tombstones are capped (100, 7 days) and offers are capped as in section 8. The sender limits what a receiver can make it resend: a chunk at most 8 times, at most twice the chunk count in resends per transfer, then the transfer fails; repeated MANIFEST and COMPLETE_ACK replies are spaced by backoff.
 
 **Cancel** from either side: cancel or expire the TACR key, queue `file.cancel.v1`, delete the partial file, release the source permission or copy, keep a history row saying who cancelled. A cancel that arrives before its offer records a tombstone so the offer does not appear. Chunks already on the server are acknowledged and dropped.
 
@@ -201,20 +246,22 @@ A transfer with no progress for 7 days expires with a clear reason. Progress com
 | Delete message or conversation | cancel | deleted |
 | Identity reset | cancel all, delete TACR state and partials | kept with history |
 
-Deletion is scheduled through the existing cleanup jobs so that it survives a crash.
+**Erase atomicity.** The history row, tombstone, file record and a cleanup job naming the local files change in one transaction. Files are deleted only after it commits, by the job, so a crash leaves neither a row without its file nor a permanent orphan.
+
+**Orphan sweep.** The sweep must not delete a file that is being written and not yet referenced. Writers register the name under the same lock the sweep takes (or the sweep runs before receiving starts and afterwards skips registered names).
 
 ## 8. Storage
 
 - Reserve: the larger of 1 GiB and 5 percent of the volume (decision D3). Usable space comes from `StorageManager.getAllocatableBytes`.
 - Before accept: `size + TACR state + replay estimate + reserve` must fit. All accepted and unfinished transfers are summed, since destinations are sparse.
 - During: check again every 16 MB written. Below the reserve, stop requesting and pause with "not enough space". Partial data is kept, and **Resume** continues after space is freed. `ENOSPC` is a retryable I/O pause, never a success.
-- Files live in `noBackupFilesDir/files/<uuid>`, outside backup, never in database rows. They are protected by the app sandbox and device encryption like the message database, not by a second encryption layer.
+- Files live in `noBackupFilesDir/files/` under random local names held in the record, outside backup, never in database rows. Creating and deleting a file is followed by an `fsync` of the directory. They are protected by the app sandbox and device encryption like the message database, not by a second encryption layer.
 - The destination is the final file, so receiving needs one copy. **Save to...** (`ACTION_CREATE_DOCUMENT`) makes a second one; check the target space where it can be known, and offer to remove the app copy after a successful, size-checked save.
-- Bounds on an untrusted peer: at most 20 unanswered offers per contact and 100 in total, 4 active incoming transfers per contact and 8 in total. Excess offers are refused with `file.cancel.v1`. Single-packet files arrive automatically only while the reserve holds.
+- Bounds on an untrusted peer: at most 20 unanswered offers per contact and 100 in total, 4 active incoming transfers per contact and 8 in total. Excess offers are refused with `file.cancel.v1`. Single-packet files arrive automatically only while the reserve holds and within a byte quota of stored auto-accepted files: 100 MB per contact and 500 MB in total (adjustable constants). Deleting files frees quota.
 
 ## 9. Untrusted names, types and images
 
-- On disk a file is named by its UUID. No peer string ever forms a path.
+- On disk a file has a random local name. No peer string, including `transfer_id`, ever forms a path.
 - Display and save-as names: take the last path component, remove control, format and bidirectional-override characters, trim dots and spaces, cap at 255 UTF-8 bytes, fall back to `file`. Show the extension clearly; the middle of a long name is shortened, not its end.
 - `media_type` must match a plain `type/subtype` token pattern, else `application/octet-stream`. It is a hint.
 - Nothing is opened, installed or handed to another app automatically. Export is only through the system picker.
@@ -234,7 +281,7 @@ Each stage ends with an installable APK. The coordinator owns `settings.gradle.k
 | Stage | Result in the APK | Owned paths |
 | --- | --- | --- |
 | 0 Pictures beside messages | already-set pictures, once per group | `app/ui/Chat.kt`, `app/ui/logic/History.kt` |
-| 1 Single-packet files | pick, send, receive, show, save; limit and overhead; migration; cleanup on block, delete, remove | new `files/**` (codec, `FileLimits`); `core/ports`, `core/wire`; `android-runtime/**/files/**`, `storage/**`, `acceptance/**`, `lifecycle/**`; `app/ui/Chat.kt`, `Common.kt`, `AppViewModel.kt` |
+| 1 Single-packet files | pick, send, receive, show, save, manual Retry; limit and overhead; quotas and cap; features; migration; cleanup on block, disconnect, delete, remove | new `files/**` (codec, `FileLimits`); `core/ports`, `core/wire`, **`core/outbound`**, `core/inbound`, `core/lifecycle`; `android-runtime/**/files/**`, `outbound/**`, `storage/**`, `acceptance/**`, `lifecycle/**`, `contacts/**`, `platform/**`, `engine/**`, `transport/**` (409 reason); `app/ui/**` chat, common, view model, fake engine |
 | 2 TACR files | offer, download, progress, resume, cancel, foreground service; pinned TACR | `files/**/transfer/**`; `android-runtime/**/files/**`, `platform/**`; `app` transfer UI and service; coordinator: TACR pin |
 | 3 Calculated maximum | every derived limit in section 4; limit and cause in the UI; large-size qualification | `files/**/FileLimits`; `core/inbound` limits; `android-runtime/**/transport`, `security`; `outbound` budget; [ARQS proposal](../technical/ARQS_LIMITS_PROPOSAL.md) |
 | 4 Picture sync | own picture sent to verified, unblocked contacts | `android-runtime/**/lifecycle/LocalPictures.kt`, `files/**` avatar purpose, `app/ui/Settings.kt`, `Contact.kt`; product, protocol, UI and validation documents |
@@ -255,12 +302,15 @@ Stage 1 and the pure `files` state machine of stage 2 can be built in parallel. 
 - Full storage at accept, mid-transfer and at save; resume.
 - Window never exceeds its bound; text is sent first with a saturated file queue; send budget and 429.
 - Old codec ignores each new type and frame; migration from version 1.
+- Single-packet dispositions equal text's for every row of the section 6 table, live and reprocessed; duplicate, conflict and tombstone leave no file and overwrite none; full storage and quota; refused then retried; 4-file cap and budget; features learned at each name decision and with no name; sweep racing a write.
 
 **Live, S21 and tablet.** Check free space on both first and never fill either. Generated files only. Confirm the single-packet boundary to the byte, then 1, 25, 100 and 500 MB, then one transfer at the calculated maximum (1.2 GB) only if every smaller size passes and both have room. Send text during a transfer, restart the app mid-transfer, cancel from each side, compare SHA-256. Report speed, peak memory, database growth, battery change, temperature warnings and recovery time per size. State for each size whether it was tested live or only proven offline.
 
 **Traffic and cleanup.** No total traffic cap. Never more than 20 GB in flight or stored for tests, and only as much as a test needs. Stay within the server's limits, change no server setting, and if the send limit caps speed, report it with the measured speed. Pause if the server returns errors or its health check slows. Before finishing or stopping: clear or acknowledge all test packets, revoke test links, delete test identities and test files on both devices and Gateway, verify against the inventory and list any remainder.
 
 ## 13. Open decisions
+
+The recommendations stand, on the conditions from the design review now written into sections 5 to 8.
 
 | ID | Question | Recommendation |
 | --- | --- | --- |
