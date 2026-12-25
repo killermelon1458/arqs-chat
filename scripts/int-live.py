@@ -2,6 +2,7 @@
 """INT two-phone live-server cases. See docs/implementation/INT_DEVICE_CASES.md.
 
     scripts/int-live.py run [--serial-a S] [--serial-b S] [--apk PATH]
+    scripts/int-live.py run --single S [--apk PATH]     both roles on one phone: one-device evidence
     scripts/int-live.py cleanup [--inventory PATH] [--skip-devices] [--acknowledge-orphan]
 
 Creates two disposable identities on the shared ARQS test service, records them in a protected
@@ -135,7 +136,9 @@ def outstanding_inventories(directory):
     directory = Path(directory)
     if not directory.is_dir():
         return []
-    return [p for p in sorted(directory.glob("*.json")) if Inventory.load(p).data["state"] in BLOCKING]
+    loaded = [Inventory.load(p) for p in sorted(directory.glob("*.json"))]
+    # A test package left on a phone still holds a credential file, even with the server side clean.
+    return [i.path for i in loaded if i.data["state"] in BLOCKING or i.data["installed"]]
 
 
 @contextlib.contextmanager
@@ -458,8 +461,9 @@ class Device:
         self.shell("input keyevent KEYCODE_WAKEUP")
 
     def write_private(self, name, content):
+        parent = os.path.dirname(f"no_backup/{name}")
         status, _ = self.shell(
-            f"run-as {PACKAGE} sh -c 'umask 077; mkdir -p no_backup && cat > no_backup/{name}'", data=content,
+            f"run-as {PACKAGE} sh -c 'umask 077; mkdir -p {parent} && cat > no_backup/{name}'", data=content,
         )
         check, output = self.shell(f"run-as {PACKAGE} wc -c no_backup/{name}")
         if status != 0 or check != 0 or output.split()[:1] != [str(len(content))]:
@@ -471,26 +475,26 @@ class Device:
             raise Failure(f"could not read private storage on {self.serial} (run-as)")
         return output
 
-    def _instrumentation(self, step, texts, fault, packet=""):
+    def _instrumentation(self, step, texts, fault, packet="", role=""):
         command = f"am instrument --user 0 -w -r -e class {TEST_CLASS}#step -e intLive {step}"
-        for name, value in (("intText", ",".join(texts)), ("intFault", fault), ("intPacket", packet)):
+        for name, value in (("intText", ",".join(texts)), ("intFault", fault), ("intPacket", packet), ("intRole", role)):
             if value:
                 if not re.fullmatch(r"[a-z0-9,A-Z-]+", value):
                     raise Failure("unexpected instrumentation argument")
                 command += f" -e {name} {value}"
         return f"{command} {RUNNER}"
 
-    def instrument(self, step, texts=(), fault="", packet=""):
+    def instrument(self, step, texts=(), fault="", packet="", role=""):
         self.wake()
-        _, output = self.call("shell", self._instrumentation(step, texts, fault, packet), timeout=240)
+        _, output = self.call("shell", self._instrumentation(step, texts, fault, packet, role), timeout=240)
         return Result(output.decode(errors="replace").replace("\r", ""))
 
-    def hold_and_stop(self, step, texts, output_file):
+    def hold_and_stop(self, step, texts, output_file, role=""):
         """Runs a step that waits before its ACK, then force-stops the package. True if it got there."""
         self.wake()
         with open(output_file, "wb") as sink:
             process = subprocess.Popen(
-                self._command(["shell", self._instrumentation(step, texts, "")]), stdin=subprocess.DEVNULL,
+                self._command(["shell", self._instrumentation(step, texts, "", role=role)]), stdin=subprocess.DEVNULL,
                 stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
             )
             ready = False
@@ -519,6 +523,34 @@ class Device:
             return ""
         _, output = self.call("logcat", "-d", f"--pid={pid}", timeout=60)
         return output.decode(errors="replace")
+
+
+class Role:
+    """One role of a single phone: its own private directory, and every step told which role it is."""
+
+    def __init__(self, phone, role):
+        self.phone = phone
+        self.role = role
+        self.serial = phone.serial
+        self.force_stop = phone.force_stop
+        self.logcat = phone.logcat
+
+    def write_private(self, name, content):
+        self.phone.write_private(f"role-{self.role}/{name}", content)
+
+    def read_private(self, name):
+        return self.phone.read_private(f"role-{self.role}/{name}")
+
+    def instrument(self, step, texts=(), fault="", packet=""):
+        return self.phone.instrument(step, texts, fault, packet, role=self.role)
+
+    def hold_and_stop(self, step, texts, output_file):
+        return self.phone.hold_and_stop(step, texts, output_file, role=self.role)
+
+
+def phones(devices):
+    """The distinct physical phones behind the two roles, by serial."""
+    return {d.serial: getattr(d, "phone", d) for d in devices.values()}
 
 
 # Scenario. Each tuple: (case, action, phone, texts, fault).
@@ -581,6 +613,8 @@ class Run:
     def __init__(self, api, devices, inventory, logs, out=console):
         self.api = api
         self.devices = devices
+        self.phones = phones(devices)
+        self.label = " [one-device]" if len(self.phones) == 1 else ""
         self.inventory = inventory
         self.logs = private_directory(logs)
         self.out = out
@@ -650,7 +684,7 @@ class Run:
         current = None
         try:
             if number > 1:
-                for device in self.devices.values():
+                for device in self.phones.values():
                     device.clear()  # new E2EE identities over the same two server identities
                 revoke_links(self.api, self.inventory)
             current = f"{number}:pairing"
@@ -675,14 +709,14 @@ class Run:
 
     def finish(self, case, verdict):
         self.results[case] = verdict
-        self.note(f"{verdict} {case}")
+        self.note(f"{verdict} {case}{self.label}")
 
     def execute(self, apk):
         """Everything after the inventory exists. The caller tears down."""
-        for device in self.devices.values():
+        for device in self.phones.values():
             self.inventory.add("installed", device.serial)
             device.install(apk)
-        # run-as must work on both phones before anything exists on the server.
+        # run-as must work for both roles before anything exists on the server.
         for device in self.devices.values():
             device.write_private("int-live-probe", b"probe")
             if device.read_private("int-live-probe") != b"probe":
@@ -707,7 +741,7 @@ def remove_packages(inventory, devices, log):
 
 
 def run_live(api, devices, apk, home, out=console, pause=2.0, package_of=apk_package):
-    """devices maps "a" and "b" to Device objects. Returns the exit status."""
+    """devices maps "a" and "b" to two Devices, or to two Roles of one. Returns the exit status."""
     out = safe(out)
     home = private_directory(home)
     directory = home / "inventory"
@@ -718,16 +752,24 @@ def run_live(api, devices, apk, home, out=console, pause=2.0, package_of=apk_pac
         raise Failure(f"no test APK at {apk}")
     if package_of(apk) != PACKAGE:
         raise Failure(f"{apk} is not the test package {PACKAGE}")
-    for device in devices.values():
+    by_serial = phones(devices)
+    single = len(by_serial) == 1
+    if single and not all(isinstance(d, Role) for d in devices.values()):
+        raise Failure("two different phones are required, or --single")
+    for device in by_serial.values():
         device.preflight()
     if not api.healthy():
         raise Failure("the server health check failed")
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(4)
-    by_serial = {d.serial: d for d in devices.values()}
-    if len(by_serial) != 2:
-        raise Failure("two different phones are required")
+    if single:
+        run_id += "-one-device"
     inventory = Inventory.create(directory, run_id, {k: d.serial for k, d in devices.items()}, api.origin)
+    evidence = "one-device" if single else "two-device"
+    inventory.data["evidence"] = evidence
+    inventory.save()
     run = Run(api, devices, inventory, home / run_id, out)
+    if single:
+        run.note("ONE-DEVICE EVIDENCE: both roles ran on one phone. This is not a two-device result.")
     run.note(f"run={run_id} apk={hashlib.sha256(Path(apk).read_bytes()).hexdigest()} inventory={inventory.path}")
     status, clean = 1, False
     try:
@@ -753,7 +795,7 @@ def run_live(api, devices, apk, home, out=console, pause=2.0, package_of=apk_pac
             for number, handler in previous.items():
                 signal.signal(number, handler)
     counts = {v: list(run.results.values()).count(v) for v in ("PASS", "FAIL", "SKIP")}
-    run.note(f"passed={counts['PASS']} failed={counts['FAIL']} skipped={counts['SKIP']} logs={run.logs}")
+    run.note(f"passed={counts['PASS']} failed={counts['FAIL']} skipped={counts['SKIP']} evidence={evidence} logs={run.logs}")
     return status if clean else 3
 
 
@@ -773,7 +815,13 @@ def run_cleanup(home, path, make_api, make_device, skip_devices, acknowledge_orp
                     out(f"acknowledged possible orphan {identity['label']}")
                     identity["state"] = "orphan-acknowledged"
             inventory.save()
-        removed = skip_devices or remove_packages(
+        if skip_devices:
+            for serial in inventory.data["installed"]:
+                out(f"cleanup: the test package may remain on {serial}")
+                inventory.data["notes"].append(f"package left on {serial}")
+            inventory.data["installed"] = []
+            inventory.save()
+        removed = remove_packages(
             inventory, {s: make_device(s) for s in inventory.data["installed"]}, out,
         )
         try:
@@ -786,12 +834,22 @@ def run_cleanup(home, path, make_api, make_device, skip_devices, acknowledge_orp
     return status
 
 
+def select_devices(single, serial_a, serial_b, adb):
+    if single:
+        if serial_a or serial_b:
+            raise Failure("--single excludes --serial-a and --serial-b")
+        phone = Device(single, adb)
+        return {"a": Role(phone, "a"), "b": Role(phone, "b")}
+    return {"a": Device(serial_a or SERIAL_A, adb), "b": Device(serial_b or SERIAL_B, adb)}
+
+
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
-    run.add_argument("--serial-a", default=SERIAL_A)
-    run.add_argument("--serial-b", default=SERIAL_B)
+    run.add_argument("--serial-a")
+    run.add_argument("--serial-b")
+    run.add_argument("--single", metavar="SERIAL")
     run.add_argument("--apk", default=DEFAULT_APK)
     cleanup = commands.add_parser("cleanup")
     cleanup.add_argument("--inventory")
@@ -811,7 +869,7 @@ def main(arguments=None):
     try:
         with single_instance(home):
             if options.command == "run":
-                devices = {"a": Device(options.serial_a, adb), "b": Device(options.serial_b, adb)}
+                devices = select_devices(options.single, options.serial_a, options.serial_b, adb)
                 return run_live(Api(), devices, options.apk, home)
 
             def api_for(origin):

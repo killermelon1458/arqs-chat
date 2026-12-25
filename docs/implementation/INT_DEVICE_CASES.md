@@ -76,7 +76,19 @@ scripts/int-live.py run            # --serial-a 8e760c22 --serial-b R5CR3050Z7T 
 scripts/int-live.py cleanup        # only after a run that did not end clean
 ```
 
-Exit status: 0 all cases passed and cleanup verified, 1 a case failed or the run aborted, 2 refused to start, 3 cleanup not verified, 130 interrupted. `INT_LIVE_HOME` overrides `$HOME/logs/arqs-chat/INT-LIVE/`, which holds `inventory/<run-id>.json` (0700/0600, outside Git, one per run) and `<run-id>/` with `summary.txt`, instrumentation output and per-process logcat, with credentials and pairing artifacts redacted. A new run is refused while an inventory is unfinished.
+Exit status: 0 all cases passed and cleanup verified, 1 a case failed or the run aborted, 2 refused to start, 3 cleanup not verified, 130 interrupted. `INT_LIVE_HOME` overrides `$HOME/logs/arqs-chat/INT-LIVE/`, which holds `inventory/<run-id>.json` (0700/0600, outside Git, one per run) and `<run-id>/` with `summary.txt`, instrumentation output and per-process logcat, with credentials and pairing artifacts redacted. A new run is refused while an inventory is unfinished or records the test package as still installed; `cleanup --skip-devices` gives up on removing it and says so.
+
+### One-phone mode
+
+The first live run failed at setup: the S7 (API 26) cannot negotiate TLS 1.3, which the server requires, so only the S21 can connect. To run every case with both roles on one phone:
+
+```bash
+scripts/int-live.py run --single R5CR3050Z7T
+```
+
+**Its results are one-device evidence, never two-device evidence.** The summary says so, each verdict ends in `[one-device]` and the run ID ends in `-one-device`. It does not satisfy the two-device gate, and it says nothing about API 26.
+
+Each role has its own `no_backup/role-a` or `role-b` directory (credential, pairing files, state), database, Keystore alias namespace, E2EE identity and preference files. Each instrumentation process is one role and opens only its own. Both roles share one application UID, so the separation is by construction, not enforced by Android. Notifications are not posted in this mode. The package is cleared once between rounds, which removes both roles. Server resources, secret handling and cleanup are the same as with two phones. "Offline" and "process death" stop the whole package, in which the other role is not running anyway.
 
 ### What it creates and changes
 

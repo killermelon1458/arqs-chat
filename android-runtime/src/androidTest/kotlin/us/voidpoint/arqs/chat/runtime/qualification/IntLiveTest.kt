@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.runtime.qualification
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.util.UUID
@@ -30,15 +33,20 @@ import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
+import us.voidpoint.arqs.chat.runtime.acceptance.CHAT_E2EE_CONFIG
 import us.voidpoint.arqs.chat.runtime.pairing.PairingResult
 import us.voidpoint.arqs.chat.runtime.pairing.PairingSession
 import us.voidpoint.arqs.chat.runtime.pairing.PublicationResult
 import us.voidpoint.arqs.chat.runtime.platform.AndroidNotificationSink
 import us.voidpoint.arqs.chat.runtime.platform.ChatRuntime
+import us.voidpoint.arqs.chat.runtime.platform.ConversationNotice
+import us.voidpoint.arqs.chat.runtime.platform.NotificationSink
 import us.voidpoint.arqs.chat.runtime.platform.PreferenceNotificationMarks
 import us.voidpoint.arqs.chat.runtime.platform.PreferenceRetryLedger
 import us.voidpoint.arqs.chat.runtime.platform.RuntimeDependencies
 import us.voidpoint.arqs.chat.runtime.platform.TransportFactory
+import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
+import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.storage.Appearance
 import us.voidpoint.arqs.chat.runtime.storage.ChatDatabase
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
@@ -55,6 +63,8 @@ import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
 import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import us.voidpoint.arqs.chat.runtime.storage.Trust
 import us.voidpoint.arqs.chat.runtime.transport.ArqsTransport
+import us.voidpoint.arqs.e2ee.android.AndroidE2eeClock
+import us.voidpoint.arqs.e2ee.android.AndroidKeystoreKeyProtector
 
 private const val LIVE_ORIGIN = "https://arqs.voidpoint.us"
 private const val CREDENTIAL_REF = "int-live"
@@ -76,10 +86,47 @@ private const val PAST_LINK_CONFIRM_MS = 61_000L
  * The credential and the pairing artifacts are files in this package's private no-backup storage,
  * written and read by the host through `run-as`. Nothing here may report them, and no assertion
  * message may include a [PairingSession] or a [PairingResult].
+ *
+ * With `intRole` both halves run on one phone: each role has its own directory, database, Keystore
+ * namespace, identity, credential and preferences, and a process only ever names its own. They share
+ * one application UID, so this separation is by construction and not enforced by Android.
  */
 @RunWith(AndroidJUnit4::class)
 class IntLiveTest {
-    private val directory get() = IntFixture.context.noBackupFilesDir
+    private val role: String? = IntFixture.argument("intRole")?.also { require(it == "a" || it == "b") }
+
+    private val directory: File
+        get() = IntFixture.context.noBackupFilesDir.let { base ->
+            role?.let { File(base, "role-$it").apply { mkdirs() } } ?: base
+        }
+
+    private val databaseName get() = role?.let { "int-live-$it-${ChatDatabase.DATABASE_NAME}" }
+        ?: ChatDatabase.DATABASE_NAME
+
+    private fun protector() = role
+        ?.let { AndroidKeystoreKeyProtector.create(IntFixture.context, namespace = "int-live-$it") }
+        ?: IntFixture.protector()
+
+    /** The context for the runtime's preference files, which have fixed names. */
+    private fun preferenceContext(): Context {
+        val role = role ?: return IntFixture.context
+        return object : ContextWrapper(IntFixture.context) {
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
+                super.getSharedPreferences("int-live-$role-$name", mode)
+        }
+    }
+
+    /** Notifications are one namespace per package, so one-phone mode posts none. */
+    private fun notificationSink(): NotificationSink =
+        if (role == null) {
+            AndroidNotificationSink(IntFixture.context)
+        } else {
+            object : NotificationSink {
+                override fun post(notice: ConversationNotice) = Unit
+                override fun cancel(conversationId: String) = Unit
+                override fun shown(): Set<String> = emptySet()
+            }
+        }
 
     @Test fun step() = runBlocking {
         val name = IntFixture.argument("intLive")
@@ -160,8 +207,12 @@ class IntLiveTest {
     }
 
     private inner class Phone {
-        val chat: ChatStore = IntFixture.open(ChatDatabase.DATABASE_NAME)
-        private val e2ee = IntFixture.e2ee(chat)
+        val chat: ChatStore = IntFixture.open(databaseName)
+        private val protector = protector()
+        private val e2ee = ChatE2ee(
+            ChatE2eeSecurityStore(chat), protector, config = CHAT_E2EE_CONFIG,
+            clock = AndroidE2eeClock.create(IntFixture.context),
+        )
         private var offset = 0L
         private var observed: Observed? = null
 
@@ -174,11 +225,11 @@ class IntLiveTest {
             RuntimeDependencies(
                 chat = chat,
                 e2ee = e2ee,
-                keyProtector = IntFixture.protector(),
+                keyProtector = protector,
                 credentials = { ref -> if (ref == CREDENTIAL_REF) credential().getString("apiKey") else null },
-                notifications = AndroidNotificationSink(IntFixture.context),
-                notificationMarks = PreferenceNotificationMarks(IntFixture.context),
-                retries = PreferenceRetryLedger(IntFixture.context),
+                notifications = notificationSink(),
+                notificationMarks = PreferenceNotificationMarks(preferenceContext()),
+                retries = PreferenceRetryLedger(preferenceContext()),
                 scheduler = NoScheduler(),
                 picturesDirectory = File(directory, "pictures"),
                 transports = TransportFactory { config ->

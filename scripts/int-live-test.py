@@ -126,6 +126,7 @@ class FakeDevice:
         self.raise_at = {}
         self.installed = False
         self.about = []
+        self.roles = []
 
     def act(self, what):
         self.journal.append((self.serial, what))
@@ -157,9 +158,10 @@ class FakeDevice:
 
     def read_private(self, name):
         self.act("read " + name)
-        return b"arqschat1:" + b"c2VjcmV0" if name == live.PAIRING_OUT else self.files[name]
+        return b"arqschat1:" + b"c2VjcmV0" if name.endswith(live.PAIRING_OUT) else self.files[name]
 
-    def instrument(self, step, texts=(), fault="", packet=""):
+    def instrument(self, step, texts=(), fault="", packet="", role=""):
+        self.roles.append((role, step))
         self.act(step)
         if packet:
             self.about.append((step, texts, packet))
@@ -167,14 +169,14 @@ class FakeDevice:
         if step in ("send", "replay"):
             sent = f"INSTRUMENTATION_STATUS: int.message_packet={self.serial}-{step}-{'-'.join(texts)}\n"
         ok = "" if step == self.fail_step else "OK (1 test)\n"
-        key = json.loads(self.files[live.CREDENTIAL_FILE])["apiKey"]
+        key = json.loads(self.files[(f"role-{role}/" if role else "") + live.CREDENTIAL_FILE])["apiKey"]
         return live.Result(
             f"INSTRUMENTATION_STATUS: int.pid=42\nINSTRUMENTATION_STATUS: int.packet={uuid.uuid4()}\n"
             f"{sent}leak {key} arqschat1:AAAA\n{ok}"
         )
 
-    def hold_and_stop(self, step, texts, output_file):
-        return self.instrument(step, texts)
+    def hold_and_stop(self, step, texts, output_file, role=""):
+        return self.instrument(step, texts, role=role)
 
     def logcat(self, pid):
         return "line"
@@ -392,7 +394,7 @@ class RunTest(Base):
         self.assert_cleaned()
 
     def test_link_left_by_a_failed_round_is_revoked_before_the_next(self):
-        def instrument(step, texts=(), fault="", packet="", original=self.devices["b"].instrument):
+        def instrument(step, texts=(), fault="", packet="", role="", original=self.devices["b"].instrument):
             if step == "respond" and not self.server.links:
                 self.server.link(*self.server.endpoints())
                 self.devices["b"].fail_step = "block"
@@ -419,6 +421,75 @@ class RunTest(Base):
         before = signal.getsignal(signal.SIGTERM)
         self.run_live()
         self.assertEqual(before, signal.getsignal(signal.SIGTERM))
+
+
+class SingleDeviceTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.phone = FakeDevice("A", self.journal)
+        self.devices = {role: live.Role(self.phone, role) for role in "ab"}
+
+    def cleanup(self, **options):
+        return live.run_cleanup(
+            self.home, None, lambda origin: self.api(), lambda serial: self.phone, False, False,
+            self.lines.append, pause=0,
+        )
+
+    def test_both_roles_pass_labelled_as_one_device(self):
+        self.assertEqual(0, self.run_live(), "\n".join(self.lines))
+        self.assertIn("PASS 1:pairing [one-device]", self.lines)
+        self.assertTrue(all("[one-device]" in l for l in self.lines if l.startswith(("PASS", "FAIL", "SKIP"))))
+        self.assertIn("ONE-DEVICE EVIDENCE", "\n".join(self.lines))
+        self.assertIn("evidence=one-device", self.lines[-1])
+        self.assertEqual("one-device", self.inventory().data["evidence"])
+        for what in ("preflight", "install", "clear", "uninstall"):
+            self.assertEqual(1, self.journal.count(("A", what)), what)
+        self.assertEqual({}, self.server.nodes)
+        self.assertFalse(self.phone.installed)
+
+    def test_each_role_has_its_own_files_and_credential(self):
+        written = {}
+        original = self.phone.write_private
+
+        def write(name, content):
+            written.setdefault(name, []).append(content)
+            original(name, content)
+
+        self.phone.write_private = write
+        self.assertEqual(0, self.run_live())
+        self.assertTrue(all(name.startswith(("role-a/", "role-b/")) for name in written))
+        a, b = (written[f"role-{r}/{live.CREDENTIAL_FILE}"][0] for r in "ab")
+        self.assertNotEqual(json.loads(a), json.loads(b))
+        self.assertEqual({"a", "b"}, {role for role, _ in self.phone.roles})
+        self.assertIn(("a", "offer"), self.phone.roles)
+        self.assertIn(("b", "respond"), self.phone.roles)
+        self.assertIn(("b", "hold"), self.phone.roles)
+
+    def test_interrupt_and_cleanup_mode(self):
+        self.phone.raise_at["respond"] = live.Interrupted()
+        self.phone.raise_at["uninstall"] = live.Failure("cable")
+        self.assertEqual(3, self.run_live())
+        self.assertEqual({}, self.server.nodes)
+        self.assertEqual(["A"], self.inventory().data["installed"])
+        self.assertEqual(0, self.cleanup())
+        self.assertFalse(self.phone.installed)
+
+    def test_selection(self):
+        single = live.select_devices("S", None, None, "adb")
+        self.assertEqual(["S"], list(live.phones(single)))
+        command = single["b"].phone._instrumentation("setup", (), "", role="b")
+        self.assertIn("-e intRole b ", command)
+        both = live.select_devices(None, None, None, "adb")
+        self.assertEqual([live.SERIAL_A, live.SERIAL_B], list(live.phones(both)))
+        self.assertNotIn("intRole", both["a"]._instrumentation("setup", (), ""))
+        with self.assertRaises(live.Failure):
+            live.select_devices("S", "T", None, "adb")
+
+    def test_same_serial_twice_without_single_is_refused(self):
+        self.devices = {"a": self.phone, "b": self.phone}
+        with self.assertRaisesRegex(live.Failure, "two different phones"):
+            self.run_live()
+        self.assertEqual([], self.journal)
 
 
 if __name__ == "__main__":
