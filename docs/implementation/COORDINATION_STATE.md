@@ -33,3 +33,7 @@ See the acceptance sections of `tasks/IN.md`, `OUT.md`, `LIFE.md`, `PAIR-R3.md`,
 ## History
 
 Predecessor checkpoints: `~/.copilot/session-state/c8471b55-06e4-492b-b917-3faa841dc65c/checkpoints/`. `.codex/` notes and `/home/obtuse` paths in old task text are historical.
+
+## Android 8/9 cannot reach the server (2026-12-24, physical device + live server)
+
+`https://arqs.voidpoint.us` accepts TLS 1.3 only (TLS 1.2 gets `protocol_version`, checked with `openssl s_client`). Android has no platform TLS 1.3 before API 29, so the S7 (API 26) fails every HTTPS request with `SSLHandshakeException`, which the transport reports as `Temporary`. The S21 (API 34) reaches `/health` through both `HttpsURLConnection` and `ARQSClient`. min SDK is 26. Owner decision pending: allow TLS 1.2 on the server, bundle Conscrypt in the app, or raise min SDK to 29. First two-phone run `20261225T014109Z-361ee7a8`: 0 passed, 2 failed at setup, 10 skipped; server cleanup complete, both identities deleted.
