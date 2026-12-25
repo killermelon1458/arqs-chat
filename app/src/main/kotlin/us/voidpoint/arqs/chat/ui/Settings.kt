@@ -165,6 +165,6 @@ private fun enrollmentText(status: EnrollmentStatus) = when (status) {
     EnrollmentStatus.Unconfigured -> "Not configured"
     EnrollmentStatus.Pending -> "Enrolling"
     EnrollmentStatus.Active -> "Enrolled"
-    EnrollmentStatus.Unreachable -> "Server unreachable"
+    EnrollmentStatus.Unreachable -> "Not connected yet"
     EnrollmentStatus.Uncertain -> "Unconfirmed"
 }
