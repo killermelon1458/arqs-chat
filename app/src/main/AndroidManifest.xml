@@ -11,7 +11,7 @@
     <application
         android:name=".ChatApplication"
         android:allowBackup="false"
-        android:label="ARQS Chat"
+        android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity

@@ -23,6 +23,12 @@ android {
         versionName = "0.6.0"
         buildConfigField("String", "COMMIT", "\"$commit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["appLabel"] = "ARQS Chat"
+    }
+    // -Plab builds a second app beside the installed one, for device tests; never given out.
+    if (providers.gradleProperty("lab").isPresent) {
+        defaultConfig.applicationIdSuffix = ".lab"
+        defaultConfig.manifestPlaceholders["appLabel"] = "ARQS Chat lab"
     }
     buildFeatures {
         compose = true
