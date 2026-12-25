@@ -94,6 +94,7 @@ internal object IntFixture {
             chat = chat,
             e2ee = e2ee(chat),
             keyProtector = protector(),
+            sessionKeyProtector = protector(),
             credentials = { "int-key" },
             notifications = AndroidNotificationSink(context),
             notificationMarks = PreferenceNotificationMarks(context),

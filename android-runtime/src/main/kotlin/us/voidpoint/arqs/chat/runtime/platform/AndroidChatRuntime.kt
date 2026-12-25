@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import us.voidpoint.arqs.chat.runtime.security.AndroidSessionKeySource
+import us.voidpoint.arqs.chat.runtime.security.PairingSessionKeyProtector
 import android.content.Context
 import androidx.room.Room
 import java.io.File
@@ -37,6 +39,7 @@ object AndroidChatRuntime {
             chat = chat,
             e2ee = e2ee,
             keyProtector = protector,
+            sessionKeyProtector = PairingSessionKeyProtector(chat, AndroidSessionKeySource(), protector::unwrap),
             credentials = credentials,
             notifications = AndroidNotificationSink(app),
             notificationMarks = PreferenceNotificationMarks(app),
