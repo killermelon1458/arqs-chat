@@ -1,6 +1,10 @@
 package us.voidpoint.arqs.chat
 
 import android.graphics.BitmapFactory
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.os.Bundle
 import android.os.Debug
 import android.util.Base64
@@ -109,6 +113,71 @@ class TransferDeviceTest {
         assertEquals(TransferPhase.Done, done.attachment!!.transfer!!.phase)
     }
 
+    private fun writeHeic(to: File) {
+        val width = 640
+        val height = 480
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, 1)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 0)
+        }
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        encoder.start()
+        val muxer = MediaMuxer(to.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_HEIF)
+        muxer.setOrientationHint(90)
+        val info = MediaCodec.BufferInfo()
+        var track = -1
+        var fed = 0
+        var samples = 0
+        val deadline = System.currentTimeMillis() + 30_000
+        while (System.currentTimeMillis() < deadline) {
+            if (fed < 2) {
+                val input = encoder.dequeueInputBuffer(100_000)
+                if (input >= 0) {
+                    if (fed == 0) {
+                        val image = encoder.getInputImage(input)!!
+                        // A bright top left corner on a grey ground, so that a lost rotation would show.
+                        image.planes.forEachIndexed { plane, p ->
+                            val w = if (plane == 0) width else width / 2
+                            val h = if (plane == 0) height else height / 2
+                            for (y in 0 until h) for (x in 0 until w) {
+                                val value = if (plane != 0) 128 else if (x < w / 2 && y < h / 4) 235 else 90
+                                p.buffer.put(y * p.rowStride + x * p.pixelStride, value.toByte())
+                            }
+                        }
+                        encoder.queueInputBuffer(input, 0, width * height * 3 / 2, 0, 0)
+                    } else {
+                        encoder.queueInputBuffer(input, 0, 0, 1_000_000, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    }
+                    fed++
+                }
+            }
+            val index = encoder.dequeueOutputBuffer(info, 100_000)
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                // The muxer writes an image item, not a video track, for this type.
+                track = muxer.addTrack(encoder.outputFormat.apply {
+                    setString(MediaFormat.KEY_MIME, "image/vnd.android.heic")
+                    setInteger(MediaFormat.KEY_IS_DEFAULT, 1)
+                })
+                muxer.start()
+            } else if (index >= 0) {
+                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                    muxer.writeSampleData(track, encoder.getOutputBuffer(index)!!, info)
+                    samples++
+                }
+                encoder.releaseOutputBuffer(index, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+            }
+        }
+        report("encoder wrote $samples sample(s)")
+        muxer.stop()
+        muxer.release()
+        encoder.stop()
+        encoder.release()
+    }
+
     @Test
     fun step() = runBlocking<Unit> {
         val step = arguments.getString("step")
@@ -169,6 +238,17 @@ class TransferDeviceTest {
                 val started = System.currentTimeMillis()
                 finished(found.id, started)
                 report("sent after resume in ${(System.currentTimeMillis() - started) / 1000}s peakPssKb=$peakKb")
+            }
+            // A HEIC from this device's own encoder, turned a quarter; cleaning must not change the picture.
+            "heic" -> {
+                val original = File(files, "lab.heic")
+                writeHeic(original)
+                val cleaned = File(files, "lab-cleaned.heic")
+                cleaned.writeBytes(checkNotNull(PhotoCleaner.clean(original.readBytes())) { "cleaner refused it" })
+                val before = checkNotNull(BitmapFactory.decodeFile(original.path)) { "original does not decode" }
+                val after = checkNotNull(BitmapFactory.decodeFile(cleaned.path)) { "cleaned does not decode" }
+                report("heic ${original.length()} -> ${cleaned.length()} decoded ${before.width}x${before.height} and ${after.width}x${after.height} same=${before.sameAs(after)}")
+                assertEquals(true, before.sameAs(after))
             }
             "receive" -> {
                 val name = arguments.getString("file")!!
