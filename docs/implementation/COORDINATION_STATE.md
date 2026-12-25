@@ -9,8 +9,8 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the G
 ## State
 
 - Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4, PAIR-R5 (gate off), IN, OUT, LIFE, RT, NETQ (measurements only), IN-FIX, UI (fake engine), INT offline device cases. None is security or release accepted. Engines are not wired into the app.
-- In progress: `task/INT-LIVE`, two-phone live-server cases (worker writes offline; coordinator runs after review). Then reboot cases (neither phone is restart-confirmed), then WIREUP.
-- Waiting on owner: PAIR-R5 previous link (A–D, recommend D); session-key storage (KEY-R1); screenshot blocking; early-resend minimum age. Latest report: Agent Exchange `336a0ee`.
+- In progress: two-phone live cases (`task/INT-LIVE`), WIREUP, R5 option D, KEY-R1 design. Then reboot cases (neither phone is restart-confirmed).
+- Owner decisions of 2026-12-24 (second set): R5 option D; one app-owned Keystore key for session rows (design and review first); never block screenshots; keep the 60 s early-resend age; refused replaced-route messages are visible losses; single route/server is V1 policy only (see the architectural direction). Priority: a working V1 proof of concept. Nothing is waiting on the owner.
 
 ## Method
 

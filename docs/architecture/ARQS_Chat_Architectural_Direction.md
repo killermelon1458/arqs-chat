@@ -59,6 +59,17 @@ None of these capabilities is required for the initial prototype. The exact tran
 
 The architectural goal is to preserve the same conversation, verified peer identity and cryptographic protection as the underlying transport changes. Future transport changes should not require rewriting the entire frontend or messaging engine.
 
+### V1 single-route policy (2026-12-24)
+
+"One active route per contact" and "one active server" are V1 policy, not permanent architecture. Later versions may use LAN or direct peer-to-peer transport, a different ARQS server per chat, and several routes per chat for failover or throughput. None of that is built now: no extra transports, failover, transport selection or speculative abstraction, and no refactoring of working code for it. When V1 choices cost about the same, take the one that keeps this possible:
+
+- identity, trust, encryption, message IDs and history stay independent of route and server;
+- a route keeps its server reference, and storage can hold several route and server rows;
+- repair revokes only the specific link being replaced, never "all other routes"; block, disconnect and remove still revoke everything for that contact;
+- new single-route assumptions stay in as few places as practical.
+
+A V1 decision that would make this expensive to add later is raised with the owner before it is committed to.
+
 ## 6. Scope and resource discipline
 
 - Build for ARQS now. Do not implement hypothetical transport adapters, plugin registries, generalized infrastructure, or alternate encryption providers merely to demonstrate extensibility.

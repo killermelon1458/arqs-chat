@@ -15,6 +15,6 @@ Use the [registry](README.md) for the execution base and prerequisites and [AGEN
 
 Head `b90af59`, integrated at `3bf6a9e5fe46b7d404ee46581e9051c629dc6dbd`; review re-check: accept, by inspection. Offline gate: contract 3, core 98, runtime 355 (1 live test skipped), app 34; debug and release assembled. Physical devices, fake engine: S21 12/12; S7 12/12 on one run and 11/12 on the next ("no compose hierarchies", inferred to be its 15 s screen timeout).
 
-**Not covered or open** · Route repair hidden; pictures show as initials; previews are on/off only; strings are hard-coded English; no large-font, landscape, keyboard, scroll or camera check by hand. Screenshot blocking awaits an owner decision.
+**Not covered or open** · Route repair hidden; pictures show as initials; previews are on/off only; strings are hard-coded English; no large-font, landscape, keyboard, scroll or camera check by hand. Screenshots are deliberately not blocked (owner decision 2026-12-24; not a defect).
 
 **Seams for contract/engine and WIREUP** · Resolve `AvatarRef` to image data; three-value preview preference; `PairingView` route-attempted flag, created contact and replacement target; list recoverable pairing sessions; latest send status in `ConversationSummary`; ordering of `SetServer`, `Initialize` and `ConfirmServerSwitch`; prepare the route offer inside `StartPairing` or `exportPairing`; hide identity-only Discard once published; remove the fake engine and its test-fixtures dependency; dispatch engine calls off the main thread.
