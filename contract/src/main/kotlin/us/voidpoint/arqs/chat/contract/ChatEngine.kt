@@ -184,6 +184,14 @@ enum class ConnectionProblem {
     Insecure,
 }
 
+/** The Advanced server settings; null means the default. */
+data class LimitSettings(
+    val packetKib: Int? = null,
+    val sendsPerMinute: Int? = null,
+    /** The server refused this packet size, so the default is used until the setting changes. */
+    val refusedPacketKib: Int? = null,
+)
+
 data class Diagnostics(
     val enrollment: EnrollmentStatus,
     val lastActivity: Instant?,
@@ -198,6 +206,7 @@ data class Diagnostics(
     val connection: ConnectionProblem? = null,
     /** Exception types behind an unexplained connection problem, for the user to copy. */
     val connectionDetails: String? = null,
+    val limits: LimitSettings = LimitSettings(),
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
 )

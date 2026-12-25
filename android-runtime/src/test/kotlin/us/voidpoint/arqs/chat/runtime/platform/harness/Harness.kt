@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.platform.harness
 
+import us.voidpoint.arqs.chat.core.limits.Limits
+import us.voidpoint.arqs.chat.runtime.platform.MemoryLimitStore
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
@@ -61,6 +63,8 @@ internal class FakeSink : NotificationSink {
 /** Endpoint inboxes of a relay whose links come from [FakeRelay]. Packets wait until acknowledged. */
 internal class Network {
     val links = FakeRelay()
+    /** The server's packet limit; larger submissions are refused as the real server does. */
+    var maxPacketBytes = Long.MAX_VALUE
     val inboxes = HashMap<UUID, MutableList<Delivery>>()
 }
 
@@ -94,6 +98,7 @@ internal class Node(
     var whileSubmitting: (() -> Unit)? = null
     /** Bytes this installation still has for files. */
     var space = Long.MAX_VALUE
+    val limitStore = MemoryLimitStore()
     var listFailure: TransportFailure? = null
     var redeemFailure: TransportFailure? = null
     var redeemRetryAfter: Long? = null
@@ -107,6 +112,7 @@ internal class Node(
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
             submitted += packet
             submitFailure?.let { return TransportResult.Failed(it) }
+            if (packet.base64Body.length > network.maxPacketBytes) return TransportResult.Failed(TransportFailure.Oversize)
             val inbox = synchronized(network) { network.inboxes.getOrPut(packet.to) { mutableListOf() } }
             synchronized(network) { inbox += Delivery(UUID.randomUUID(), packet) }
             whileSubmitting?.invoke()
@@ -169,11 +175,14 @@ internal class Node(
     private fun newRuntime(credentials: (String) -> String? = { "key" }) = ChatRuntime(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
-            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features,
+            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, limitStore = limitStore,
+            limits = Limits(user = limitStore::load).also { limits = it },
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10),
         ).also { it.routeOnlyEnabled = routeOnlyEnabled },
     )
+
+    lateinit var limits: Limits
 
     /** Process death: reopened database, new engine and runtime over the same durable state. */
     fun restart() {

@@ -58,11 +58,11 @@ fun largestStorable(free: Long, chunkSize: Long): Long {
     return low
 }
 
-/** Chunks outstanding per receiving device: about 4 MB, at least 2 and at most 16. */
-fun chunkWindow(frameBudget: Long): Int {
-    require(frameBudget > 0)
-    return (WINDOW_BYTES / frameBudget).coerceIn(2L, 16L).toInt()
-}
+/**
+ * Chunks outstanding per receiving device: what the sender may send in a quarter of its window, and
+ * no more than two inbox batches, so that requests stay ahead of arrivals.
+ */
+fun chunkWindow(fileSends: Int, inboxBatch: Int): Int = maxOf(2, minOf(fileSends / 4, inboxBatch * 2))
 
 private fun saturatingMultiply(a: Long, b: Long): Long = if (a > Long.MAX_VALUE / b) Long.MAX_VALUE else a * b
 
@@ -71,4 +71,3 @@ const val TACR_FRAME_HEADER_BYTES = 6L
 const val TACR_CHUNK_OVERHEAD = 36L
 /** An estimate (replay record about 300 bytes, TACR state); to be measured in C1a. */
 const val STATE_BYTES_PER_CHUNK = 400L
-private const val WINDOW_BYTES = 4L * 1024 * 1024

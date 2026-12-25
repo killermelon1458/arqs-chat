@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import us.voidpoint.arqs.chat.core.limits.Limits
 import us.voidpoint.arqs.chat.contract.Admission
 import us.voidpoint.arqs.chat.runtime.storage.Trust
 import us.voidpoint.arqs.chat.runtime.lifecycle.prepareSharedAvatar
@@ -103,7 +104,11 @@ class RuntimeDependencies(
     /** Excluded from backup, like [picturesDirectory]. */
     val filesDirectory: File = File(picturesDirectory, "files"),
     val storageSpace: StorageSpace = StorageSpace.Volume,
-    val fileLimits: FileLimits = FileLimits(),
+    val limitStore: LimitStore = MemoryLimitStore(),
+    val limits: Limits = Limits(user = limitStore::load),
+    val fileLimits: FileLimits = FileLimits({ limits.current().packetBytes }),
+    /** What one inbox response may take. */
+    val responseCapBytes: Long = FileLimits.DEFAULT_RESPONSE_CAP,
     /** What this build advertises to contacts; see [CHAT_FEATURES]. */
     val features: List<String> = CHAT_FEATURES,
 ) {
@@ -175,14 +180,14 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         createChatCodec(),
         deps.clock,
         features = deps.features,
-        fileSendsPerMinute = FileLimits.FILE_SENDS_PER_MINUTE,
+        serverLimits = deps.limits::current,
         filesInFlight = FileLimits.IN_FLIGHT_PER_CONTACT,
     )
 
     /** Files that travel in several packets. */
     val transfers = ChunkedTransfers(
         chat, files, engine, E2eeOutboundSealer(deps.e2ee), ActiveTransport(::binding), deps.fileLimits,
-        deps.storageSpace, deps.clock, ::localIdentity,
+        deps.storageSpace, deps.clock, ::localIdentity, deps.limits,
     )
     private val transferWake = Channel<Unit>(Channel.CONFLATED)
 
@@ -251,8 +256,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 transport, PeerEvents(acceptor, deps.e2ee, engine),
                 InboundLimits(
                     maxEnvelopeBytes = deps.fileLimits.maxInboundEnvelopeBytes(),
-                    maxBatch = deps.fileLimits.maxInboxBatch(),
+                    maxBatch = inboxBatch(),
                 ),
+                maxBatch = ::inboxBatch,
             )
         } else {
             null
@@ -260,6 +266,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         return Binding(server?.id, origin, endpoint, transport, acceptor, dispatcher, coordinator, observed)
             .also { cached = it }
     }
+
+    private fun inboxBatch() =
+        deps.fileLimits.maxInboxBatch(deps.responseCapBytes, deps.limits.current().inboxBatch)
 
     /**
      * A retired origin gets no coordinator: a second one over the same sessions would race the

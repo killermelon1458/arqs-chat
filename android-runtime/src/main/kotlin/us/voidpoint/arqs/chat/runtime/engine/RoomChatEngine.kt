@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
+import us.voidpoint.arqs.chat.core.limits.LimitValues
+import us.voidpoint.arqs.chat.contract.LimitSettings
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
@@ -75,6 +77,7 @@ private val SNAPSHOT_TABLES = arrayOf(
 
 /** State that is not in the database. */
 private data class Local(
+        val limitsChanged: Int = 0,
     val loaded: Boolean = false,
     val fingerprint: String? = null,
     /** Why a stored identity cannot be used right now. */
@@ -452,6 +455,16 @@ class RoomChatEngine(
             is Command.SetContactAvatar ->
                 runtime.pictures.setContact(command.contact.value.toString(), command.avatar)
             is Command.UpdatePreferences -> updatePreferences(command.preferences)
+            is Command.SetLimits -> {
+                val packet = command.packetKib
+                val sends = command.sendsPerMinute
+                if (packet != null && packet !in 16..16_384 || sends != null && sends !in 10..100_000) {
+                    return rejected(ErrorCode.Invalid)
+                }
+                deps.limitStore.save(LimitValues(packet?.times(1024L), sends))
+                deps.limits.settingsChanged()
+                local.update { it.copy(limitsChanged = it.limitsChanged + 1) }
+            }
             is Command.SaveDraft -> saveDraft(command)
             is Command.MarkShown -> markShown(command)
             is Command.RetryMessage -> runtime.outbound
@@ -1015,6 +1028,12 @@ class RoomChatEngine(
             linksLeftBehind = state.recovery?.let { it.retainedLinkIds.size + it.linkMayRemain.size } ?: 0,
             connection = connection.value?.problem,
             connectionDetails = connection.value?.details,
+            limits = deps.limitStore.load().let { set ->
+                LimitSettings(
+                    set.packetBytes?.div(1024)?.toInt(), set.sendsPerWindow,
+                    deps.limits.refusedPacketBytes?.div(1024)?.toInt(),
+                )
+            },
             lostKeyPairings = state.lostKeys,
         )
     }

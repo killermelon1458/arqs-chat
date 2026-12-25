@@ -1,12 +1,13 @@
 package us.voidpoint.arqs.chat.runtime.files
 
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.launch
+import us.voidpoint.arqs.chat.core.limits.Limits
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import tacr.v1.Capacity
@@ -60,16 +61,18 @@ class ChunkedTransfers(
     private val space: StorageSpace,
     private val clock: () -> Long,
     private val localIdentity: () -> String,
+    private val server: Limits,
 ) {
     private val root = File(files.directory, "chunked")
     private val sources = File(root, "src")
     private val objects = File(root, "obj")
     private val pumping = Mutex()
     /** Packets whose submission did not finish, repeated unchanged. */
-    private val unsent = ArrayList<CarrierPacket>()
+    private val unsent = ArrayDeque<CarrierPacket>()
     @Volatile private var pausedUntil = 0L
     private var tickedAt = 0L
-    private val budget = maxOf(112L, limits.frameBudget())
+    /** Follows the settings; a transfer already running keeps its chunk size. */
+    private val budget get() = maxOf(112L, limits.frameBudget())
     private var created: Pair<TacrTransferEngine, TransferCoordinator>? = null
 
     /** True once any transfer exists; until then nothing of TACR is opened. */
@@ -79,9 +82,13 @@ class ChunkedTransfers(
     @get:Synchronized
     private val parts: Pair<TacrTransferEngine, TransferCoordinator>
         get() = created ?: run {
-            val engine = TacrTransferEngine(File(root, "state"), sources, objects, maxOf(budget, 1L shl 20))
+            val engine = TacrTransferEngine(File(root, "state"), sources, objects, limits.memoryPayloadBytes)
             val coordinator = TransferCoordinator(
-                engine, store, controls, discard, maxFrame = { budget }, window = { chunkWindow(budget) }, now = clock,
+                engine, store, controls, discard, maxFrame = { budget }, window = {
+                    val now = server.current()
+                    chunkWindow(now.fileSends, limits.maxInboxBatch(serverBatch = now.inboxBatch))
+                },
+                now = clock,
             )
             (engine to coordinator).also {
                 created = it
@@ -212,7 +219,7 @@ class ChunkedTransfers(
         if (!used() || !pumping.tryLock()) return null
         try {
             var more = false
-            val batch = synchronized(this) {
+            val open = synchronized(this) {
                 repeat(WORK_STEPS) { more = parts.first.work() }
                 if (clock() - tickedAt !in 0 until TICK_MS) {
                     tickedAt = clock()
@@ -220,48 +227,93 @@ class ChunkedTransfers(
                     coordinator.tick()
                     history()
                 }
-                if (clock() < pausedUntil) return@synchronized emptyList<CarrierPacket>()
-                val packets = ArrayList(unsent)
-                unsent.clear()
-                val open = store.all().filter { it.state.open }.map { it.key.context }.distinct()
                 // A finished receiver still owes nothing; a finished sender only answers frames.
-                for (context in open + store.all().filter { it.state == TransferState.Done }.map { it.key.context }) {
-                    val path = path(context) ?: continue
-                    while (packets.size < PARALLEL && outbound.chargeFileSend()) {
-                        val frame = coordinator.poll(context)
-                        if (frame == null) {
-                            outbound.refundFileSend()
-                            break
-                        }
-                        val sealed = sealer.seal(context, FileFrame.encodeTransfer(frame)) as? SealResult.Sealed ?: break
-                        packets += outbound.framePacket(path, sealed.envelope)
-                    }
-                }
-                packets
+                (store.all().filter { it.state.open } + store.all().filter { it.state == TransferState.Done })
+                    .map { it.key.context }.distinct()
             }
-            if (batch.isNotEmpty()) submit(batch)
-            if (batch.isNotEmpty() && clock() >= pausedUntil || more) return 0
+            val sent = send(open)
+            if (sent && clock() >= pausedUntil || more) return 0
             return if (store.all().any { it.state.open }) IDLE_MS else null
         } finally {
             pumping.unlock()
         }
     }
 
-    private suspend fun submit(batch: List<CarrierPacket>) = coroutineScope {
-        val results = batch.map { packet -> async { packet to transport.submit(packet) } }.awaitAll()
-        for ((packet, result) in results) {
-            if (result !is TransportResult.Failed) continue
-            when (result.kind) {
-                TransportFailure.RateLimited, TransportFailure.Temporary, TransportFailure.Uncertain,
-                TransportFailure.Unauthorized,
-                -> {
-                    synchronized(this@ChunkedTransfers) { if (unsent.size < PARALLEL) unsent += packet }
-                    pausedUntil = clock() + (result.retryAfterSeconds?.coerceIn(1, 3600)?.times(1000) ?: RETRY_MS)
+    /**
+     * Sends what is waiting for up to one tick. The next packet is prepared while earlier ones are
+     * still uploading, with no more in memory than the device allows.
+     */
+    private suspend fun send(contexts: List<String>): Boolean = coroutineScope {
+        val parallel = (limits.memoryPayloadBytes / server.current().packetBytes).coerceIn(1L, MAX_PARALLEL).toInt()
+        val uploading = Semaphore(parallel)
+        val started = clock()
+        var sent = false
+        while (clock() >= pausedUntil && clock() - started in 0 until TICK_MS) {
+            uploading.acquire()
+            val packet = synchronized(this@ChunkedTransfers) {
+                if (clock() < pausedUntil) null else unsent.removeFirstOrNull() ?: next(contexts)
+            }
+            if (packet == null) {
+                uploading.release()
+                break
+            }
+            sent = true
+            launch {
+                try {
+                    submit(packet)
+                } finally {
+                    uploading.release()
                 }
-                // Dropped: the receiver asks again for what it lacks.
-                else -> Unit
             }
         }
+        sent
+    }
+
+    private fun next(contexts: List<String>): CarrierPacket? {
+        for (context in contexts) {
+            val path = path(context) ?: continue
+            if (!outbound.chargeFileSend()) return null
+            val frame = coordinator.poll(context)
+            val sealed = frame?.let { sealer.seal(context, FileFrame.encodeTransfer(it)) as? SealResult.Sealed }
+            if (sealed == null) {
+                outbound.refundFileSend()
+                continue
+            }
+            return outbound.framePacket(path, sealed.envelope)
+        }
+        return null
+    }
+
+    private suspend fun submit(packet: CarrierPacket) {
+        val result = transport.submit(packet) as? TransportResult.Failed ?: return
+        when (result.kind) {
+            TransportFailure.RateLimited, TransportFailure.Temporary, TransportFailure.Uncertain,
+            TransportFailure.Unauthorized,
+            -> {
+                if (result.kind == TransportFailure.RateLimited) outbound.slowDown()
+                synchronized(this) { if (unsent.size < MAX_PARALLEL) unsent.addLast(packet) }
+                pausedUntil = clock() + (result.retryAfterSeconds?.coerceIn(1, 3600)?.times(1000) ?: RETRY_MS)
+            }
+            TransportFailure.Oversize -> if (server.packetRefused()) prepareAgain()
+            // Dropped: the receiver asks again for what it lacks.
+            else -> Unit
+        }
+    }
+
+    /**
+     * The server refused the packet size the settings asked for. What was cut for it is offered
+     * again as new messages at the default size.
+     */
+    @Synchronized
+    private fun prepareAgain() {
+        unsent.clear()
+        for (record in store.all().filter { it.sending && it.state.open }) {
+            val row = row(record.key) ?: continue
+            val source = File(sources, record.ref ?: continue)
+            if (!coordinator.refuseSize(record.key)) continue
+            send(UUID.fromString(row.conversationId), UUID.randomUUID(), row.name, row.mediaType, source) { null }
+        }
+        history()
     }
 
     private fun path(context: String): OutboundPath? {
@@ -409,7 +461,7 @@ class ChunkedTransfers(
     private class Rollback : RuntimeException()
 
     private companion object {
-        const val PARALLEL = 4
+        const val MAX_PARALLEL = 8L
         const val WORK_STEPS = 64
         const val TICK_MS = 1_000L
         const val IDLE_MS = 500L

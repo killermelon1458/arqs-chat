@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.files
 
+import us.voidpoint.arqs.chat.core.limits.LimitValues
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
@@ -391,5 +392,55 @@ class FileTransferTest {
             exchange(bob, alice)
         }
         assertEquals(submitted, alice.submitted.size + bob.submitted.size)
+    }
+
+    private fun Node.setPacketKib(kib: Int) = limitStore.save(LimitValues(packetBytes = kib * 1024L))
+
+    @Test
+    fun onlyThePacketSettingChangesTheLargestFileAndTheChunkSize() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val plans = listOf(256, 1024, 4096).map { alice.setPacketKib(it); alice.runtime.transfers.plan()!! }
+        assertTrue(plans.map { it.chunkSize }.toString(), plans[0].chunkSize < 200_000 && plans[1].chunkSize > 700_000)
+        assertTrue(plans.map { it.limit.bytes }.toString(), plans[1].limit.bytes > 3 * plans[0].limit.bytes)
+        // This test device holds at most 1 MiB per payload, which bounds the largest setting.
+        assertTrue(plans[2].chunkSize >= plans[1].chunkSize)
+    }
+
+    @Test
+    fun aLargerPacketSettingSendsTheSameFileInFewerPackets() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        alice.setPacketKib(1024)
+        bob.setPacketKib(1024)
+        val bytes = content(6_000_000)
+        val before = alice.submitted.size
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        assertTrue(run(alice, bob, 120) { bob.state(id) == "Done" })
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+        assertTrue("${alice.submitted.size - before}", alice.submitted.size - before < 20)
+    }
+
+    @Test
+    fun aPacketSettingTheServerRefusesFallsBackAndSendsTheFileAgain() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        network.maxPacketBytes = 262_144
+        alice.setPacketKib(1024)
+        bob.setPacketKib(1024)
+        val bytes = content(3_000_000)
+        val first = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(first) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), first)
+        assertTrue(run(alice, bob) { alice.chat.transferDao().all().size == 2 })
+        assertEquals(1024 * 1024L, alice.limits.refusedPacketBytes)
+        val again = UUID.fromString(alice.chat.transferDao().all().single { it.transferId != first.toString() }.transferId)
+        assertTrue(run(alice, bob) { bob.state(again) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), again)
+        assertTrue("${alice.state(again)} ${bob.state(again)}", run(alice, bob, 120) { bob.state(again) == "Done" })
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, again)!!.localName!!)!!.readBytes())
+        assertEquals("Cancelled", alice.state(first))
     }
 }

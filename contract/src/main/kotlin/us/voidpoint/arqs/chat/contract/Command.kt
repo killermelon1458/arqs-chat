@@ -11,6 +11,9 @@ sealed interface Command<T> {
     /** The one-time confirmation that the current own picture may be sent to contacts. */
     data object ShareAvatar : Command<Unit>
     data class UpdatePreferences(val preferences: Preferences) : Command<Unit>
+
+    /** Null restores the default. */
+    data class SetLimits(val packetKib: Int?, val sendsPerMinute: Int?) : Command<Unit>
     data class SaveDraft(val conversation: ConversationId, val draft: Draft?) : Command<Unit>
     data class MarkShown(
         val conversation: ConversationId,

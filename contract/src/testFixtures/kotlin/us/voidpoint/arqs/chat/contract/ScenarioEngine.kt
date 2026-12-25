@@ -108,6 +108,7 @@ class ScenarioEngine(
     // Each supported command returns the result required by its Command<T> declaration.
     @Suppress("UNCHECKED_CAST")
     override suspend fun <T> submit(command: Command<T>): Admission<T> = when (command) {
+        is Command.SetLimits -> Admission.Accepted(Unit)
         is Command.UpdatePreferences -> {
             prefs.value = command.preferences
             Admission.Accepted(Unit)

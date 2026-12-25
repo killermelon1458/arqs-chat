@@ -58,8 +58,11 @@ import java.time.Instant
 import java.util.UUID
 
 /** The owner requires deferred ciphertext to outlive the seven-day packet TTL. */
-val CHAT_E2EE_CONFIG: E2eeConfig =
-    E2eeConfig.builder().maxDeferralMillis(7L * 24 * 3600 * 1000).build()
+val CHAT_E2EE_CONFIG: E2eeConfig = chatE2eeConfig(FileLimits.DEFAULT_MEMORY_PAYLOAD.toInt())
+
+/** [maxPayloadBytes] is what this device may hold for one packet. */
+fun chatE2eeConfig(maxPayloadBytes: Int): E2eeConfig = E2eeConfig.builder()
+    .maxDeferralMillis(7L * 24 * 3600 * 1000).maxPayloadBytes(maxPayloadBytes).build()
 
 /** Counts for one pass over deferral and held custody. */
 data class DeferredReport(

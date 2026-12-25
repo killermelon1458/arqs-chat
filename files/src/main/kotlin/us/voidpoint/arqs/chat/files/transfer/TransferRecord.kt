@@ -15,7 +15,7 @@ enum class TransferState {
     val open: Boolean get() = this == Offered || this == Accepted || this == Active
 }
 
-enum class TransferReason { ByUser, ByPeer, Blocked, Declined, TooLarge, Limit, Expired, ResendLimit, Engine, Paused }
+enum class TransferReason { ByUser, ByPeer, Blocked, Declined, TooLarge, Limit, Expired, ResendLimit, Engine, Paused, PacketSize }
 
 data class TransferRecord(
     val key: TransferKey,

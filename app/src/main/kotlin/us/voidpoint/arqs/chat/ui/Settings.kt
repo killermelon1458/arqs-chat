@@ -95,6 +95,10 @@ fun SettingsScreen(model: AppViewModel) {
             }
 
             HorizontalDivider()
+            Heading("Advanced")
+            AdvancedLimits(model, diagnostics.limits)
+
+            HorizontalDivider()
             Heading("Privacy and notifications")
             SwitchRow("Send read receipts", preferences.sendReadReceipts) { update(preferences.copy(sendReadReceipts = it)) }
             Note("Delivery receipts are always sent.")

@@ -1,14 +1,15 @@
 package us.voidpoint.arqs.chat.files
 
 import us.voidpoint.arqs.chat.core.inbound.CarrierEnvelope
+import us.voidpoint.arqs.chat.core.limits.ServerLimits
 
 /** The ARQS packet limit. A server-reported value can replace the default; nothing probes for it. */
 fun interface PacketLimitSource {
     fun packetLimitBytes(): Long
 
     companion object {
-        /** `max_packet_bytes` of the pinned ARQS source. */
-        const val DEFAULT_PACKET_LIMIT: Long = 262_144
+        /** See [ServerLimits]. */
+        val DEFAULT_PACKET_LIMIT: Long = ServerLimits().packetBytes
         val Default = PacketLimitSource { DEFAULT_PACKET_LIMIT }
     }
 }
@@ -76,9 +77,11 @@ class FileLimits(
      */
     fun maxInboundEnvelopeBytes(): Int = envelopeSize(memoryPayloadBytes).toInt()
 
-    /** Largest inbox batch whose response stays under the client's cap, up to the server's 200. */
-    fun maxInboxBatch(responseCapBytes: Long = ARQS_RESPONSE_CAP_BYTES): Int =
-        (responseCapBytes / (packetLimit + 1024)).coerceIn(1, SERVER_MAX_INBOX_BATCH).toInt()
+    /** Largest inbox batch whose response stays under [responseCapBytes], up to the server's limit. */
+    fun maxInboxBatch(
+        responseCapBytes: Long = DEFAULT_RESPONSE_CAP,
+        serverBatch: Int = ServerLimits().inboxBatch,
+    ): Int = (responseCapBytes / (packetLimit + 1024)).coerceIn(1, maxOf(1, serverBatch).toLong()).toInt()
 
     /** Held custody of one relationship fits at least the in-flight cap of files. */
     fun heldBytesPerRelationship(floor: Long): Long = maxOf(floor, IN_FLIGHT_PER_CONTACT * packetLimit)
@@ -95,11 +98,17 @@ class FileLimits(
         const val DEFAULT_MEMORY_PAYLOAD: Long = 1_048_576
         const val FRAME_HEADER_BYTES = 8
 
+        /** The ARQS client's own default, used when the device is not known. */
+        const val DEFAULT_RESPONSE_CAP = 64L * 1024 * 1024
+
+        /** What one payload may take, for a heap of [maxHeap] bytes. */
+        fun memoryPayload(maxHeap: Long): Long = maxOf(DEFAULT_MEMORY_PAYLOAD, maxHeap / 32)
+
+        /** What one inbox response may take: an eighth of the heap, and at least a few packets. */
+        fun responseCap(maxHeap: Long): Long = maxOf(4 * memoryPayload(maxHeap), maxHeap / 8)
+
         /** Unreceipted files per contact that may be in flight. */
         const val IN_FLIGHT_PER_CONTACT = 4
-
-        /** File submissions a minute; the server counts 600 per node. */
-        const val FILE_SENDS_PER_MINUTE = 480
 
         /** Refusal and cancel replies a minute to one contact. */
         const val REFUSALS_PER_MINUTE = 10
@@ -131,6 +140,4 @@ class FileLimits(
     }
 }
 
-/** The pinned ARQS client's default response cap. */
-private const val ARQS_RESPONSE_CAP_BYTES = 64L * 1024 * 1024
-private const val SERVER_MAX_INBOX_BATCH = 200L
+

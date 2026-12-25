@@ -1,11 +1,13 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import us.voidpoint.arqs.chat.files.FileLimits
+import us.voidpoint.arqs.chat.core.limits.Limits
 import us.voidpoint.arqs.chat.runtime.security.AndroidSessionKeySource
 import us.voidpoint.arqs.chat.runtime.security.PairingSessionKeyProtector
 import android.content.Context
 import androidx.room.Room
 import java.io.File
-import us.voidpoint.arqs.chat.runtime.acceptance.CHAT_E2EE_CONFIG
+import us.voidpoint.arqs.chat.runtime.acceptance.chatE2eeConfig
 import us.voidpoint.arqs.chat.runtime.security.AndroidIdentityLifecycle
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
@@ -36,8 +38,12 @@ object AndroidChatRuntime {
         val protector = AndroidKeystoreKeyProtector.create(app)
         val store = ChatE2eeSecurityStore(chat)
         val clock = AndroidE2eeClock.create(app)
+        val heap = Runtime.getRuntime().maxMemory()
+        val memoryPayload = FileLimits.memoryPayload(heap)
+        val limitStore = PreferenceLimitStore(app)
+        val limits = Limits(user = limitStore::load)
         val e2ee = ChatE2ee(
-            store, protector, config = CHAT_E2EE_CONFIG, clock = clock,
+            store, protector, config = chatE2eeConfig(memoryPayload.toInt()), clock = clock,
             identities = AndroidIdentityLifecycle(store, protector, clock),
         )
         return RuntimeDependencies(
@@ -54,6 +60,10 @@ object AndroidChatRuntime {
             filesDirectory = File(app.noBackupFilesDir, "files"),
             storageSpace = AndroidStorageSpace(app),
             transports = transports,
+            limitStore = limitStore,
+            limits = limits,
+            fileLimits = FileLimits({ limits.current().packetBytes }, memoryPayload),
+            responseCapBytes = FileLimits.responseCap(heap),
         )
     }
 }

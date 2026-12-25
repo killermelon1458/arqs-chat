@@ -29,6 +29,8 @@ class InboundDispatcher(
     private val transport: TransportPort,
     private val acceptance: InboundAcceptance,
     private val limits: InboundLimits = InboundLimits(),
+    /** The largest batch now; settings may change it while this runs. */
+    private val maxBatch: () -> Int = { limits.maxBatch },
 ) {
     private var identityLost = false
     private var batch = limits.initialBatch
@@ -49,7 +51,7 @@ class InboundDispatcher(
     }
 
     private suspend fun receive(waitSeconds: Int, requested: Int): PollReport {
-        val deliveries = when (val result = transport.poll(waitSeconds, requested)) {
+        val deliveries = when (val result = transport.poll(waitSeconds, minOf(requested, maxBatch()))) {
             is TransportResult.Failed -> {
                 // The adapter reports a timeout as Temporary and an over-cap response as Oversize.
                 if (result.kind in SHRINKING) shrink(requested)
@@ -105,7 +107,7 @@ class InboundDispatcher(
         val retained = reports.count { it.disposition is InboundDisposition.Retain }
         when {
             // Retained packets fill the batch: only a larger one can see past them.
-            retained >= requested -> grow(limits.maxBatch)
+            retained >= requested -> grow(maxBatch())
             retained == 0 && batch > limits.initialBatch -> batch = limits.initialBatch
             batch < limits.initialBatch -> grow(limits.initialBatch)
         }

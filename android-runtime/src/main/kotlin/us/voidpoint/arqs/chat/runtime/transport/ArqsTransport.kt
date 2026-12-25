@@ -81,6 +81,9 @@ class ArqsTransport private constructor(
     /** Told after each request whether the server could be reached; null means it was. */
     var onConnection: (ConnectionFault?) -> Unit = {}
 
+    /** What one inbox response may take; set from the device's memory. */
+    var responseCapBytes: Long = 64L * 1024 * 1024
+
     /** Production construction: binds a canonical HTTPS origin and credential. */
     constructor(config: TransportConfig) : this(
         ARQSClient(
@@ -115,7 +118,7 @@ class ArqsTransport private constructor(
     }
 
     override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = attempt(onConnection) {
-        client.pollInbox(waitSeconds, limit).map { d ->
+        client.pollInbox(waitSeconds, limit, maxResponseBytes = responseCapBytes).map { d ->
             val p = d.packet
             Delivery(
                 id = d.deliveryId,

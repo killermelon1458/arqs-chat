@@ -57,9 +57,9 @@ class TransferLimitsTest {
 
     @Test
     fun windowStaysNearFourMegabytes() {
-        assertEquals(16, chunkWindow(196_061))
-        assertEquals(5, chunkWindow(785_885))
-        assertEquals(2, chunkWindow(5_699_453))
-        assertEquals(2, chunkWindow(Long.MAX_VALUE))
+        assertEquals(120, chunkWindow(480, 200))
+        assertEquals(14, chunkWindow(480, 7))
+        assertEquals(1200, chunkWindow(4800, 1000))
+        assertEquals(2, chunkWindow(1, 1))
     }
 }

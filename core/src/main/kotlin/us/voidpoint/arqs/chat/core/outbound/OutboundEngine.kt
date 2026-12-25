@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.core.outbound
 
+import us.voidpoint.arqs.chat.core.limits.SendShare
+import us.voidpoint.arqs.chat.core.limits.ServerLimits
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
@@ -55,12 +57,16 @@ class OutboundEngine(
     private val random: Random = Random.Default,
     /** What the own profile advertises. */
     private val features: List<String> = emptyList(),
-    private val fileSendsPerMinute: Int = 480,
+    private val serverLimits: () -> ServerLimits = { ServerLimits() },
     private val filesInFlight: Int = 4,
 ) {
+    /** Shared with the chunked transfer service. */
+    val fileShare = SendShare(serverLimits, clock)
+
+    fun slowDown() = fileShare.slowDown()
+
     private val sending = Mutex()
     private val limits = CodecLimits(policy.maxPayloadBytes, 4)
-    private val fileSends = ArrayDeque<Long>()
 
     /** [counted] says that this attempt was charged to the automatic retry budget. */
     private class Reservation(val packet: CarrierPacket, val number: Int, val manual: Boolean, val counted: Boolean)
@@ -198,16 +204,10 @@ class OutboundEngine(
         )
 
     /** Takes one place in the file share of the send budget; false when it is used up. */
-    fun chargeFileSend(): Boolean = synchronized(fileSends) {
-        val now = clock()
-        while (fileSends.isNotEmpty() && fileSends.first() <= now - MINUTE_MS) fileSends.removeFirst()
-        if (fileSends.size >= fileSendsPerMinute) false else { fileSends.addLast(now); true }
-    }
+    fun chargeFileSend(): Boolean = fileShare.take()
 
     /** Gives back a place taken for something that turned out not to be sent. */
-    fun refundFileSend() {
-        synchronized(fileSends) { fileSends.removeLastOrNull() }
-    }
+    fun refundFileSend() = fileShare.refund()
 
     /**
      * The recipient refused a file. Automatic work stops and the file is kept; only a manual retry
@@ -776,6 +776,7 @@ class OutboundEngine(
             return
         }
         val failure = result as TransportResult.Failed
+        if (failure.kind == TransportFailure.RateLimited) fileShare.slowDown()
         val error = failure.kind.name
         val transient = failure.kind == TransportFailure.Temporary ||
             failure.kind == TransportFailure.Uncertain || failure.kind == TransportFailure.RateLimited

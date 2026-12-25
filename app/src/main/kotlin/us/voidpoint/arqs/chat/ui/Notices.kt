@@ -25,6 +25,7 @@ fun Notices(model: AppViewModel) {
             "Dismiss",
         ) { model.submit(Command.AcknowledgeLostMessages) }
     }
+    diagnostics.limits.refusedPacketKib?.let { Notice(refusedPacketText(it), null) {} }
     if (lost.isNotEmpty()) {
         Notice("Saved pairings whose protection key is lost: ${lost.size}. New pairing may be blocked.", "Set aside") {
             confirmLost = lost

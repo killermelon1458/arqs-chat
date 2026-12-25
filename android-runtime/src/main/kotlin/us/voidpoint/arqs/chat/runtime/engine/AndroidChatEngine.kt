@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
+import us.voidpoint.arqs.chat.files.FileLimits
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +27,10 @@ object AndroidChatEngine {
         )
         val connection = MutableStateFlow<ConnectionFault?>(null)
         val dependencies = AndroidChatRuntime.dependencies(app, vault) { config ->
-            ArqsTransport.fromConfig(config).also { it.onConnection = { fault -> connection.value = fault } }
+            ArqsTransport.fromConfig(config).also {
+                it.onConnection = { fault -> connection.value = fault }
+                it.responseCapBytes = FileLimits.responseCap(Runtime.getRuntime().maxMemory())
+            }
         }
         return RoomChatEngine(
             dependencies,

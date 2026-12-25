@@ -81,6 +81,15 @@ class TransferCoordinator(
         return true
     }
 
+    /** Ends an outgoing transfer cut for a packet size the server refuses, so it can be offered anew. */
+    @Synchronized
+    fun refuseSize(key: TransferKey): Boolean {
+        val record = store.get(key)?.takeIf { it.sending && it.state.open } ?: return false
+        finish(record, TransferState.Cancelled, TransferReason.PacketSize)
+        if (controls.peerAllowed(key.context)) controls.cancel(key)
+        return true
+    }
+
     /** Also used to decline an offer. */
     @Synchronized
     fun cancel(key: TransferKey) {
