@@ -180,7 +180,7 @@ class RoomOutboundStore(
             itemId = it.outboxId,
             number = it.attemptNumber,
             packetId = UUID.fromString(it.packetId),
-            envelope = resolve(it.envelope),
+            envelope = resolve(it.envelope) ?: ByteArray(0),
             request = it.serializedSubmission,
             origin = PacketOrigin.valueOf(it.origin),
             requestedTtlSeconds = it.requestedTtlSeconds,
@@ -254,9 +254,11 @@ class RoomOutboundStore(
         if (row.state == ReceiptState.Sending) setReceipt(row.id, progress, null, null)
     }
 
-    /** Empty for a swept file of a finished item, whose bytes nothing reads. */
-    private fun resolve(value: ByteArray): ByteArray =
-        if (files == null) value else files.resolve(value) ?: ByteArray(0)
+    /**
+     * Null when the file behind a reference is gone. That is expected for the envelope of a
+     * finished item; an unfinished one is then failed by the engine.
+     */
+    private fun resolve(value: ByteArray): ByteArray? = if (files == null) value else files.resolve(value)
 
     private fun entity(recipient: String, id: UUID): MessageEntity? =
         messages.message(recipient, localIdentity(), id.toString())

@@ -128,8 +128,12 @@ interface FileDao {
     @Query("SELECT * FROM file_transfer WHERE recipientIdentityId = :recipient AND senderIdentityId = :sender AND messageId = :messageId")
     fun file(recipient: String, sender: String, messageId: String): FileTransferEntity?
 
-    @Query("SELECT * FROM file_transfer WHERE conversationId = :conversationId AND messageId = :messageId LIMIT 1")
-    fun inConversation(conversationId: String, messageId: String): FileTransferEntity?
+    @Query(
+        "SELECT f.* FROM file_transfer f JOIN message m ON m.recipientIdentityId = f.recipientIdentityId " +
+            "AND m.senderIdentityId = f.senderIdentityId AND m.id = f.messageId " +
+            "WHERE f.conversationId = :conversationId AND f.messageId = :messageId AND m.direction = :direction",
+    )
+    fun inConversation(conversationId: String, messageId: String, direction: Direction): FileTransferEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun save(entity: FileTransferEntity)

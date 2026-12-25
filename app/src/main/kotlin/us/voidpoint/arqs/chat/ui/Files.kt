@@ -88,34 +88,36 @@ fun ConfirmSendFile(model: AppViewModel, conversation: ConversationId) {
         " It is sent unchanged."
     }
     Confirm(
-        "Send file?", "${chosen.name.take(120)} (${formatSize(chosen.bytes.size.toLong())}).$metadata",
+        "Send file?", "${shortName(chosen.name)} (${formatSize(chosen.bytes.size.toLong())}).$metadata",
         "Send", { model.sendFile(chosen) }, { model.chosenFile = null },
     )
 }
 
 /** Saves a copy through the system picker. The app never opens a file itself. */
 @Composable
-fun rememberFileSaver(model: AppViewModel, conversation: ConversationId): (MessageId, Attachment) -> Unit {
+fun rememberFileSaver(model: AppViewModel, conversation: ConversationId): (Message) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by rememberSaveable { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val id = saving?.let { MessageId(UUID.fromString(it)) }
+        // The message key, "direction:id".
+        val target = saving?.split(':')?.let { Direction.valueOf(it[0]) to MessageId(UUID.fromString(it[1])) }
         saving = null
         val uri = result.data?.data
-        if (result.resultCode != Activity.RESULT_OK || uri == null || id == null) {
+        if (result.resultCode != Activity.RESULT_OK || uri == null || target == null) {
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val bytes = model.engine.fileBytes(conversation, id)
+            val bytes = model.engine.fileBytes(conversation, target.second, target.first)
             val saved = bytes != null && withContext(Dispatchers.IO) {
                 runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) } }.isSuccess
             }
             model.message = if (saved) "File saved." else "The file could not be saved. Check the free space."
         }
     }
-    return { id, attachment ->
-        saving = id.value.toString()
+    return save@{ message ->
+        val attachment = message.attachment ?: return@save
+        saving = messageKey(message)
         launcher.launch(
             Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
@@ -139,11 +141,11 @@ private fun inlineImage(bytes: ByteArray): ImageBitmap? {
 @Composable
 fun AttachmentContent(model: AppViewModel?, conversation: ConversationId?, message: Message) {
     val attachment = message.attachment ?: return
-    val picture by produceState<ImageBitmap?>(null, message.id, attachment.available) {
+    val picture by produceState<ImageBitmap?>(null, messageKey(message), attachment.available) {
         value = if (model == null || conversation == null || !attachment.available) {
             null
         } else {
-            model.engine.fileBytes(conversation, message.id)
+            model.engine.fileBytes(conversation, message.id, message.direction)
                 ?.let { withContext(Dispatchers.Default) { inlineImage(it) } }
         }
     }
@@ -157,7 +159,7 @@ fun AttachmentContent(model: AppViewModel?, conversation: ConversationId?, messa
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (picture == null) Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null)
             Column {
-                Text(attachment.name, maxLines = 3)
+                Text(shortName(attachment.name), maxLines = 3)
                 Text(
                     "${formatSize(attachment.size)}, ${attachment.mediaType}",
                     style = MaterialTheme.typography.labelSmall,

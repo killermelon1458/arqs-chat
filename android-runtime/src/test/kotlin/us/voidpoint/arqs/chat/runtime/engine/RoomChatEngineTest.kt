@@ -534,11 +534,31 @@ class RoomChatEngineTest {
         bob.restart()
         alice.restart()
         val bobConversation = bob.engine.conversations.value.single().id
-        assertArrayEquals(bytes, bob.engine.fileBytes(bobConversation, received.id))
-        assertArrayEquals(bytes, alice.engine.fileBytes(conversation, id))
+        assertArrayEquals(bytes, bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
+        assertArrayEquals(bytes, alice.engine.fileBytes(conversation, id, Direction.Outgoing))
 
         bob.engine.submit(Command.ConfirmDelete(bobConversation, received.id)).ok()
-        assertNull(bob.engine.fileBytes(bobConversation, received.id))
+        assertNull(bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
+    }
+
+    @Test fun aPeerReusingOurMessageIdDoesNotShadowEitherFile() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        await { alice.engine.conversations.value.single().acceptsFiles }
+        await { bob.engine.conversations.value.single().acceptsFiles }
+        val ours = alice.engine.conversations.value.single().id
+        val theirs = bob.engine.conversations.value.single().id
+        val id = UUID.randomUUID()
+        val mine = byteArrayOf(1, 2, 3)
+        val other = byteArrayOf(4, 5)
+        alice.engine.sendFile(SendFile(id, ours, "mine.bin", "a/b", mine)).ok()
+        await { bob.messages().any { it.attachment != null } }
+        bob.engine.sendFile(SendFile(id, theirs, "other.bin", "a/b", other)).ok()
+        await { alice.messages().count { it.id.value == id } == 2 }
+
+        assertArrayEquals(mine, alice.engine.fileBytes(ours, MessageId(id), Direction.Outgoing))
+        assertArrayEquals(other, alice.engine.fileBytes(ours, MessageId(id), Direction.Incoming))
+        assertArrayEquals(mine, bob.engine.fileBytes(theirs, MessageId(id), Direction.Incoming))
+        assertArrayEquals(other, bob.engine.fileBytes(theirs, MessageId(id), Direction.Outgoing))
     }
 
     @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {

@@ -147,7 +147,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 if (!shown.loading) LazyColumn(
                     Modifier.fillMaxSize().testTag("history"), state = list, reverseLayout = true,
                 ) {
-                    itemsIndexed(shown.messages, key = { _, it -> it.id.value.toString() }) { index, message ->
+                    itemsIndexed(shown.messages, key = { _, it -> messageKey(it) }) { index, message ->
                         val older = shown.messages.getOrNull(index + 1)
                         Column {
                             if (startsDay(older?.timestamp, message.timestamp)) DaySeparator(message.timestamp)
@@ -165,7 +165,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                 onRepair = { model.navigate(Screen.Contact(screen.contact)) },
                                 onJump = { jumpTo = it.value.toString() },
                                 attachment = { AttachmentContent(model, screen.id, message) },
-                                onSave = { message.attachment?.let { save(message.id, it) } },
+                                onSave = { save(message) },
                                 onCancelFile = { model.submit(Command.CancelFile(screen.id, message.id)) },
                             )
                         }
@@ -211,7 +211,7 @@ private fun MarkVisible(model: AppViewModel, conversation: ConversationId, list:
     val visible by remember(messages) {
         derivedStateOf {
             val keys = list.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
-            messages.filter { it.direction == Direction.Incoming && it.id.value.toString() in keys }
+            messages.filter { it.direction == Direction.Incoming && messageKey(it) in keys }
                 .map { it.id }.toSet()
         }
     }

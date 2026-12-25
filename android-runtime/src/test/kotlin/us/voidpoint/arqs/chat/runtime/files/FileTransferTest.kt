@@ -219,6 +219,38 @@ class FileTransferTest {
     }
 
     @Test
+    fun aLostPayloadFileFailsTheItemAndSubmitsNothing() = runBlocking {
+        val (alice, bob) = connected()
+        val id = alice.sendFile(bob, content(100))
+        alice.storedFiles().forEach { it.delete() }
+        alice.runtime.drain()
+        assertTrue(alice.submitted.isEmpty())
+        assertEquals(OutboxState.Failed, alice.outbox(bob).single().state)
+        assertEquals(SendStatus.Failed, alice.sent(bob, id).sendStatus)
+        assertTrue(!alice.sent(bob, id).retryable)
+        assertTrue(alice.runtime.outbound.retry(alice.conversationId(bob), id) is Admission.Rejected)
+        assertTrue(alice.submitted.isEmpty())
+    }
+
+    @Test
+    fun aLostEnvelopeFileFailsTheItemAndARetrySealsAgain() = runBlocking {
+        val (alice, bob) = connected()
+        alice.submitFailure = us.voidpoint.arqs.chat.core.ports.TransportFailure.Temporary
+        val id = alice.sendFile(bob, content(100))
+        alice.runtime.drain()
+        val envelope = String(alice.attempts(bob).single().envelope.drop(6).toByteArray())
+        assertTrue(alice.runtime.files.file(envelope)!!.delete())
+        alice.submitFailure = null
+        alice.now += 3_600_000
+        alice.runtime.drain()
+        assertEquals(1, alice.submitted.size)
+        assertEquals(SendStatus.Failed, alice.sent(bob, id).sendStatus)
+        assertTrue(alice.runtime.outbound.retry(alice.conversationId(bob), id) is Admission.Accepted)
+        assertEquals(2, alice.submitted.size)
+        assertTrue(alice.submitted.last().base64Body.isNotEmpty())
+    }
+
+    @Test
     fun atMostFourUnreceiptedFilesPerContact() {
         val (alice, bob) = connected()
         repeat(FileLimits.IN_FLIGHT_PER_CONTACT) { alice.sendFile(bob, content(10)) }

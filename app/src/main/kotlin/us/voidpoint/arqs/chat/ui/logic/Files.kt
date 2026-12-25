@@ -18,6 +18,19 @@ fun formatSize(bytes: Long): String = when {
     else -> String.format(Locale.ROOT, "%.1f GB", bytes / (1024.0 * 1024 * 1024))
 }
 
+private const val SHOWN_CHARS = 80
+private const val SHOWN_END = 24
+
+/** Shortens the middle of a long name, so that its extension stays visible. */
+fun shortName(name: String): String {
+    if (name.length <= SHOWN_CHARS) return name
+    var head = name.take(SHOWN_CHARS - SHOWN_END - 1)
+    var tail = name.takeLast(SHOWN_END)
+    if (head.last().isHighSurrogate()) head = head.dropLast(1)
+    if (tail.first().isLowSurrogate()) tail = tail.drop(1)
+    return "$head\u2026$tail"
+}
+
 /** Says which input set the limit. */
 fun tooLargeText(allowance: FileAllowance): String {
     val cause = when (allowance.cause) {

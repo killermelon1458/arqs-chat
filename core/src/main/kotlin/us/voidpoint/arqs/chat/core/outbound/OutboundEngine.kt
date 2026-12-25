@@ -35,6 +35,8 @@ private const val EXHAUSTED = "retries-exhausted"
 private const val INTERNAL_ERROR = "internal-error"
 /** Prefix of the terminal reason of a file its recipient refused. */
 private const val REFUSED = "refused:"
+/** Terminal reason of an item whose stored bytes are gone. */
+private const val LOST = "stored-bytes-missing"
 private val RUNNABLE = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
 
 /**
@@ -248,7 +250,7 @@ class OutboundEngine(
             val message = store.message(ready.recipient, messageId)
             val item = store.itemByKey(ready.recipient, OutboundKind.Message, messageId.toString())
             if (message == null || message.conversationId != conversationId || delivered(message) ||
-                item == null || item.state == OutboundState.Terminal
+                item == null || item.state == OutboundState.Terminal || item.payload == null
             ) {
                 return@transaction rejected(ErrorCode.Invalid)
             }
@@ -257,7 +259,8 @@ class OutboundEngine(
             itemId = item.id
             path = ready
             // Repeating a refused envelope would only be a replay duplicate, delivering nothing.
-            reseal = item.terminalReason?.startsWith(REFUSED) == true
+            // A lost envelope is sealed again from the payload.
+            reseal = item.terminalReason?.startsWith(REFUSED) == true || packet?.envelope?.isEmpty() == true
             newPacket = packet != null && (reseal || !pinned(item, ready) || expired(packet, now))
             exact = packet != null && !newPacket && packet.lastSubmittedAtMs != null
             if (!exact && !newPacket) {
@@ -341,6 +344,7 @@ class OutboundEngine(
             if (last != null && now - last < policy.postExpirySpacingMs) continue
             val packets = store.packets(item.id)
             val packet = packets.lastOrNull() ?: continue
+            if (packet.envelope.isEmpty()) continue
             val expiry = packet.serverExpiresAtMs
             val origin = if (expiry != null && now > expiry) {
                 PacketOrigin.PostExpiry
@@ -480,7 +484,7 @@ class OutboundEngine(
         val count = store.transaction {
             val item = store.item(itemId) ?: return@transaction null
             val packets = store.packets(itemId)
-            if (!reseal && item.relationshipId == path.relationshipId) reuse = packets.lastOrNull()?.envelope
+            if (!reseal && item.relationshipId == path.relationshipId) reuse = packets.lastOrNull()?.envelope?.takeIf { it.isNotEmpty() }
             payload = item.payload
             packets.size
         } ?: return false
@@ -530,6 +534,11 @@ class OutboundEngine(
         val item = store.item(itemId) ?: return Step.Done
         if (item.state == OutboundState.Terminal || (!manual && item.state !in RUNNABLE)) return Step.Done
         val now = clock()
+        // Never submit without the bytes admitted; nothing can bring a lost payload back.
+        if (item.payload == null) {
+            lose(item, now)
+            return Step.Done
+        }
         if (item.kind == OutboundKind.Message) {
             val message = store.message(item.recipient, UUID.fromString(item.key))
             if (message == null) {
@@ -554,6 +563,10 @@ class OutboundEngine(
             return Step.Done
         }
         val packet = store.packets(itemId).lastOrNull() ?: return Step.Seal(path)
+        if (packet.envelope.isEmpty() && !packet.accepted) {
+            stop(item, LOST, now)
+            return Step.Done
+        }
         val isRetry = packet.lastSubmittedAtMs != null
         if (!manual) {
             if (packet.accepted) {
@@ -634,7 +647,7 @@ class OutboundEngine(
         val packet = packets.find { it.number == reservation.number } ?: return
         val latest = packets.last().number == packet.number
         // A send result arriving after a refusal, or after a file was stopped, changes no status.
-        val stopped = item.terminalReason?.startsWith(REFUSED) == true ||
+        val stopped = item.terminalReason?.startsWith(REFUSED) == true || item.terminalReason == LOST ||
             (item.state == OutboundState.Failed && item.kind == OutboundKind.Message && isFile(item))
         val current = latest && item.state != OutboundState.Terminal && !stopped
         val now = clock()
@@ -717,6 +730,15 @@ class OutboundEngine(
         store.updateItem(updated)
         mark(updated, SendStatus.ConfirmationUnknown, item.lastError ?: EXHAUSTED)
         settle(updated, ReceiptProgress.Failed)
+    }
+
+    /** The payload is gone: a final failure that offers no retry. */
+    private fun lose(item: OutboundItem, now: Long) {
+        stop(item.copy(terminalReason = LOST), LOST, now)
+        if (item.kind != OutboundKind.Message) return
+        store.message(item.recipient, UUID.fromString(item.key))?.let {
+            if (!delivered(it)) store.updateMessage(it.copy(retryable = false))
+        }
     }
 
     /** Ends automatic work without discarding anything. */

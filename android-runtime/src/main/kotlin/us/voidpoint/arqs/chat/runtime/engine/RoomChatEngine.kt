@@ -297,9 +297,15 @@ class RoomChatEngine(
         admitted
     }
 
-    override suspend fun fileBytes(conversation: ConversationId, message: MessageId): ByteArray? = withContext(io) {
+    override suspend fun fileBytes(
+        conversation: ConversationId,
+        message: MessageId,
+        direction: Direction,
+    ): ByteArray? = withContext(io) {
         try {
-            chat.fileDao().inConversation(conversation.value.toString(), message.value.toString())
+            chat.fileDao().inConversation(
+                conversation.value.toString(), message.value.toString(), StoredDirection.valueOf(direction.name),
+            )
                 ?.localName?.let { runtime.files.read(it) }
         } catch (_: Exception) {
             null

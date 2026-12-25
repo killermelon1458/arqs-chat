@@ -50,6 +50,20 @@ class FilesTest {
     }
 
     @Test
+    fun aReusedIdStillGivesDistinctListKeys() {
+        val sent = message(SendStatus.Queued, Evidence.Queued)
+        val received = sent.copy(direction = Direction.Incoming)
+        assertTrue(messageKey(sent) != messageKey(received))
+    }
+
+    @Test
+    fun longNamesKeepTheirExtensionOnScreen() {
+        val shown = shortName("a".repeat(200) + ".exe")
+        assertTrue(shown.length <= 80 && shown.endsWith(".exe"))
+        assertEquals("a.exe", shortName("a.exe"))
+    }
+
+    @Test
     fun sizesNameTheirCause() {
         assertEquals("1.5 KB", formatSize(1536))
         assertTrue(tooLargeText(FileAllowance(100, FileLimitCause.Storage)).contains("free space"))

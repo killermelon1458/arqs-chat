@@ -232,8 +232,11 @@ interface ChatEngine {
     suspend fun fileAllowance(conversation: ConversationId, name: String, mediaType: String): Admission<FileAllowance> =
         unsupported()
     suspend fun sendFile(action: SendFile): Admission<MessageId> = unsupported()
-    /** The stored bytes of a file message, or null when there are none. */
-    suspend fun fileBytes(conversation: ConversationId, message: MessageId): ByteArray? = null
+    /**
+     * The stored bytes of a file message, or null when there are none. An ID is unique only per
+     * sender: the peer may reuse one of ours, so [direction] is part of the key.
+     */
+    suspend fun fileBytes(conversation: ConversationId, message: MessageId, direction: Direction): ByteArray? = null
     suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
     suspend fun exportPairing(id: SessionId): Admission<PairingBytes>
     suspend fun <T> submit(command: Command<T>): Admission<T>
