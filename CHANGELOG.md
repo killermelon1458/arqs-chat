@@ -2,7 +2,7 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.8.0 (2026-12-25)
+## 0.8.0 (2026-12-25, `81f30e7`)
 
 - Text can be selected and copied everywhere except on buttons and menu items: holding selects, a tap still opens.
 - The pop-up message at the bottom now stays until dismissed and can be copied.
