@@ -154,6 +154,9 @@ interface FileDao {
     @Query("SELECT * FROM file_transfer WHERE messageId = :messageId")
     fun byMessageId(messageId: String): List<FileTransferEntity>
 
+    @Query("SELECT * FROM file_transfer WHERE localName LIKE 'chunked/src/%'")
+    fun chunkedSends(): List<FileTransferEntity>
+
     @Query("SELECT localName FROM file_transfer WHERE localName IS NOT NULL")
     fun localNames(): List<String>
 }

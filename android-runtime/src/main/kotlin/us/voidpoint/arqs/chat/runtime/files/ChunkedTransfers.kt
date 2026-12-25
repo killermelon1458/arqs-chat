@@ -73,7 +73,8 @@ class ChunkedTransfers(
     private var created: Pair<TacrTransferEngine, TransferCoordinator>? = null
 
     /** True once any transfer exists; until then nothing of TACR is opened. */
-    private fun used() = created != null || chat.transferDao().all().isNotEmpty()
+    private fun used() =
+        created != null || chat.transferDao().all().isNotEmpty() || chat.fileDao().chunkedSends().isNotEmpty()
 
     @get:Synchronized
     private val parts: Pair<TacrTransferEngine, TransferCoordinator>
@@ -264,6 +265,15 @@ class ChunkedTransfers(
 
     /** Repairs what a crash or a change elsewhere left between history and transfer records. */
     private fun reconcile() {
+        // A send interrupted after history was committed and before the offer was recorded.
+        for (row in chat.fileDao().chunkedSends()) {
+            val message = chat.messageDao().message(row.recipientIdentityId, row.senderIdentityId, row.messageId)
+            if (message?.sendStatus != SendStatus.Sending) continue
+            val key = TransferKey(row.relationshipId, UUID.fromString(row.messageId))
+            if (store.get(key) == null) {
+                coordinator.send(key.context, key.transferId, checkNotNull(row.localName).substringAfterLast('/'), row.size)
+            }
+        }
         val dao = chat.installationDao()
         for (record in store.all().filter { it.state.open }) {
             val contact = dao.contactByRelationship(record.key.context)

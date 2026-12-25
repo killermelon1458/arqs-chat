@@ -97,6 +97,17 @@ class FileTransferTest {
     }
 
     @Test
+    fun aSendInterruptedBeforeItsOfferWasRecordedIsOfferedAfterRestart() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val id = alice.sendLarge(bob, content(500_000))
+        val context = alice.chat.transferDao().byId(id.toString()).single().context
+        alice.chat.transferDao().delete(context, id.toString())
+        alice.restart()
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+    }
+
+    @Test
     fun aLargeFileContinuesAfterBothSidesRestartMidway() = runBlocking {
         val (alice, bob) = connected()
         exchange(alice, bob)
