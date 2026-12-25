@@ -53,3 +53,5 @@ Debug APK for owner testing: `task/WIREUP` `7e4d205` (includes `main` `ca9f707` 
 ## Current assignment (2026-12-24, owner test feedback)
 
 Exchange `followups/2026-12-24-owner-test-feedback-and-file-transfer.md` at `5e9f171`. Part A (trust confirmation, pairing success, notifications and instant delivery, read marks, known problems, wiring review and merge, APK updating `7e4d205` in place) comes first; part B (file transfer, TACR) only after the part A APK. S21 and Tab S6 may be used and their ARQS Chat data cleared. Branches: base `task/PART-A`; workers `task/PART-A-PAIR` (A1, A2, pairing items of A5) and `task/PART-A-NOTIFY` (A3, A4, rest of A5).
+
+Amendment `followups/2026-12-25-file-size-limits-and-pictures.md` at `6d06983` controls where it differs. After part A, in this order, with an APK at each step worth testing: (1) local pictures beside messages, (2) single-packet files, (3) TACR files, (4) calculated maximum (no fixed limit; one calculation from packet limit, overhead, TACR functions and storage; live traffic up to 4 GB), (5) contact picture sync. Also owed: a short proposal for ARQS to report its limits (no ARQS repository or server change).
