@@ -61,3 +61,17 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 ## Part A done (2026-12-25, ~01:00)
 
 `main` `a084e6e` includes part A (`75e02a8`); APK `$HOME/arqs-chat-builds/arqs-chat-debug-75e02a8.apk` updates `7e4d205` in place; installed (data cleared) on S21 and Tab S6. Exchange report `2026-12-25-claude-gateway-part-a-apk.md`. Still to do for part A: 30-minute screen-off delivery tests both ways and swiped away, then report. Then part B in order (branch `task/FILES`), starting with local pictures beside messages.
+
+## 2026-12-25: photo, picture and message menu feedback
+
+- Built on `task/FEEDBACK` (`85c9a1c`), **not merged**: waiting for the owner's device test. It updates
+  `a3b60e6` in place and does not contain K3/K4 (`task/K3`).
+- C1a, C1b and C2 are not approved. The owner has asked that neither device be used until they say so.
+- Next feature candidate after file transfer: message reactions (they go above the long-press menu's
+  actions).
+
+## 2026-12-25: gestures, photo viewer, versioned builds
+
+- Owner decisions: no shrinking or compressing (product rule); text is held to select and tapped for the menu; photos and files are held for the menu; full-screen photo controls; semantic versions from 0.6.0 (rules in AGENTS.md). C1a is still not approved.
+- Devices: the S21 (`R5CR3050Z7T`, broken screen, Android testing only) may be used for tests. The owner has the tablet (`R52N10VMWAA`): no tests on it until they say so; copying an APK to its Downloads is allowed.
+

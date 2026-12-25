@@ -29,6 +29,22 @@ The owner grants standing authorization for routine commits and pushes to the ex
 
 The repository and its history are intentionally public; unfinished work, documented defects and review findings are acceptable there. Keep publication routine: no special reports or extra owner prompts.
 
+## Versions and APK delivery
+
+Owner rules, 2026-12-25. They apply to every APK given to the owner.
+
+- Semantic versions. Before 1.0.0, new features or changed behaviour raise the middle number (0.7.0) and fixes alone raise the last (0.6.1). 1.0.0 is the owner's decision. Never reuse a number, even for a bad build.
+- `versionName` is the version. Raise `versionCode` by at least 1 for every APK so that updates install in order.
+- One version is one commit. Build from a clean, committed checkout, then create an annotated tag (`v0.6.0`) on that commit and push it. Never move or delete a pushed tag. Ordinary commits need no version.
+- The app can be rebuilt from the tag with the repository, its pinned dependencies and [the build instructions](docs/implementation/build.md). A rebuild need not be byte-identical and has another signature without our key.
+- Name files `arqs-chat-<version>.apk`, without a commit hash. Whether it was tested on a device belongs in the report, not in the name.
+- Settings shows the version, with the commit in smaller text below it.
+- Keep `CHANGELOG.md` short: version, date, commit, what changed.
+- In reports to the owner give the version first and the commit second.
+- Always give the full path of the APK on Gateway. If the tablet is connected, also copy the APK into its Downloads folder with `adb` and confirm the SHA-256 there. Only add that file: do not read, change or delete anything else in Downloads. If the tablet is not connected, say so.
+
+Product rule: photos and files are never shrunk or compressed, except the shared profile picture (see the [product requirements](docs/product/ARQS_Chat_V1_Product_Requirements.md)).
+
 ## Development resource allocation
 
 Policy set by the owner on 2026-12-25. Claude usage is being conserved.
