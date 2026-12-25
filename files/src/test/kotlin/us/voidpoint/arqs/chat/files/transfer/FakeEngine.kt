@@ -94,7 +94,12 @@ class FakeEngine(private val disk: Disk, private val sourceLength: (String) -> L
         if (!e.sending && e.phase == EnginePhase.Verified) put(key, FrameKind.Complete)
     }
 
-    override fun resume(key: TransferKey) = true
+    var paused = false
+
+    override fun resume(key: TransferKey): Boolean {
+        paused = false
+        return true
+    }
 
     override fun cancel(key: TransferKey) {
         disk.entries[key]?.phase = EnginePhase.Abandoned
@@ -102,7 +107,7 @@ class FakeEngine(private val disk: Disk, private val sourceLength: (String) -> L
     }
 
     override fun status(key: TransferKey): EngineStatus? = disk.entries[key]?.let {
-        EngineStatus(key, it.sending, it.phase, null, it.length, it.count, it.have.size, false, restoring)
+        EngineStatus(key, it.sending, it.phase, null, it.length, it.count, it.have.size, paused, restoring)
     }
 
     override fun transfers(): List<TransferKey> = disk.entries.keys.toList()

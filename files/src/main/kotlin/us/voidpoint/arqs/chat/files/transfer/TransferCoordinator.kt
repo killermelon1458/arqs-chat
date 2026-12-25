@@ -90,6 +90,17 @@ class TransferCoordinator(
         if (controls.peerAllowed(key.context)) controls.cancel(key)
     }
 
+    /** After the user freed space: a paused transfer continues from what it has. */
+    @Synchronized
+    fun resume(key: TransferKey): Boolean {
+        val record = store.get(key)?.takeIf { it.state == TransferState.Active } ?: return false
+        if (!controls.peerAllowed(key.context) || !engine.resume(key)) return false
+        requested.remove(key)
+        store.put(record.copy(reason = null, updatedAt = now()))
+        tick()
+        return true
+    }
+
     /** A new transfer under a new id; the old record stays as history. */
     @Synchronized
     fun retrySend(old: TransferKey, newId: UUID, sourceRef: String): Boolean {
@@ -160,6 +171,11 @@ class TransferCoordinator(
         val record = store.get(key)
         if (record != null) {
             if (record.state.open) finish(record, TransferState.Cancelled, TransferReason.ByPeer)
+            // Offering and cancelling in a loop must not grow the store.
+            val unaccepted = store.all().filter {
+                !it.sending && it.ref == null && it.reason == TransferReason.ByPeer && it.key.context == context
+            }
+            if (unaccepted.size > MAX_TOMBSTONES) forget(unaccepted.minBy { it.updatedAt }.key)
             return
         }
         val tombstones = store.all().filter { it.state == TransferState.Tombstone && it.key.context == context }

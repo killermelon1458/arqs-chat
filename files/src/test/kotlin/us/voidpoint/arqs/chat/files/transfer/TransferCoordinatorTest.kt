@@ -23,12 +23,14 @@ class TransferCoordinatorTest {
         var chunksOut = 0
         var framesOut = 0
         lateinit var coordinator: TransferCoordinator
+        lateinit var engine: FakeEngine
 
         init { restart() }
 
         fun restart() {
+            engine = FakeEngine(disk) { it.substringAfter(':').toLong() }
             coordinator = TransferCoordinator(
-                FakeEngine(disk) { it.substringAfter(':').toLong() }, this, this, this,
+                engine, this, this, this,
                 maxFrame = { CHUNK + TransferCoordinator.CHUNK_OVERHEAD }, window = { 16 }, now = { clock },
             )
             coordinator.start()
@@ -190,6 +192,31 @@ class TransferCoordinatorTest {
         assertFalse(b.coordinator.accept(offer(CTX), "d"))
         repeat(4) { assertTrue(b.coordinator.accept(offer("c2"), "d")) }
         assertFalse(b.coordinator.accept(offer("c3"), "d"))
+    }
+
+    @Test
+    fun aPausedTransferAsksForNothingUntilResumed() {
+        val key = start()
+        partly(key)
+        b.engine.paused = true
+        b.coordinator.tick()
+        later(2)
+        assertEquals(TransferReason.Paused, b.records[key]!!.reason)
+        assertEquals(TransferState.Active, b.state(key))
+        assertTrue(b.coordinator.resume(key))
+        later()
+        assertDelivered(key)
+    }
+
+    @Test
+    fun offerAndCancelLoopsAreCapped() {
+        repeat(150) {
+            clock++
+            val id = UUID.randomUUID()
+            b.coordinator.onOffer(CTX, id, 1)
+            b.coordinator.onCancel(CTX, id)
+        }
+        assertEquals(TransferCoordinator.MAX_TOMBSTONES, b.records.size)
     }
 
     @Test
