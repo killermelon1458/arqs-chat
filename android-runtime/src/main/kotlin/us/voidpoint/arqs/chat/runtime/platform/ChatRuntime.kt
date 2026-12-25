@@ -227,7 +227,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         val dispatcher = if (acceptor != null) {
             InboundDispatcher(
                 transport, PeerEvents(acceptor, deps.e2ee, engine),
-                InboundLimits(maxEnvelopeBytes = deps.fileLimits.maxInboundEnvelopeBytes()),
+                InboundLimits(
+                    maxEnvelopeBytes = deps.fileLimits.maxInboundEnvelopeBytes(),
+                    maxBatch = deps.fileLimits.maxInboxBatch(),
+                ),
             )
         } else {
             null

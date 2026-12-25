@@ -76,6 +76,10 @@ class FileLimits(
      */
     fun maxInboundEnvelopeBytes(): Int = envelopeSize(memoryPayloadBytes).toInt()
 
+    /** Largest inbox batch whose response stays under the client's cap, up to the server's 200. */
+    fun maxInboxBatch(responseCapBytes: Long = ARQS_RESPONSE_CAP_BYTES): Int =
+        (responseCapBytes / (packetLimit + 1024)).coerceIn(1, SERVER_MAX_INBOX_BATCH).toInt()
+
     /** Held custody of one relationship fits at least the in-flight cap of files. */
     fun heldBytesPerRelationship(floor: Long): Long = maxOf(floor, IN_FLIGHT_PER_CONTACT * packetLimit)
 
@@ -126,3 +130,7 @@ class FileLimits(
         }
     }
 }
+
+/** The pinned ARQS client's default response cap. */
+private const val ARQS_RESPONSE_CAP_BYTES = 64L * 1024 * 1024
+private const val SERVER_MAX_INBOX_BATCH = 200L

@@ -23,6 +23,13 @@ class FileLimitsTest {
     }
 
     @Test
+    fun inboxBatchStaysUnderTheResponseCap() {
+        assertEquals(200, limits(262_144).maxInboxBatch())
+        assertEquals(63, limits(1_048_576).maxInboxBatch())
+        assertEquals(1, limits(100L * 1024 * 1024).maxInboxBatch())
+    }
+
+    @Test
     fun onlyThePacketValueMovesTheSingleFileLimit() {
         val small = limits(262_144).singlePacket(200)
         val large = limits(1_048_576).singlePacket(200)
