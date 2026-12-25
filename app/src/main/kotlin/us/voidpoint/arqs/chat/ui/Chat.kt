@@ -381,7 +381,8 @@ fun MessageBubble(
         }
     }
     if (failure && status != null) {
-        val reason = message.error?.let(::errorText) ?: if (status.mark == DeliveryMark.Unconfirmed) {
+        val refused = message.attachment?.refusal?.let { attachmentNote(message) }
+        val reason = refused ?: message.error?.let(::errorText) ?: if (status.mark == DeliveryMark.Unconfirmed) {
             "No confirmation arrived in time. The message may or may not have been delivered."
         } else {
             "The message could not be sent."

@@ -308,6 +308,17 @@ Stage 1 and the pure `files` state machine of stage 2 can be built in parallel. 
 
 **Traffic and cleanup.** No total traffic cap. Never more than 20 GB in flight or stored for tests, and only as much as a test needs. Stay within the server's limits, change no server setting, and if the send limit caps speed, report it with the measured speed. Pause if the server returns errors or its health check slows. Before finishing or stopping: clear or acknowledge all test packets, revoke test links, delete test identities and test files on both devices and Gateway, verify against the inventory and list any remainder.
 
+### Stage 1 as implemented
+
+Differences from the text above, for the implementation review:
+
+- The sender's **Cancel sending** stops the outbox item and sends no `file.cancel.v1`; a packet already on the server cannot be recalled and may still arrive.
+- Unreferenced files, including those of erased history, are removed by one sweep that runs in a database transaction with each maintenance pass, instead of a cleanup job.
+- `file_transfer` holds only what stage 1 uses (no method, state or progress columns); stage 2 adds them.
+- The refusal reply is a durable receipt intent (`RefusedNoSpace`, `RefusedQuota`). A repeated one is sealed again, at most once a minute. The 10 a minute limit is kept in memory.
+- The 480 a minute file share is counted in memory, not persisted.
+- Held custody and envelope limits come from `FileLimits`; larger held envelopes are not yet moved to files (not needed at the default packet limit).
+
 ## 13. Open decisions
 
 The recommendations stand, on the conditions from the design review now written into sections 5 to 8.

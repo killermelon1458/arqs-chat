@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -504,6 +505,40 @@ class RoomChatEngineTest {
         await { alice.engine.installation.value.avatar != null }
         assertTrue(bytes.contentEquals(alice.engine.avatar(alice.engine.installation.value.avatar!!)))
         assertNull(alice.engine.avatar(AvatarRef("../credentials")))
+    }
+
+    @Test fun aFileIsSentShownKeptAcrossARestartAndCleanedUpWithItsMessage() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        await { alice.engine.conversations.value.single().acceptsFiles }
+        await { bob.engine.conversations.value.single().acceptsFiles }
+        val conversation = alice.engine.conversations.value.single().id
+        val allowance = alice.engine.fileAllowance(conversation, "../photo.png", "image/png").ok()
+        assertEquals(FileLimitCause.PacketLimit, allowance.cause)
+
+        val over = ByteArray(allowance.maxBytes.toInt() + 1)
+        assertEquals(
+            ErrorCode.Oversize,
+            alice.engine.sendFile(SendFile(UUID.randomUUID(), conversation, "photo.png", "image/png", over)).code(),
+        )
+        val bytes = ByteArray(allowance.maxBytes.toInt()) { (it % 251).toByte() }
+        val action = SendFile(UUID.randomUUID(), conversation, "../photo.png", "image/png", bytes)
+        val id = alice.engine.sendFile(action).ok()
+        assertEquals("a repeated request admits once", id, alice.engine.sendFile(action).ok())
+
+        await { bob.messages().any { it.attachment != null } }
+        val received = bob.messages().single { it.attachment != null }
+        assertEquals("photo.png", received.text)
+        assertEquals(Attachment("photo.png", "image/png", bytes.size.toLong(), true), received.attachment)
+        await { alice.messages().single { it.id == id }.evidence == Evidence.PeerAccepted }
+
+        bob.restart()
+        alice.restart()
+        val bobConversation = bob.engine.conversations.value.single().id
+        assertArrayEquals(bytes, bob.engine.fileBytes(bobConversation, received.id))
+        assertArrayEquals(bytes, alice.engine.fileBytes(conversation, id))
+
+        bob.engine.submit(Command.ConfirmDelete(bobConversation, received.id)).ok()
+        assertNull(bob.engine.fileBytes(bobConversation, received.id))
     }
 
     @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {
