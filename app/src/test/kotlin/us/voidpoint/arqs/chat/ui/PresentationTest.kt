@@ -1,5 +1,9 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.luminance
+
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
@@ -29,6 +33,22 @@ class PresentationTest {
     @Test fun labelsNeverRelyOnColor() {
         val labels = listOf(Evidence.PeerAccepted, Evidence.Read).map { delivery(Direction.Outgoing, it, null)!!.label }
         assertEquals(2, labels.toSet().size)
+    }
+
+    private fun contrast(a: Float, b: Float) = (maxOf(a, b) + .05f) / (minOf(a, b) + .05f)
+
+    @Test fun readBadgeStandsOutFromEveryThemeSurface() {
+        // Dynamic schemes keep light containers at tone 90 or above and dark ones at tone 30 or below.
+        val light = listOf(1f, .763f, lightColorScheme().surface.luminance(),
+            lightColorScheme().primaryContainer.luminance(), lightColorScheme().surfaceVariant.luminance())
+        val dark = listOf(0f, .0625f, darkColorScheme().surface.luminance())
+        for ((isDark, backgrounds) in listOf(false to light, true to dark)) {
+            val colors = readColors(isDark)
+            for (background in backgrounds) {
+                assertTrue(contrast(colors.badge.luminance(), background) >= 3f)
+            }
+            assertTrue(contrast(colors.badge.luminance(), colors.mark.luminance()) >= 4.5f)
+        }
     }
 
     @Test fun sendGateFollowsRouteAndTrust() {

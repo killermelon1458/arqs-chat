@@ -47,4 +47,9 @@ sealed interface Command<T> {
      * that the pairing is given up and a server link it made may remain.
      */
     data class SetAsidePairing(val rowId: String, val acceptKeyLoss: Boolean) : Command<Unit>
+    /**
+     * Sets aside every pairing in [Diagnostics.lostKeyPairings], after the user was told how many
+     * and what is given up. Refused unless exactly [rowIds] still qualify.
+     */
+    data class SetAsideLostKeyPairings(val rowIds: Set<String>) : Command<Unit>
 }

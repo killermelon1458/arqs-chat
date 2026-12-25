@@ -15,6 +15,8 @@ import us.voidpoint.arqs.chat.ui.logic.connectionText
 fun Notices(model: AppViewModel) {
     val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
     var confirm by remember { mutableStateOf<UnreadablePairing?>(null) }
+    var confirmLost by remember { mutableStateOf<Set<String>?>(null) }
+    val lost = diagnostics.lostKeyPairings
     if (diagnostics.lostMessages > 0) {
         Notice(
             "Some received data could not be delivered and was lost (${diagnostics.lostMessages}). " +
@@ -22,7 +24,12 @@ fun Notices(model: AppViewModel) {
             "Dismiss",
         ) { model.submit(Command.AcknowledgeLostMessages) }
     }
-    diagnostics.unreadablePairings.forEach { pairing ->
+    if (lost.isNotEmpty()) {
+        Notice("Saved pairings whose protection key is lost: ${lost.size}. New pairing may be blocked.", "Set aside") {
+            confirmLost = lost
+        }
+    }
+    diagnostics.unreadablePairings.filterNot { it.rowId in lost }.forEach { pairing ->
         val action = if (pairing.canSetAside) "Set aside" else null
         Notice(
             if (pairing.keyLost) "A saved pairing can no longer be read because its key is lost."
@@ -32,6 +39,14 @@ fun Notices(model: AppViewModel) {
     }
     if (diagnostics.linksLeftBehind > 0) {
         Notice("A server link from an earlier pairing may remain (${diagnostics.linksLeftBehind}).", null) {}
+    }
+    confirmLost?.let { rows ->
+        Confirm(
+            "Set aside ${rows.size} saved pairing(s)?",
+            "These pairings cannot be recovered and must be started again. Trust they may have created is not " +
+                "revoked, and a server link they made may remain and cannot be identified.",
+            "Set aside", { model.submit(Command.SetAsideLostKeyPairings(rows)) }, { confirmLost = null },
+        )
     }
     confirm?.let { pairing ->
         Confirm(
@@ -50,7 +65,7 @@ fun ConnectionNotice(model: AppViewModel) {
 }
 
 @Composable
-private fun Notice(text: String, action: String?, onAction: () -> Unit) {
+internal fun Notice(text: String, action: String?, onAction: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.errorContainer) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Text(text)

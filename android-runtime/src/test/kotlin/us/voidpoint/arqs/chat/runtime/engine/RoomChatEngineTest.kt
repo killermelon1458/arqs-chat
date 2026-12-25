@@ -2,10 +2,13 @@ package us.voidpoint.arqs.chat.runtime.engine
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.time.Instant
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import us.voidpoint.arqs.NodeIdentity
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.core.ports.CarrierPacket
@@ -50,6 +54,8 @@ import us.voidpoint.arqs.chat.runtime.platform.harness.Network
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.IdentityStatus as StoredIdentity
+import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import us.voidpoint.arqs.chat.runtime.storage.StorageTestFixture
 import us.voidpoint.arqs.chat.runtime.transport.ConnectionFault
 import us.voidpoint.arqs.chat.runtime.transport.EnrollmentOutcome
@@ -80,8 +86,12 @@ private class Device(private val network: Network) : AutoCloseable {
         override fun keys() = entries.keys.toSet()
     }
     val sink = FakeSink()
+    private val scheduler = FakeScheduler()
     var enrollFailure: TransportFailure? = null
     var enrollments = 0
+    var polls = 0
+    /** Makes enrollment hang until completed. */
+    var enrollGate: CompletableDeferred<Unit>? = null
     var enrollDetail: String? = null
     val connection = MutableStateFlow<ConnectionFault?>(null)
 
@@ -96,7 +106,12 @@ private class Device(private val network: Network) : AutoCloseable {
         }
 
         override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> =
-            TransportResult.Ok(synchronized(network) { network.inboxes[endpoint]?.take(limit).orEmpty() })
+            TransportResult.Ok(
+                synchronized(network) {
+                    polls++
+                    network.inboxes[endpoint]?.take(limit).orEmpty()
+                },
+            )
 
         override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> {
             synchronized(network) { network.inboxes[endpoint]?.removeAll { it.id == deliveryId } }
@@ -121,7 +136,7 @@ private class Device(private val network: Network) : AutoCloseable {
         )
         val dependencies = RuntimeDependencies(
             chat = chat, e2ee = e2ee, keyProtector = protector, sessionKeyProtector = protector, credentials = vault, notifications = sink,
-            notificationMarks = marks, retries = retries, scheduler = FakeScheduler(),
+            notificationMarks = marks, retries = retries, scheduler = scheduler,
             picturesDirectory = pictures, transports = { transport }, pairingClock = pairingClock,
             io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 20, pollBackoffMaxMs = 100, drainFloorMs = 20),
@@ -130,6 +145,7 @@ private class Device(private val network: Network) : AutoCloseable {
             dependencies, ChatRuntime(dependencies), vault,
             { origin ->
                 enrollments++
+                enrollGate?.await()
                 enrollFailure?.let { EnrollmentResult.Failed(it, enrollDetail) } ?: EnrollmentResult.Success(
                     EnrollmentOutcome(
                         NodeIdentity(UUID.randomUUID(), API_KEY, endpoint),
@@ -153,6 +169,21 @@ private class Device(private val network: Network) : AutoCloseable {
 
     /** What the runtime's deferred ledger records when received data is dropped. */
     fun dropReceivedData() = DeferredLedger(chatStore, System::currentTimeMillis).refused("0".repeat(64))
+
+    /** What a process that died during enrollment leaves behind. */
+    fun recordPendingEnrollment() {
+        val transport = chatStore.transportDao()
+        transport.updateServer(transport.activeServer()!!.copy(enrollmentState = ServerState.Pending))
+    }
+
+    fun recordIdentityLost() {
+        val dao = chatStore.installationDao()
+        dao.updateInstallation(chatStore.installation()!!.copy(identityStatus = StoredIdentity.Lost))
+    }
+
+    fun scheduled() = scheduler.periodic
+
+    fun visibleConversation() = engine.runtime.notifications.visibleConversationId
 
     fun storedCredentials(): String = preferences.all.values.joinToString()
 
@@ -386,6 +417,93 @@ class RoomChatEngineTest {
         assertEquals(1, alice.engine.diagnostics.value.lostMessages)
         alice.engine.submit(Command.AcknowledgeLostMessages).ok()
         await { alice.engine.diagnostics.value.lostMessages == 0 }
+    }
+
+    /** True when polls still happen over a period that spans several of them. */
+    private suspend fun Device.polling(): Boolean {
+        val before = polls
+        delay(500)
+        return polls > before
+    }
+
+    @Test fun instantDeliveryPollsWhileNotVisible() = runBlocking<Unit> {
+        val alice = device()
+        alice.setUp("Alice")
+        assertFalse(alice.polling())
+        alice.engine.setInstantDelivery(true)
+        await { alice.polling() }
+        alice.engine.setForeground(true)
+        alice.engine.setForeground(false)
+        assertTrue("leaving the app keeps it polling", alice.polling())
+        alice.engine.setInstantDelivery(false)
+        await { !alice.polling() }
+    }
+
+    @Test fun aSlowEnrollmentDoesNotDelayAStop() = runBlocking<Unit> {
+        val alice = device()
+        alice.ready()
+        alice.enrollGate = CompletableDeferred()
+        alice.engine.submit(Command.Initialize("Alice")).ok()
+        await { alice.enrollments == 1 }
+        val before = alice.scheduled()
+        alice.engine.setForeground(true)
+        await { alice.scheduled() > before }
+        delay(200)
+        val started = alice.scheduled()
+        // Stopping hands persisted work to the scheduler while the enrollment still hangs.
+        alice.engine.setForeground(false)
+        await { alice.scheduled() > started }
+        alice.enrollGate!!.complete(Unit)
+    }
+
+    @Test fun aResetRemovesTheOldContactsBeforeTheNewIdentityShows() = runBlocking<Unit> {
+        val (alice, _) = connected()
+        val old = alice.engine.installation.value.fingerprint
+        alice.recordIdentityLost()
+        alice.engine.submit(Command.ConfirmReset).ok()
+        await { alice.engine.installation.value.identity == IdentityStatus.Available }
+        assertTrue(alice.engine.conversations.value.isEmpty())
+        assertTrue(old != alice.engine.installation.value.fingerprint)
+    }
+
+    @Test fun anEnrollmentLeftPendingByADeadProcessIsNotRepeatedOnItsOwn() = runBlocking<Unit> {
+        val alice = device()
+        alice.ready()
+        alice.enrollFailure = TransportFailure.Temporary
+        alice.engine.submit(Command.Initialize("Alice")).ok()
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Unreachable }
+        alice.recordPendingEnrollment()
+        alice.restart()
+        alice.engine.setForeground(true)
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Uncertain }
+        delay(200)
+        assertEquals(1, alice.enrollments)
+        alice.enrollFailure = null
+        alice.engine.submit(Command.RetryEnrollment).ok()
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Active }
+    }
+
+    @Test fun theVisibleConversationIsRecordedBeforeTheCallReturns() = runBlocking<Unit> {
+        val alice = device()
+        alice.ready()
+        val id = ConversationId(UUID.randomUUID())
+        alice.engine.setVisibleConversation(id)
+        assertEquals(id.value.toString(), alice.visibleConversation())
+        alice.engine.setVisibleConversation(null)
+        assertNull(alice.visibleConversation())
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun aStoredPictureCanBeReadBack() = runBlocking<Unit> {
+        val alice = device()
+        alice.setUp("Alice")
+        val bytes = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        alice.engine.submit(Command.SetOwnAvatar(AvatarInput(bytes))).ok()
+        await { alice.engine.installation.value.avatar != null }
+        assertTrue(bytes.contentEquals(alice.engine.avatar(alice.engine.installation.value.avatar!!)))
+        assertNull(alice.engine.avatar(AvatarRef("../credentials")))
     }
 
     @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {
