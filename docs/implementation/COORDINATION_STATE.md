@@ -45,3 +45,7 @@ Predecessor checkpoints: `~/.copilot/session-state/c8471b55-06e4-492b-b917-3faa8
 - **KEY-R1:** design `task/KEY-R1-design` `ebcbe87` approved for implementation (start after R5-D merges). Owner choices pending: one action for all affected rows; keep legacy read fallback; leave old per-row keys; accept a persistently ambiguous key blocking pairing in V1.
 - **WIREUP:** `task/WIREUP`, partial; worker told to commit, push and stop. Not reviewed or gated.
 - **Owner decision pending:** TLS 1.2 on the server, Conscrypt in the app, or min SDK 29.
+
+## Test build (2026-12-24, late)
+
+Debug APK for owner testing: `task/WIREUP` `7e4d205` (includes `main` `ca9f707` plus KEY-R1 and its wiring), copy at `$HOME/arqs-chat-builds/arqs-chat-debug-7e4d205.apk`. Full gate passed; S21 and Tab S6 (`R52N10VMWAA`, Android 12) completed the pairing, messaging and restart flow on the live server; test identities deleted. Not accepted and not merged. KEY-R1 is on `task/KEY-R1` `14906af`, reviewed (follow-ups fixed). Owner confirmed all four KEY-R1 choices; keeps min SDK 26, no Conscrypt, server unchanged. Next: WIREUP acceptance review, merge, untested items (camera scan, notifications, block/remove, offline, server change). Known issues are in the Exchange report `2026-12-24-claude-gateway-testbuild-apk.md`. The earlier "Owner decision pending" TLS line and KEY-R1 "choices pending" are resolved.
