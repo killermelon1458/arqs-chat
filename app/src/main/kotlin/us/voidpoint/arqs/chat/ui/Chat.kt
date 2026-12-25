@@ -3,6 +3,7 @@ package us.voidpoint.arqs.chat.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -124,6 +125,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     }
                 }
                 val replyTo = composer.replyTo
+                val acceptsFiles = summary?.acceptsFiles == true
                 ComposerBar(
                     text = composer.text,
                     reply = replyTo?.let { id -> shown.messages.find { it.id == id }?.text ?: "Original message" },
@@ -131,8 +133,15 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
                     onSend = { model.send(screen.id) },
-                    canAttach = gate.allowed && summary?.acceptsFiles == true,
-                    onAttach = attach,
+                    canAttach = gate.allowed && acceptsFiles,
+                    onAttach = {
+                        if (attachDisabledButTappable(gate.allowed, acceptsFiles)) {
+                            model.message = "This person cannot receive files yet. Their app may need an update."
+                        } else {
+                            attach()
+                        }
+                    },
+                    attachDisabledButTappable = attachDisabledButTappable(gate.allowed, acceptsFiles),
                 )
             }
         },
@@ -166,7 +175,10 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                 onJump = { jumpTo = it.value.toString() },
                                 attachment = { AttachmentContent(model, screen.id, message) },
                                 onSave = { save(message) },
-                                onCancelFile = { model.submit(Command.CancelFile(screen.id, message.id)) },
+                                onCancelFile = {
+                                    cancelFileAlreadyAcceptedNotice(message)?.let { model.message = it }
+                                    model.submit(Command.CancelFile(screen.id, message.id))
+                                },
                             )
                         }
                     }
@@ -416,6 +428,8 @@ fun ComposerBar(
     onSend: () -> Unit,
     canAttach: Boolean = false,
     onAttach: () -> Unit = {},
+    /** The attach button looks disabled but still handles taps (for example to explain why). */
+    attachDisabledButTappable: Boolean = false,
 ) {
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
         reply?.let {
@@ -425,7 +439,11 @@ fun ComposerBar(
             }
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            IconButton(onClick = onAttach, Modifier.size(56.dp), enabled = canAttach) {
+            IconButton(
+                onClick = onAttach,
+                Modifier.size(56.dp).alpha(if (attachDisabledButTappable) 0.38f else 1f),
+                enabled = canAttach || attachDisabledButTappable,
+            ) {
                 Icon(Icons.Default.AttachFile, "Attach a file")
             }
             OutlinedTextField(text, onText, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 6)

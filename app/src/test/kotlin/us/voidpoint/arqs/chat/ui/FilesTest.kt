@@ -29,6 +29,22 @@ class FilesTest {
     }
 
     @Test
+    fun cancellingASettledFileWarnsTheServerAlreadyHasIt() {
+        assertEquals("The server already has this file, so it may still arrive.",
+            cancelFileAlreadyAcceptedNotice(message(SendStatus.Waiting, Evidence.ServerAccepted)))
+        assertNull(cancelFileAlreadyAcceptedNotice(message(SendStatus.Sending, Evidence.Queued)))
+        assertNull(cancelFileAlreadyAcceptedNotice(message(SendStatus.Queued, Evidence.Queued)))
+    }
+
+    @Test
+    fun attachButtonStaysTappableWhenPeerCannotReceiveFiles() {
+        assertTrue(attachDisabledButTappable(allowed = true, acceptsFiles = false))
+        assertFalse(attachDisabledButTappable(allowed = true, acceptsFiles = true))
+        assertFalse(attachDisabledButTappable(allowed = false, acceptsFiles = false))
+        assertFalse(attachDisabledButTappable(allowed = false, acceptsFiles = true))
+    }
+
+    @Test
     fun refusalsAndProgressAreStated() {
         assertEquals("Sending...", attachmentNote(message(SendStatus.Sending, Evidence.Queued)))
         assertNull(attachmentNote(message(SendStatus.Settled, Evidence.PeerAccepted)))

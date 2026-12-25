@@ -96,3 +96,14 @@ fun sendingInProgress(message: Message): Boolean = message.attachment != null &&
 fun canCancelFile(message: Message): Boolean = message.attachment != null &&
     message.direction == Direction.Outgoing && message.sendStatus != SendStatus.Failed &&
     message.evidence != Evidence.PeerAccepted && message.evidence != Evidence.Read
+
+/** Cancelling cannot recall a file the server has already accepted; it may still arrive. */
+fun cancelFileAlreadyAcceptedNotice(message: Message): String? =
+    if (message.attachment != null && message.direction == Direction.Outgoing &&
+        message.evidence == Evidence.ServerAccepted)
+        "The server already has this file, so it may still arrive."
+    else null
+
+/** The attach button looks disabled but still handles taps: sending is allowed, but the peer cannot receive files yet. */
+fun attachDisabledButTappable(allowed: Boolean, acceptsFiles: Boolean): Boolean =
+    allowed && !acceptsFiles
