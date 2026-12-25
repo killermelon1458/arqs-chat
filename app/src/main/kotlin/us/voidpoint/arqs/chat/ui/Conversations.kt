@@ -54,6 +54,7 @@ fun ConversationsScreen(model: AppViewModel) {
             OfflineBanner(installation.enrollment)
             ConnectionNotice(model)
             Notices(model)
+            DeliveryNotices()
             if (conversations.isEmpty()) {
                 Text("No conversations yet. Tap New chat to pair with someone.", Modifier.padding(24.dp))
             } else {
@@ -86,7 +87,7 @@ fun ConversationRow(row: ConversationSummary, onOpen: () -> Unit) {
     val status = delivery(Direction.Outgoing, row.outgoingEvidence, null).takeIf { row.outgoingEvidence != null }
     ListItem(
         modifier = Modifier.clickable(onClickLabel = "Open chat", onClick = onOpen).semantics(mergeDescendants = true) {},
-        leadingContent = { Initials(row.title) },
+        leadingContent = { Avatar(row.avatar, row.title) },
         headlineContent = {
             Text(
                 row.title, maxLines = 1, overflow = TextOverflow.Ellipsis,

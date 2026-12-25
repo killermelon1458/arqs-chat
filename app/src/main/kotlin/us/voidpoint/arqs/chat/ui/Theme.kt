@@ -17,6 +17,12 @@ import us.voidpoint.arqs.chat.contract.Appearance
 val ACCENTS = listOf("Default" to null, "Teal" to 0xFF00695C.toInt(), "Violet" to 0xFF6750A4.toInt(),
     "Blue" to 0xFF1E5AA8.toInt(), "Amber" to 0xFF8A5100.toInt())
 
+class ReadColors(val badge: Color, val mark: Color)
+
+/** The read badge is fixed, so that no dynamic or accent color can make it look like plain marks. */
+fun readColors(dark: Boolean) =
+    if (dark) ReadColors(Color(0xFF33B5FF), Color(0xFF00131F)) else ReadColors(Color(0xFF0057D9), Color.White)
+
 @Composable
 fun ChatTheme(appearance: Appearance, accent: Int?, content: @Composable () -> Unit) {
     val dark = when (appearance) {

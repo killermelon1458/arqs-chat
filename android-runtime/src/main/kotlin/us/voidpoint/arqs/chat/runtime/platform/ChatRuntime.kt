@@ -294,6 +294,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         }
     }
 
+    /** Loads the ID of a just replaced identity, before it is recorded as available. */
+    fun loadLocalIdentity() {
+        localIdentity()
+    }
+
     /**
      * Call after a pairing approval or publication: publishes what is missing, releases deferred
      * input and queues follow-ups.

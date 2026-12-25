@@ -74,6 +74,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         engine.setForeground(true)
+        // Restarts it after the system or a force stop ended the service.
+        if (InstantDelivery.enabled(this)) InstantDelivery.start(this)
     }
 
     override fun onStop() {

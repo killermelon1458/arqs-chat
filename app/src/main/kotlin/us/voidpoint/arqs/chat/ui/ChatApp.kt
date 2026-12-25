@@ -24,7 +24,8 @@ fun ChatApp(model: AppViewModel) {
                     model.message = null
                 }
             }
-            Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalAvatars provides { model.engine.avatar(it) }) {
+              Box(Modifier.fillMaxSize()) {
                 when {
                     installation.identity == IdentityStatus.Lost -> IdentityLostScreen(model)
                     installation.identity != IdentityStatus.Available || installation.displayName == null ->
@@ -32,6 +33,7 @@ fun ChatApp(model: AppViewModel) {
                     else -> Screens(model)
                 }
                 SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter).imePadding())
+              }
             }
         }
     }

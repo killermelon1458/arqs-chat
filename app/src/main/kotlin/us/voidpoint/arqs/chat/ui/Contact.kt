@@ -62,7 +62,7 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
         { input, _ -> model.submit(Command.SetContactAvatar(contact.id, input)) { model.message = "Picture saved." } },
         { model.message = it },
     )
-    Initials(name, 72)
+    Avatar(contact.avatar, name, 72)
     Heading(name)
     Text("Name they share: " + (contact.peerName ?: "none"))
     Text("Trust: " + when (contact.trust) {

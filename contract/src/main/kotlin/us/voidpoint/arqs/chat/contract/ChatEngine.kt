@@ -135,6 +135,8 @@ data class Diagnostics(
     /** Server links that could not or must not be removed and may remain. */
     val linksLeftBehind: Int = 0,
     val connection: ConnectionProblem? = null,
+    /** Saved pairings whose protection key is lost, which the user may set aside together. */
+    val lostKeyPairings: Set<String> = emptySet(),
 )
 
 enum class PairingMode { IdentityOnly, Combined, RouteOnly }
@@ -190,6 +192,8 @@ interface ChatEngine {
     val pendingPairings: StateFlow<List<SessionId>> get() = NO_PENDING_PAIRINGS
     /** Pairings that succeeded and have not been announced; see [Command.AcknowledgePairing]. */
     val confirmedPairings: StateFlow<List<SessionId>> get() = NO_PENDING_PAIRINGS
+    /** The bytes of a stored local picture, or null when it cannot be read. */
+    suspend fun avatar(ref: AvatarRef): ByteArray? = null
     suspend fun send(action: SendText): Admission<MessageId>
     suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
     suspend fun exportPairing(id: SessionId): Admission<PairingBytes>

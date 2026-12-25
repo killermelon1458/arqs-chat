@@ -1,10 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
-import android.Manifest
 import android.graphics.Bitmap
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import us.voidpoint.arqs.chat.InstantDelivery
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.errorText
 import us.voidpoint.arqs.chat.ui.logic.httpsOrigin
@@ -34,9 +31,13 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
     var busy by remember { mutableStateOf(false) }
     val pick = rememberPicturePicker({ input, preview -> picture = input to preview }, { model.message = it })
     val origin = httpsOrigin(server)
+    var instant by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current.applicationContext
+    val notifications = rememberNotificationRequest(openSettingsIfRefused = false)
 
     fun setUp() {
         busy = true
+        if (!notificationsAllowed(context)) notifications()
         model.viewModelScope.launch {
             try {
                 val trimmed = name.trim()
@@ -45,7 +46,10 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
                 if (configured is Admission.Rejected) model.report(configured.error)
                 val started = model.engine.submit(Command.Initialize(trimmed))
                 if (started is Admission.Rejected) model.report(started.error)
-                else picture?.let { model.engine.submit(Command.SetOwnAvatar(it.first)) }
+                else {
+                    picture?.let { model.engine.submit(Command.SetOwnAvatar(it.first)) }
+                    InstantDelivery.set(context, instant)
+                }
             } finally {
                 busy = false
             }
@@ -72,7 +76,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
             isError = origin == null,
             supportingText = { Text(if (origin == null) "Enter an https:// address." else "Public test server by default.") },
         )
-        BackgroundExplanation()
+        SetupDelivery(instant) { instant = it }
         ConnectionNotice(model)
         installation.error?.let { Text(errorText(it), color = MaterialTheme.colorScheme.error) }
         if (installation.identity == IdentityStatus.TemporarilyUnavailable) {
@@ -84,20 +88,6 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         WideButton("Confirm setup", enabled = !busy && nameProblem(name) == null && origin != null, onClick = ::setUp)
         nameProblem(name)?.let { Note(it) }
     }
-}
-
-@Composable
-fun BackgroundExplanation() {
-    val context = LocalContext.current
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    Note(
-        "Messages are fetched in the background on a best-effort basis. Android may delay them and their " +
-            "notifications. Allow notifications to be told about new messages.",
-    )
-    if (Build.VERSION.SDK_INT >= 33) {
-        WideOutlinedButton("Allow notifications") { permission.launch(Manifest.permission.POST_NOTIFICATIONS) }
-    }
-    TextButton(onClick = { openNotificationSettings(context) }) { Text("Notification settings") }
 }
 
 @Composable

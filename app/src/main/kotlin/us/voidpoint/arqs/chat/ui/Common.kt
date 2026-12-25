@@ -7,6 +7,18 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.os.Build
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import java.nio.ByteBuffer
+import us.voidpoint.arqs.chat.contract.AvatarRef
 import android.net.Uri
 import android.os.PersistableBundle
 import android.provider.Settings
@@ -85,6 +97,24 @@ fun WideOutlinedButton(text: String, enabled: Boolean = true, onClick: () -> Uni
     OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Text(text) }
 }
 
+/** Reads stored picture bytes; provided by the app root. */
+val LocalAvatars = staticCompositionLocalOf<suspend (AvatarRef) -> ByteArray?> { { null } }
+
+/** The local picture when there is one, else initials. Decorative, like [Initials]. */
+@Composable
+fun Avatar(ref: AvatarRef?, name: String, size: Int = 40) {
+    val load = LocalAvatars.current
+    // A stored picture never changes under its reference.
+    val picture by produceState<ImageBitmap?>(null, ref) {
+        value = ref?.let { load(it) }?.let { bytes ->
+            withContext(Dispatchers.Default) { previewBitmap(bytes)?.asImageBitmap() }
+        }
+    }
+    val shown = picture
+    if (shown == null) Initials(name, size)
+    else Image(shown, null, Modifier.size(size.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+}
+
 /** Decorative: the adjacent name is what gets read. */
 @Composable
 fun Initials(name: String, size: Int = 40) {
@@ -151,6 +181,15 @@ fun previewBitmap(bytes: ByteArray): Bitmap? {
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+    // ImageDecoder applies the camera's rotation, which BitmapFactory ignores.
+    if (Build.VERSION.SDK_INT >= 28) {
+        return runCatching {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, _, _ ->
+                decoder.setTargetSampleSize(sample)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        }.getOrNull()
+    }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }
 

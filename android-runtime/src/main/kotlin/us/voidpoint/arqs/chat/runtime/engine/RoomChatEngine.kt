@@ -72,6 +72,7 @@ private data class Local(
     val recovery: PairingRecovery? = null,
     val lost: Int = 0,
     val waiting: Int = 0,
+    val lostKeys: Set<String> = emptySet(),
 )
 
 /**
@@ -96,7 +97,8 @@ class RoomChatEngine(
     private val identityLock = Mutex()
     private val enrolling = Mutex()
     private val foregroundLock = Mutex()
-    private val foregroundWanted = MutableStateFlow(false)
+    private val visibleWanted = MutableStateFlow(false)
+    private val instantWanted = MutableStateFlow(false)
     private val snapshotLock = Any()
 
     private val installationState = MutableStateFlow(
@@ -127,7 +129,10 @@ class RoomChatEngine(
             isolated { refresh() }
             isolated { refreshDisclosures() }
             loadedState.value = true
-            launch { foregroundWanted.collect { isolated { applyForeground(it) } } }
+            launch {
+                combine(visibleWanted, instantWanted) { visible, instant -> visible to instant }
+                    .collect { (visible, instant) -> isolated { applyForeground(visible || instant) } }
+            }
             launch {
                 combine(chat.changes(*SNAPSHOT_TABLES), local) { _, _ -> }.conflate().collect { isolated { refresh() } }
             }
@@ -150,23 +155,49 @@ class RoomChatEngine(
      * called from the main thread; a stop directly followed by a start may be coalesced.
      */
     fun setForeground(active: Boolean) {
-        foregroundWanted.value = active
+        visibleWanted.value = active
     }
+
+    /**
+     * Keeps polling while the app is not visible. The caller must hold a foreground service for as
+     * long as this is on. May be called from the main thread.
+     */
+    fun setInstantDelivery(active: Boolean) {
+        instantWanted.value = active
+    }
+
+    private fun wantsForeground() = visibleWanted.value || instantWanted.value
 
     private suspend fun applyForeground(active: Boolean) {
         foregroundLock.withLock {
             if (active) runtime.start() else runtime.stop()
         }
-        if (active) {
+        // Not awaited: a slow enrollment must not delay a later stop.
+        if (active) scope.launch {
             isolated { loadIdentity() }
             isolated { enrollIfNeeded(explicit = false) }
             isolated { refreshDisclosures() }
         }
     }
 
-    /** The conversation on screen, which is not announced by a notification. */
+    /**
+     * The conversation on screen, which is not announced by a notification. Set at once, so that
+     * a later call cannot be overtaken by an earlier one.
+     */
     fun setVisibleConversation(id: ConversationId?) {
-        scope.launch { isolated { runtime.notifications.visibleConversationId = id?.value?.toString() } }
+        try {
+            runtime.notifications.visibleConversationId = id?.value?.toString()
+        } catch (_: Exception) {
+            // Only the cancellation of a shown notification can fail here.
+        }
+    }
+
+    override suspend fun avatar(ref: AvatarRef): ByteArray? = withContext(io) {
+        try {
+            runtime.pictures.file(ref.value)?.readBytes()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // Observation
@@ -292,6 +323,7 @@ class RoomChatEngine(
                 done()
             }
             is Command.SetAsidePairing -> setAside(command)
+            is Command.SetAsideLostKeyPairings -> setAsideLostKeys(command)
         }.let { it as Admission<Any> }
     }
 
@@ -369,15 +401,20 @@ class RoomChatEngine(
             if (row?.identityStatus != StoredIdentity.Lost) return rejected(ErrorCode.Invalid)
             val fingerprint = deps.e2ee.resetIdentity()
             runtime.identityChanged()
+            // Removal abandons queued messages inside a transaction, which needs the new ID loaded.
+            runtime.loadLocalIdentity()
+            // Old contacts go first: until then the identity stays recorded as lost, so a crash in
+            // between cannot show them as verified under the new identity.
+            for (contact in chat.installationDao().activeContacts()) {
+                val removed = runtime.lifecycle.remove(contact.id, deleteHistory = false)
+                if (removed is Admission.Rejected) return removed
+            }
             updateInstallation { it.copy(identityStatus = StoredIdentity.Available) }
             local.update { it.copy(fingerprint = fingerprint, identityProblem = null) }
-            for (contact in chat.installationDao().activeContacts()) {
-                runtime.lifecycle.remove(contact.id, deleteHistory = false)
-            }
         }
         // Polling stopped when the loss was found.
         foregroundLock.withLock {
-            if (foregroundWanted.value) {
+            if (wantsForeground()) {
                 runtime.stop()
                 runtime.start()
             }
@@ -479,6 +516,13 @@ class RoomChatEngine(
                         if (readable) null else ChatError(ErrorCode.KeyUnavailable, true, NextAction.Retry),
                 )
             }
+            return@withLock
+        }
+        if (!explicit && server.enrollmentState == ServerState.Pending) {
+            // Left by a process that died during its attempt, which may have registered.
+            recordEnrollment(server.id, ServerState.Uncertain, StoredEnrollment.Uncertain, null)
+            local.update { it.copy(enrollmentError = ChatError(ErrorCode.Uncertain, true, NextAction.Retry)) }
+            refresh()
             return@withLock
         }
         if (server.enrollmentState == ServerState.Uncertain && !explicit) return@withLock
@@ -688,6 +732,18 @@ class RoomChatEngine(
         }
     }
 
+    private fun setAsideLostKeys(command: Command.SetAsideLostKeyPairings): Admission<Unit> {
+        val result = runtime.pairing().quarantineLostSessionKey(
+            command.rowIds, LostKeyConsequence.PairingUnrecoverableAndRelayLinkMayRemain,
+        )
+        refreshPairings()
+        refreshDisclosures()
+        return when (result) {
+            is Admission.Accepted -> Admission.Accepted(Unit)
+            is Admission.Rejected -> result
+        }
+    }
+
     /** Publication, cleanup and held input, without making the user's action wait for them. */
     private fun kick() {
         scope.launch {
@@ -729,7 +785,9 @@ class RoomChatEngine(
     private fun refreshDisclosures() {
         if (chat.installation()?.identityStatus != StoredIdentity.Available) return
         val recovery = runtime.pairing().recoverPending()
-        local.update { it.copy(recovery = recovery) }
+        // After recovery, whose reads record the observations that confirm a key as lost.
+        val lostKeys = (runtime.pairing().lostSessionKeyPairings() as? Admission.Accepted)?.value.orEmpty()
+        local.update { it.copy(recovery = recovery, lostKeys = lostKeys) }
         refreshLosses()
         refresh()
     }
@@ -781,6 +839,7 @@ class RoomChatEngine(
             },
             linksLeftBehind = state.recovery?.let { it.retainedLinkIds.size + it.linkMayRemain.size } ?: 0,
             connection = connection.value?.let { ConnectionProblem.valueOf(it.name) },
+            lostKeyPairings = state.lostKeys,
         )
     }
 
