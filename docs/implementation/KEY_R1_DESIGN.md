@@ -14,7 +14,7 @@ The identity keeps that protector unchanged. Session rows get their own app-owne
 - **Never a fixed alias.** `KeyGenerator` silently replaces an existing entry under the same alias. A replacement under a fixed name could destroy a key that the daemon merely failed to report, and would turn old rows into authentication failures (permanent) instead of "key not found".
 - **Parameters** (the library defaults): AndroidKeyStore AES-256, encrypt and decrypt, GCM, no padding, randomized encryption required (Keystore picks the 12-byte IV), 128-bit tag. No user authentication, no unlocked-device requirement, no StrongBox.
 - **Current-alias record:** session-table row `key:current`, the plaintext alias. `isSessionRow` must exclude the `key:` prefix. The value is untrusted: it is used only after a full match of `^arqs-chat\.pairing-session\.[0-9a-f]{32}$`, checked again inside each of `exists`, `get` and `generate`, so it can never name an identity key. A missing or non-matching value means "no current key".
-- **Key source:** `exists` returns false only on a successful "no such alias" answer and throws on any error. `generate` refuses an alias that already exists (or whose existence cannot be checked).
+- **Key source:** `exists` throws on any error that surfaces, but this is best effort: Android's `containsAlias` may answer false on a keystore daemon error, so "false" does not prove absence. Spaced confirmation and random aliases cover that case. `generate` refuses an alias that already exists (or whose existence cannot be checked).
 - **Creation:** with no current key, a save generates a new random alias and records it, in one Room transaction. A rollback or crash can leave an unused key; no committed row names it. There is no half-created state to resume, so `generate` is never called for a recorded alias.
 - **Locking:** the Room write transaction is the only lock for `key:current`, generation, wrapping and replacement. The protector has no monitor of its own, because `save` can already run inside an outer transaction and a second lock could deadlock. Order: coordinator lock, then Room transaction. `save` therefore wraps inside its transaction.
 - **A recorded key is never regenerated.** See "Unusable key" for when a different alias replaces it.
@@ -55,7 +55,7 @@ Anything ambiguous is temporary. Generation failure is temporary.
 
 **Replacement without user action.** When a save finds the current key K missing or invalidated, and no unquarantined row with a UUID identifier names K in its header, it records a new alias. Nothing readable or unresolved depends on K. Otherwise the save fails and only the explicit action below can unblock it.
 
-**Explicit action,** `quarantineLostSessionKey(consequence)`, under the coordinator lock, in one transaction:
+**Explicit action,** `quarantineLostSessionKey(rowIds, consequence)`, under the coordinator lock, in one transaction. `rowIds` is the set returned by the preview `lostSessionKeyPairings()`; if the rows that qualify differ from it in any way, refuse and set nothing aside:
 
 1. Group the unquarantined UUID rows by the session alias in their blob header (the current one or an earlier one).
 2. An alias K is eligible if either:

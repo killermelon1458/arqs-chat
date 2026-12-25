@@ -93,6 +93,25 @@ class SessionKeyDeviceTest {
         return sessions
     }
 
+    /** A row the library protector really wrote. Its per-row identity key is left behind. */
+    @Test fun aLibraryWrappedRowReadsAndMovesOnSave() {
+        val (chat, store) = reopen()
+        val legacy = ChatStorePairingSessionStore(chat, AndroidKeystoreKeyProtector.create(context)) { now }
+        val session = session()
+        legacy.save(session)
+        fun firstByte() = chat.inTransaction {
+            chat.pairingSessionDao().session(session.id.value.toString())!!.protectedPayload[0]
+        }
+        assertEquals(0x01.toByte(), firstByte())
+        assertEquals(session.id, store.load(session.id)!!.id)
+        assertEquals(0x01.toByte(), firstByte())
+        val before = sessionAliases()
+        store.save(session)
+        created += sessionAliases() - before
+        assertEquals(0xC1.toByte(), firstByte())
+        assertEquals(session.id, store.load(session.id)!!.id)
+    }
+
     @Test fun savesUseOneKeyAcrossReopenAndLeaveIdentityKeysAlone() {
         val identity = identityAliases()
         val sessions = saveThree(reopen().second)
@@ -122,7 +141,9 @@ class SessionKeyDeviceTest {
             ChatE2ee(ChatE2eeSecurityStore(reopened), AndroidKeystoreKeyProtector.create(context)).fingerprintHex(),
         )
         val consequence = LostKeyConsequence.PairingUnrecoverableAndRelayLinkMayRemain
-        assertEquals(3, store.quarantineLostKey(emptySet(), now, consequence).size)
+        val shown = store.lostKeyRows()
+        assertEquals(3, shown.size)
+        assertEquals(3, store.quarantineLostKey(shown, emptySet(), now, consequence).size)
         saveThree(store)
         assertEquals(identity, identityAliases())
     }

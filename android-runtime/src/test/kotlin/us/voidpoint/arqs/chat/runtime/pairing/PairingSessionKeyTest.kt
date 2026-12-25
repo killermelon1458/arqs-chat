@@ -53,6 +53,8 @@ class PairingSessionKeyTest {
 
     private fun start() = alice.start(PairingMode.IdentityOnly)
 
+    private fun store() = alice.coordinator.store
+
     private fun id(session: PairingSession) = session.id.value.toString()
 
     private fun startError(): ChatError = alice.coordinator.startPairing(PairingMode.IdentityOnly, null).rejected()
@@ -62,9 +64,12 @@ class PairingSessionKeyTest {
 
     private fun recovery() = alice.coordinator.recoverPending()
 
-    private fun preview() = (alice.coordinator.lostSessionKeyPairings() as Admission.Accepted<Int>).value
+    private fun shown() = (alice.coordinator.lostSessionKeyPairings() as Admission.Accepted<Set<String>>).value
 
-    private fun bulk() = alice.coordinator.quarantineLostSessionKey(consequence)
+    private fun preview() = shown().size
+
+    /** Previews, then confirms exactly what was shown. */
+    private fun bulk() = alice.coordinator.quarantineLostSessionKey(shown(), consequence)
 
     private fun accepted() = (bulk() as Admission.Accepted<List<QuarantinedSession>>).value
 
@@ -93,7 +98,7 @@ class PairingSessionKeyTest {
     @Test
     fun concurrentFirstSavesAndSavesInAnOuterTransactionMakeOneKey() {
         val model = TestParty().use { it.start(PairingMode.IdentityOnly) }
-        val store = alice.coordinator.store
+        val store = store()
         val go = CountDownLatch(1)
         val done = CountDownLatch(4)
         val workers = List(4) { i ->
@@ -280,6 +285,68 @@ class PairingSessionKeyTest {
     }
 
     @Test
+    fun theActionRefusesUnlessExactlyTheShownRowsQualify() {
+        val first = start()
+        val second = start()
+        keys.keys.clear()
+        recovery()
+        alice.clock.nowMillis += LOST_KEY_SPACING_MS
+        recovery()
+        alice.clock.nowMillis += LOST_KEY_SPACING_MS
+        // Nothing confirmed yet at preview time; the action's own observation confirms both.
+        val none = emptySet<String>()
+        val refusal = alice.coordinator.quarantineLostSessionKey(none, consequence) as Admission.Rejected
+        assertEquals(ErrorCode.KeyUnavailable, refusal.error.code)
+        assertTrue(recovery().quarantined.isEmpty())
+        val both = setOf(id(first), id(second))
+        assertEquals(both, shown())
+        for (stale in listOf(none, setOf(id(first)), both + "other")) {
+            assertTrue(alice.coordinator.quarantineLostSessionKey(stale, consequence) is Admission.Rejected)
+        }
+        assertTrue(recovery().quarantined.isEmpty())
+        assertTrue(alice.coordinator.quarantineLostSessionKey(both, consequence) is Admission.Accepted)
+    }
+
+    @Test
+    fun anInvalidatedKeyWithATemporarilyFailingRowIsNotSetAside() {
+        start()
+        start()
+        val alias = current()!!
+        var calls = 0
+        // Each pass reads the two rows twice; the second row fails temporarily both times.
+        keys.loadFailure = {
+            calls++
+            if (calls == 2 || calls == 4) ProviderException("x")
+            else android.security.keystore.KeyPermanentlyInvalidatedException()
+        }
+        assertTrue(store().lostKeyRows().isEmpty())
+        assertTrue(calls >= 4)
+        calls = 0
+        assertTrue(store().quarantineLostKey(emptySet(), emptySet(), alice.clock.nowMillis, consequence).isEmpty())
+        assertTrue(calls >= 4)
+        assertTrue(recovery().quarantined.isEmpty())
+        assertEquals(alias, current())
+        keys.loadFailure = null
+        keys.invalidated += alias
+        assertEquals(2, preview())
+    }
+
+    @Test
+    fun aWrapFailureInsideAnOuterTransactionRollsItAllBack() {
+        val model = TestParty().use { it.start(PairingMode.IdentityOnly) }
+        keys.loadFailure = { ProviderException("x") }
+        assertThrows(PairingSessionKeyException::class.java) {
+            alice.chatStore.inTransaction {
+                write("outer", byteArrayOf(1))
+                alice.coordinator.store.save(model)
+            }
+        }
+        // The key was generated, but neither its record nor the outer write survived.
+        assertEquals(1, keys.generated)
+        assertTrue(rows().isEmpty())
+    }
+
+    @Test
     fun aKeyThatIsNoLongerCurrentCanStillBeSetAside() {
         val old = start()
         val oldAlias = current()!!
@@ -389,7 +456,7 @@ class PairingSessionKeyTest {
         val confirmed = assertThrows(PairingSessionUnreadableException::class.java) { store.load(session.id) }
         assertTrue(confirmed.keyMissingConfirmed)
         // Not a session alias, so only the single-row action covers it.
-        assertEquals(0, store.lostKeyRows())
+        assertTrue(store.lostKeyRows().isEmpty())
         alice.protector.missingKeys.clear()
 
         store.save(loaded)

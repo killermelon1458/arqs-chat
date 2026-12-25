@@ -2191,10 +2191,10 @@ class PairingCoordinator(
     }
 
     /**
-     * How many pairings [quarantineLostSessionKey] would set aside now, to show before asking.
-     * Zero means there is nothing to decide.
+     * The row identifiers [quarantineLostSessionKey] would set aside now. Show their count before
+     * asking and pass the set back. Empty means there is nothing to decide.
      */
-    fun lostSessionKeyPairings(): Admission<Int> = synchronized(lock) {
+    fun lostSessionKeyPairings(): Admission<Set<String>> = synchronized(lock) {
         try {
             Admission.Accepted(store.lostKeyRows())
         } catch (e: Exception) {
@@ -2205,20 +2205,23 @@ class PairingCoordinator(
     /**
      * The user's one explicit decision for every pairing whose session key is confirmed missing or
      * invalidated. Call only after the user was told how many are affected and what
-     * [LostKeyConsequence] states. Rows are kept and no key is deleted. Nothing calls this
+     * [LostKeyConsequence] states. Refused without change unless exactly [rowIds] still qualify, so
+     * the user's consent never covers a row that was not counted. Rows are kept and no key is deleted. Nothing calls this
      * automatically.
      */
-    fun quarantineLostSessionKey(consequence: LostKeyConsequence): Admission<List<QuarantinedSession>> =
-        synchronized(lock) {
+    fun quarantineLostSessionKey(
+        rowIds: Set<String>,
+        consequence: LostKeyConsequence,
+    ): Admission<List<QuarantinedSession>> = synchronized(lock) {
             try {
                 val relationships = e2ee.relationships().map { it.relationshipId.toHex() }.toSet()
-                val records = store.quarantineLostKey(relationships, clock.nowMillis(), consequence)
+                val records = store.quarantineLostKey(rowIds, relationships, clock.nowMillis(), consequence)
                 if (records.isNotEmpty()) {
                     Admission.Accepted(records)
                 } else {
                     Admission.Rejected(
                         transientlyUnreadable()?.let { toChatError(it) }
-                            ?: wrong(ErrorCode.Invalid, "no session key is lost"),
+                            ?: wrong(ErrorCode.Invalid, "lost-key rows changed or none"),
                     )
                 }
             } catch (e: Exception) {

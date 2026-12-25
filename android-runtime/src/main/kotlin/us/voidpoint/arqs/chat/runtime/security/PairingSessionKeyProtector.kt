@@ -36,7 +36,11 @@ private val DOMAIN = "arqs-chat.pairing-session".toByteArray(Charsets.US_ASCII)
  * an untrusted alias can never reach an identity key.
  */
 abstract class SessionKeySource {
-    /** False only on a successful "no such alias" answer; any error throws. */
+    /**
+     * Best effort only: an error that surfaces throws, but Android's `containsAlias` may answer
+     * false when the keystore daemon fails. So false does not prove absence; loss is acted on only
+     * after repeated observations, and a new key always takes a new random alias.
+     */
     fun exists(alias: String): Boolean = contains(checked(alias))
 
     /** Null if the alias is absent or the key is not returned. */

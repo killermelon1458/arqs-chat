@@ -151,14 +151,16 @@ interface PairingSessionStore {
         lostKey: LostKeyConsequence? = null,
     ): QuarantineOutcome
 
-    /** How many pairings [quarantineLostKey] would set aside now. */
-    fun lostKeyRows(): Int
+    /** The row identifiers [quarantineLostKey] would set aside now. */
+    fun lostKeyRows(): Set<String>
 
     /**
      * Sets aside, in one transaction and without changing them, the rows of every session key that
-     * is confirmed missing or invalidated. Empty means nothing qualified and nothing changed.
+     * is confirmed missing or invalidated. [expectedRowIds] is what the user was shown: unless
+     * exactly those rows qualify, nothing is set aside. Empty means nothing was set aside.
      */
     fun quarantineLostKey(
+        expectedRowIds: Set<String>,
         relationshipIds: Set<String>,
         nowMs: Long,
         consequence: LostKeyConsequence,
@@ -351,9 +353,11 @@ class ChatStorePairingSessionStore(
         }
     }
 
-    override fun lostKeyRows(): Int = sessionKeys?.let { keys -> lostKeys(keys).values.sumOf { it.size } } ?: 0
+    override fun lostKeyRows(): Set<String> =
+        sessionKeys?.let { keys -> lostKeys(keys).values.flatten().map { it.rowId }.toSet() }.orEmpty()
 
     override fun quarantineLostKey(
+        expectedRowIds: Set<String>,
         relationshipIds: Set<String>,
         nowMs: Long,
         consequence: LostKeyConsequence,
@@ -361,7 +365,9 @@ class ChatStorePairingSessionStore(
         val keys = sessionKeys ?: return emptyList()
         return chatStore.inTransaction {
             val lost = lostKeys(keys)
-            val records = lost.values.flatten()
+            val rows = lost.values.flatten()
+            if (rows.map { it.rowId }.toSet() != expectedRowIds) return@inTransaction emptyList()
+            val records = rows
                 .map { setAside(it.rowId, it.sessionId, it.reason, relationshipIds, nowMs) }
             // So that setting rows aside does not depend on generating a key working.
             if (keys.currentAlias() in lost.keys) keys.forgetCurrent()
@@ -753,8 +759,9 @@ class InMemoryPairingSessionStore : PairingSessionStore {
         sessions.remove(sessionId)
     }
     override fun scan(): SessionScan = SessionScan(sessions.values.toList(), emptyList())
-    override fun lostKeyRows(): Int = 0
+    override fun lostKeyRows(): Set<String> = emptySet()
     override fun quarantineLostKey(
+        expectedRowIds: Set<String>,
         relationshipIds: Set<String>,
         nowMs: Long,
         consequence: LostKeyConsequence,
