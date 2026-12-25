@@ -229,4 +229,124 @@ class PairingQuarantineTest {
         assertTrue(done.retainedLinkIds.isEmpty())
         assertTrue(relay.links.isEmpty())
     }
+
+    private fun loseKey(party: TestParty, session: PairingSession) {
+        party.protector.missingKeys += rowId(session)
+    }
+
+    private fun confirmed(party: TestParty): Boolean =
+        party.coordinator.recoverPending().unreadable.single().keyMissingConfirmed
+
+    private fun lostKey(party: TestParty, rowId: String) =
+        party.coordinator.quarantineLostKeySession(rowId, LostKeyConsequence.PairingUnrecoverableAndRelayLinkMayRemain)
+
+    private fun lostKeyRefused(party: TestParty, rowId: String) =
+        assertEquals(ErrorCode.KeyUnavailable, (lostKey(party, rowId) as Admission.Rejected).error.code)
+
+    /** Observes until one short of confirmation. */
+    private fun observeTwice(party: TestParty) {
+        assertFalse(confirmed(party))
+        party.clock.nowMillis += LOST_KEY_SPACING_MS
+        assertFalse(confirmed(party))
+        party.clock.nowMillis += LOST_KEY_SPACING_MS
+    }
+
+    @Test
+    fun aMissingKeyIsConfirmedOnlyByThreeSpacedObservationsAcrossRestarts() {
+        val session = alice.start(PairingMode.IdentityOnly)
+        val bytes = payload(alice, rowId(session))!!
+        loseKey(alice, session)
+
+        lostKeyRefused(alice, rowId(session))
+        // Repeats inside the spacing do not count.
+        repeat(5) { assertFalse(confirmed(alice)) }
+        alice.clock.nowMillis += LOST_KEY_SPACING_MS - 1
+        lostKeyRefused(alice, rowId(session))
+        alice.clock.nowMillis += 1
+        alice.restart()
+        lostKeyRefused(alice, rowId(session))
+        alice.clock.nowMillis += LOST_KEY_SPACING_MS - 1
+        assertFalse(confirmed(alice))
+        alice.clock.nowMillis += 1
+        alice.restart()
+        assertTrue(confirmed(alice))
+
+        // Confirmation alone changes nothing, and the ordinary action still refuses.
+        alice.clock.nowMillis += 24 * 3_600_000L
+        val recovery = alice.coordinator.recoverPending()
+        assertTrue(recovery.quarantined.isEmpty())
+        assertEquals(UnreadableSession.Unavailable, recovery.unreadable.single().reason)
+        assertEquals(ErrorCode.KeyUnavailable, refusal(alice, rowId(session)).code)
+
+        val record = (lostKey(alice, rowId(session)) as Admission.Accepted<QuarantinedSession>).value
+        assertEquals(UnreadableSession.KeyMissing, record.reason)
+        alice.restart()
+        assertEquals(listOf(record), alice.coordinator.recoverPending().quarantined)
+        assertTrue(alice.coordinator.recoverPending().unreadable.isEmpty())
+        assertEquals(record, quarantine(alice, rowId(session)))
+        assertArrayEquals(bytes, payload(alice, rowId(session)))
+    }
+
+    @Test
+    fun aReadableObservationResetsTheCount() {
+        val session = alice.start(PairingMode.IdentityOnly)
+        loseKey(alice, session)
+        observeTwice(alice)
+        alice.protector.missingKeys.clear()
+        assertTrue(alice.coordinator.recoverPending().unreadable.isEmpty())
+
+        loseKey(alice, session)
+        observeTwice(alice)
+        assertTrue(confirmed(alice))
+    }
+
+    @Test
+    fun otherTemporaryFailuresNeitherCountNorAllowTheLostKeyAction() {
+        val session = alice.start(PairingMode.IdentityOnly)
+        alice.protector.unwrapFailure = false
+        repeat(5) {
+            assertFalse(confirmed(alice))
+            lostKeyRefused(alice, rowId(session))
+            alice.clock.nowMillis += LOST_KEY_SPACING_MS
+        }
+        alice.protector.unwrapFailure = null
+
+        // Confirmed, but the current failure is a different one: still refused.
+        loseKey(alice, session)
+        observeTwice(alice)
+        assertTrue(confirmed(alice))
+        alice.protector.unwrapFailure = false
+        lostKeyRefused(alice, rowId(session))
+        assertTrue(alice.coordinator.recoverPending().quarantined.isEmpty())
+    }
+
+    @Test
+    fun aClockThatWentBackwardsOrAReplacedRowStartsTheCountAgain() {
+        val session = alice.start(PairingMode.IdentityOnly)
+        val other = alice.protector.wrap("replaced".toByteArray(), rowId(session).toByteArray())
+        loseKey(alice, session)
+        observeTwice(alice)
+        alice.clock.nowMillis -= 3 * LOST_KEY_SPACING_MS
+        observeTwice(alice)
+        assertTrue(confirmed(alice))
+
+        write(alice, rowId(session), other)
+        observeTwice(alice)
+        assertTrue(confirmed(alice))
+    }
+
+    @Test
+    fun aLostKeyRowKeepsTrustContestedAndRetainedLinksAreDisclosed() {
+        val damaged = bob.start(PairingMode.IdentityOnly)
+        val abandoned = abandonUncertainRoute()
+        loseKey(bob, damaged)
+        observeTwice(bob)
+        assertTrue(confirmed(bob))
+        assertEquals(ErrorCode.CleanupPending, cleanUp(abandoned).rejected().code)
+
+        assertTrue(lostKey(bob, rowId(damaged)) is Admission.Accepted)
+        cleanUp(abandoned).ok()
+        assertEquals(setOf(relay.links.single().id.toString()), bob.coordinator.recoverPending().retainedLinkIds)
+        assertEquals(0, bob.transport!!.revokeCalls)
+    }
 }

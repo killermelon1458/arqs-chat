@@ -102,6 +102,11 @@ data class PairingRecovery(
     val cleanupPending: List<PairingSession>,
     /** Rows the user set aside with [PairingCoordinator.quarantineSession]. */
     val quarantined: List<QuarantinedSession>,
+    /**
+     * Relay links left unrevoked because a set-aside row may own them, for disclosure to the user.
+     * A link recorded only inside an unreadable row cannot be listed.
+     */
+    val retainedLinkIds: Set<String>,
 )
 
 /**
@@ -132,7 +137,7 @@ class PairingCoordinator(
 
     /** Serialises local read-modify-write operations on sessions. Never held across network calls. */
     private val lock = Any()
-    internal val store: PairingSessionStore = ChatStorePairingSessionStore(chatStore, keyProtector)
+    internal val store: PairingSessionStore = ChatStorePairingSessionStore(chatStore, keyProtector, clock::nowMillis)
     private val publisher = ContactPublisher(chatStore, clock::nowMillis)
     /** Default invitation lifetime: ten minutes per the pairing specification. */
     private val invitationLifetimeMillis: Long = 10L * 60 * 1000
@@ -1623,6 +1628,7 @@ class PairingCoordinator(
             recovered, deferred, after.unreadable, quarantined = after.quarantined,
             routePending = after.sessions.filter { it.needsRoute() },
             cleanupPending = after.sessions.filter { it.needsCleanup() },
+            retainedLinkIds = after.sessions.flatMap { it.retainedLinkIds }.toSet(),
         )
     }
 
@@ -1644,10 +1650,22 @@ class PairingCoordinator(
      * it may have claimed is never revoked automatically. A row that may become readable again is
      * refused. Repeating this returns the original record.
      */
-    fun quarantineSession(rowId: String): Admission<QuarantinedSession> = synchronized(lock) {
+    fun quarantineSession(rowId: String): Admission<QuarantinedSession> = setAside(rowId, null)
+
+    /**
+     * The separate, explicit decision for a row reported with
+     * [PairingSessionUnreadableException.keyMissingConfirmed]: its protection key has repeatedly
+     * not been found. Call only after the user was told what [LostKeyConsequence] states. Refused
+     * while the key is not confirmed missing or the row fails for any other temporary reason.
+     * Nothing calls this automatically.
+     */
+    fun quarantineLostKeySession(rowId: String, consequence: LostKeyConsequence): Admission<QuarantinedSession> =
+        setAside(rowId, consequence)
+
+    private fun setAside(rowId: String, lostKey: LostKeyConsequence?): Admission<QuarantinedSession> = synchronized(lock) {
         try {
             val relationships = e2ee.relationships().map { it.relationshipId.toHex() }.toSet()
-            when (val outcome = store.quarantine(rowId, relationships, clock.nowMillis())) {
+            when (val outcome = store.quarantine(rowId, relationships, clock.nowMillis(), lostKey)) {
                 is QuarantineOutcome.Quarantined -> Admission.Accepted(outcome.record)
                 is QuarantineOutcome.Unavailable -> Admission.Rejected(toChatError(outcome.cause))
                 QuarantineOutcome.NotFound -> Admission.Rejected(notFound())
@@ -1687,9 +1705,11 @@ class PairingCoordinator(
 
     private fun toChatError(e: Throwable): ChatError = when (e) {
         is PairingSessionUnreadableException -> when (e.reason) {
-            UnreadableSession.Unavailable ->
-                wrong(ErrorCode.KeyUnavailable, "pairing state temporarily unavailable", true, NextAction.Retry)
-            UnreadableSession.KeyRejected, UnreadableSession.Corrupt ->
+            UnreadableSession.Unavailable -> wrong(
+                ErrorCode.KeyUnavailable, "pairing state temporarily unavailable", true,
+                if (e.keyMissingConfirmed) NextAction.Review else NextAction.Retry,
+            )
+            UnreadableSession.KeyRejected, UnreadableSession.Corrupt, UnreadableSession.KeyMissing ->
                 wrong(ErrorCode.StorageUnavailable, "pairing state unreadable", false, NextAction.Review)
         }
         is KeyUnavailableException -> if (e.permanent) {

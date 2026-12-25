@@ -71,7 +71,8 @@ private sealed interface Admission {
  * contact or an absent or pending route leaves the packet unaccepted and retained on the server.
  *
  * An authenticated packet of a paired peer with no published contact is taken into [HeldCustody] and
- * released from the server; beyond its bounds it is dropped and recorded as refused.
+ * released from the server; beyond its bounds it is dropped and recorded as refused. A redelivery of
+ * an already accepted packet is never held: it is released as a duplicate.
  *
  * Deferred ciphertext is held by the engine's own bounded custody, with loss metadata in
  * [DeferredLedger]; construct the engine with [CHAT_E2EE_CONFIG]. The engine keeps an entry only
@@ -147,6 +148,11 @@ class InboundAcceptor(
             for (digest in held.digests()) {
                 try {
                     val entry = held.load(digest) ?: continue
+                    if (held.isAccepted(digest)) {
+                        held.release(digest)
+                        accepted++
+                        continue
+                    }
                     val opened = e2ee.open(entry.envelope)
                     val disposition = when (opened.status) {
                         OpenResult.Status.VERIFIED ->
@@ -275,7 +281,7 @@ class InboundAcceptor(
             // Expired entries stay counted as pending until a later pass records them.
         }
         val status = ledger.status()
-        return status.copy(pending = status.pending + held.digests().size)
+        return status.copy(pending = status.pending + held.digests().count { !held.isAccepted(it) })
     }
 
     /** Clears reported losses, once the user has seen them. */
@@ -323,12 +329,15 @@ class InboundAcceptor(
         digest: String,
         hold: (() -> InboundDisposition)?,
     ): InboundDisposition {
-        val result = e2ee.acceptVerified(message) { _, verified -> applyMessage(verified, route) }
+        val result = e2ee.acceptVerified(message) { _, verified ->
+            applyMessage(verified, route)
+            held.accepted(digest)
+        }
         // Durably accepted now or earlier, so it can no longer be lost, whatever recovery decides.
         if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) settle(digest)
         return when (result.outcome) {
             ReceiveOutcome.ACCEPTED -> InboundDisposition.Release(AckReason.Committed)
-            ReceiveOutcome.DUPLICATE -> recoverDuplicate(message, route, hold)
+            ReceiveOutcome.DUPLICATE -> recoverDuplicate(message, route, inCustody = hold == null)
             ReceiveOutcome.PERMANENT_REJECT -> rejected()
             ReceiveOutcome.IDENTITY_UNAVAILABLE -> lose()
             ReceiveOutcome.TRANSIENT, ReceiveOutcome.PAIRING_DEFERRED -> refusal(result.failureCause, hold)
@@ -412,9 +421,15 @@ class InboundAcceptor(
     private fun settle(digest: String) {
         try {
             ledger.consumed(digest)
+        } catch (_: Exception) {
+            // Marked again when the engine releases the entry.
+        }
+        try {
+            // Acceptance marks a held row itself; this covers a duplicate. Marked before removal.
+            store.inTransaction { held.accepted(digest) }
             held.release(digest)
         } catch (_: Exception) {
-            // Marked again when the engine releases the entry, or by the next held pass.
+            // Removed by the next held pass.
         }
     }
 
@@ -561,14 +576,21 @@ class InboundAcceptor(
     private fun recoverDuplicate(
         message: VerifiedMessage,
         route: PacketRoute?,
-        hold: (() -> InboundDisposition)?,
+        inCustody: Boolean,
     ): InboundDisposition =
         store.inTransaction {
             val sender = message.senderIdentityId.toHex()
             val local = message.recipientIdentityId.toHex()
             val admission = admit(sender, message.relationshipId.toHex(), route)
             if (admission !is Admission.Authorized) {
-                refusal((admission as Admission.Refused).failure, hold)
+                val failure = (admission as Admission.Refused).failure
+                // Already accepted, so nothing can be lost: no custody and no loss record. Nothing
+                // may be written from a nested transaction here and then acknowledged.
+                if (failure is UnpublishedPeerException && !inCustody) {
+                    InboundDisposition.Release(AckReason.Duplicate)
+                } else {
+                    refusal(failure, hold = null)
+                }
             } else {
                 val contact = admission.contact
                 val payload = message.payload()

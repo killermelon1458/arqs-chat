@@ -34,7 +34,9 @@ internal const val HELD_RETENTION_MS = 7L * 24 * 3600 * 1000
  * App custody of authenticated envelopes from a paired peer whose contact is not published yet, kept
  * after the server copy is released. A row is the packet endpoints followed by the sealed bytes. It
  * is bounded per relationship and in total by [StorageLimits], lives [HELD_RETENTION_MS], and is
- * deleted once accepted or dropped; a drop is recorded in the [DeferredLedger].
+ * deleted once accepted or dropped; a drop is recorded in the [DeferredLedger]. Acceptance marks
+ * the row [QuarantineState.Consumed] in its own transaction, so a row whose removal then fails is
+ * never counted as lost.
  */
 internal class HeldCustody(
     private val store: ChatStore,
@@ -57,7 +59,7 @@ internal class HeldCustody(
             )
         }
 
-    /** Digests still held, oldest first. */
+    /** Digests with a row, oldest first. */
     fun digests(): List<String> =
         store.transportDao().heldQuarantine().map { it.id.removePrefix(StorageLimits.HELD_PREFIX) }
 
@@ -65,19 +67,33 @@ internal class HeldCustody(
         Held(it.envelope.copyOfRange(ENDPOINT_BYTES, it.envelope.size), decodeEndpoints(it.envelope))
     }
 
+    fun isAccepted(digest: String): Boolean =
+        store.transportDao().quarantine(id(digest))?.state == QuarantineState.Consumed
+
+    /** Call inside the acceptance transaction; does nothing if these bytes are not held. */
+    fun accepted(digest: String) {
+        val row = store.transportDao().quarantine(id(digest)) ?: return
+        if (row.state == QuarantineState.Consumed) return
+        store.transportDao().updateQuarantine(
+            row.copy(state = QuarantineState.Consumed, terminal = true, processedAtMs = nowMs()),
+        )
+    }
+
     /** Accepted: nothing left to keep. */
     fun release(digest: String) = store.inTransaction { delete(digest) }
 
     /** Dropped unaccepted: the loss and the removal commit together. */
     fun drop(digest: String, state: QuarantineState) = store.inTransaction {
-        ledger.lost(digest, state)
+        if (!isAccepted(digest)) ledger.lost(digest, state)
         delete(digest)
     }
 
     fun expire() {
         val now = nowMs()
         for (row in store.transportDao().heldQuarantine()) {
-            if (row.deadlineMs <= now) drop(row.id.removePrefix(StorageLimits.HELD_PREFIX), QuarantineState.Expired)
+            val digest = row.id.removePrefix(StorageLimits.HELD_PREFIX)
+            // Accepted rows are only awaiting removal.
+            if (row.deadlineMs <= now && !isAccepted(digest)) drop(digest, QuarantineState.Expired)
         }
     }
 
