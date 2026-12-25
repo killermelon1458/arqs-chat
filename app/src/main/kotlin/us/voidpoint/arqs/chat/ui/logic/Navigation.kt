@@ -1,0 +1,40 @@
+package us.voidpoint.arqs.chat.ui.logic
+
+import java.util.UUID
+import us.voidpoint.arqs.chat.contract.*
+
+sealed interface Screen {
+    data object Conversations : Screen
+    data object Search : Screen
+    data object NewChat : Screen
+    data object Settings : Screen
+    data class Chat(val id: ConversationId, val contact: ContactId, val target: MessageId? = null) : Screen
+    data class Contact(val id: ContactId) : Screen
+    data class Pairing(val session: SessionId) : Screen
+}
+
+/** Only opaque local IDs are saved across process death; never pairing data or message text. */
+fun encode(screen: Screen): String = when (screen) {
+    Screen.Conversations -> "list"
+    Screen.Search -> "search"
+    Screen.NewChat -> "new"
+    Screen.Settings -> "settings"
+    is Screen.Chat -> listOfNotNull("chat", screen.id.value, screen.contact.value, screen.target?.value).joinToString("/")
+    is Screen.Contact -> "contact/${screen.id.value}"
+    is Screen.Pairing -> "pairing/${screen.session.value}"
+}
+
+fun decode(value: String): Screen? = runCatching {
+    val parts = value.split('/')
+    fun id(index: Int) = UUID.fromString(parts[index])
+    when (parts[0]) {
+        "list" -> Screen.Conversations
+        "search" -> Screen.Search
+        "new" -> Screen.NewChat
+        "settings" -> Screen.Settings
+        "chat" -> Screen.Chat(ConversationId(id(1)), ContactId(id(2)), if (parts.size > 3) MessageId(id(3)) else null)
+        "contact" -> Screen.Contact(ContactId(id(1)))
+        "pairing" -> Screen.Pairing(SessionId(id(1)))
+        else -> null
+    }
+}.getOrNull()
