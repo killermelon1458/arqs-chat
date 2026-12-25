@@ -111,7 +111,8 @@ An **outstanding offer** is every offer of ours whose link code has not expired 
 - `mayHaveLink` must be true for every session holding its own offer code, including an unanswered route-only offer. Today it requires `offeredEndpoint`, and `revokeOwnedLinks` returns without it.
 - With no peer endpoint, candidates are listed links of the offer's local endpoint that are absent from its baseline and not claimed by any route row or other session.
 - Revoke a candidate only when no other outstanding offer could have created it; otherwise leave it and disclose it. An unreadable row keeps cleanup pending, as now. A quarantined row makes such a candidate retained and disclosed.
-- After cancel, abandon, block, disconnect or remove, cleanup stays pending until code expiry plus skew and then **lists again** before finishing, because the relay has no code cancellation and redemption stays possible until then (server default 600 seconds). An empty earlier listing does not finish it.
+- A repair offer that expires unimported or is superseded by a newer offer never revokes its orphan link: it is disclosed and left for the next repair to adopt (owner decision 6). An orphan is also left while another live repair for the same contact could adopt it.
+- After an explicit cancel, block, disconnect, remove or server switch, cleanup stays pending until code expiry plus skew and then **lists again** before finishing, because the relay has no code cancellation and redemption stays possible until then (server default 600 seconds). An empty earlier listing does not finish it.
 - Inbound stays rejected locally throughout.
 
 ## Persistence and schema
