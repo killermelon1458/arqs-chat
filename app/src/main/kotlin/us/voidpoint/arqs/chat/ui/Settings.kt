@@ -107,6 +107,7 @@ fun SettingsScreen(model: AppViewModel) {
             HorizontalDivider()
             Heading("Diagnostics")
             Text("Server connection: " + enrollmentText(diagnostics.enrollment))
+            diagnostics.connection?.let { Text(connectionText(it), color = MaterialTheme.colorScheme.error) }
             Text("Last activity: " + (diagnostics.lastActivity?.toString() ?: "none"))
             diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
             if (diagnostics.waitingMessages > 0) {

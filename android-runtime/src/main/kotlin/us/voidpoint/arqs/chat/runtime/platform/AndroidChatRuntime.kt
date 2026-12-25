@@ -19,7 +19,11 @@ object AndroidChatRuntime {
         ChatRuntime(dependencies(context, credentials))
 
     /** The device dependencies, for a composition that needs them as well as the runtime. */
-    fun dependencies(context: Context, credentials: CredentialSource): RuntimeDependencies {
+    fun dependencies(
+        context: Context,
+        credentials: CredentialSource,
+        transports: TransportFactory = TransportFactory.Arqs,
+    ): RuntimeDependencies {
         val app = context.applicationContext
         val chat = ChatStore(Room.databaseBuilder(app, ChatDatabase::class.java, ChatDatabase.DATABASE_NAME).build())
         val protector = AndroidKeystoreKeyProtector.create(app)
@@ -39,6 +43,7 @@ object AndroidChatRuntime {
             retries = PreferenceRetryLedger(app),
             scheduler = AndroidWorkScheduler(app),
             picturesDirectory = File(app.noBackupFilesDir, "pictures"),
+            transports = transports,
         )
     }
 }

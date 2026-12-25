@@ -4,8 +4,11 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import us.voidpoint.arqs.chat.runtime.platform.AndroidChatRuntime
 import us.voidpoint.arqs.chat.runtime.platform.ChatRuntime
+import us.voidpoint.arqs.chat.runtime.transport.ArqsTransport
+import us.voidpoint.arqs.chat.runtime.transport.ConnectionFault
 import us.voidpoint.arqs.chat.runtime.transport.enroll
 
 private const val CREDENTIALS = "arqs-chat-credentials"
@@ -21,13 +24,17 @@ object AndroidChatEngine {
         val vault = CredentialVault(
             app.getSharedPreferences(CREDENTIALS, Context.MODE_PRIVATE), AndroidCredentialKey::obtain,
         )
-        val dependencies = AndroidChatRuntime.dependencies(app, vault)
+        val connection = MutableStateFlow<ConnectionFault?>(null)
+        val dependencies = AndroidChatRuntime.dependencies(app, vault) { config ->
+            ArqsTransport.fromConfig(config).also { it.onConnection = { fault -> connection.value = fault } }
+        }
         return RoomChatEngine(
             dependencies,
             ChatRuntime(dependencies),
             vault,
             { origin -> enroll(origin, NODE_NAME) },
             CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            connection,
         ).also { it.start() }
     }
 }

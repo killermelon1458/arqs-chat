@@ -43,6 +43,7 @@ import us.voidpoint.arqs.chat.runtime.storage.ReceiptKind
 import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
 import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
 import us.voidpoint.arqs.chat.runtime.storage.ServerState
+import us.voidpoint.arqs.chat.runtime.transport.ConnectionFault
 import us.voidpoint.arqs.chat.runtime.transport.EnrollmentResult
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.e2ee.E2eeException
@@ -82,6 +83,8 @@ class RoomChatEngine(
     private val credentials: CredentialVault,
     private val enroller: Enroller,
     private val scope: CoroutineScope,
+    /** The latest outcome of reaching the server, reported by the transport. */
+    private val connection: MutableStateFlow<ConnectionFault?> = MutableStateFlow(null),
 ) : ChatEngine {
     private val chat = deps.chat
     private val io = deps.io
@@ -119,14 +122,15 @@ class RoomChatEngine(
             isolated { refreshPairings() }
             local.update { it.copy(loaded = true) }
             isolated { refresh() }
+            isolated { refreshDisclosures() }
             loadedState.value = true
             launch { foregroundWanted.collect { isolated { applyForeground(it) } } }
             launch {
                 combine(chat.changes(*SNAPSHOT_TABLES), local) { _, _ -> }.conflate().collect { isolated { refresh() } }
             }
+            launch { connection.collect { isolated { refresh() } } }
             launch { chat.changes("pairing_session").conflate().collect { isolated { refreshPairings() } } }
             launch { chat.changes("quarantine").conflate().collect { isolated { refreshLosses() } } }
-            isolated { refreshDisclosures() }
             isolated { enrollIfNeeded(explicit = false) }
         }
     }
@@ -347,6 +351,7 @@ class RoomChatEngine(
                 kick()
             }
         }
+        connection.value = null
         local.update { it.copy(enrollmentError = null) }
         refresh()
         scope.launch { isolated { enrollIfNeeded(explicit = true) } }
@@ -485,6 +490,9 @@ class RoomChatEngine(
         // The server may have been changed while the request was in flight.
         val current = chat.transportDao().activeServer()
         if (current?.id != server.id || current.origin != server.origin) return@withLock
+        connection.value = (result as? EnrollmentResult.Failed)?.let { failed ->
+            ConnectionFault.entries.firstOrNull { it.name == failed.detail }
+        }
         when (result) {
             is EnrollmentResult.Success -> {
                 val stored = try {
@@ -633,6 +641,9 @@ class RoomChatEngine(
 
     private suspend fun retryRoute(id: SessionId): Admission<OperationId> {
         val result = runtime.exclusively {
+            // No route is retried before committed disables have been carried out.
+            runtime.lifecycle.recover()
+            runtime.lifecycle.runCleanup()
             val coordinator = runtime.pairing()
             coordinator.publishContact(id)
             coordinator.retryPairingRoute(id)
@@ -760,6 +771,7 @@ class RoomChatEngine(
                 )
             },
             linksLeftBehind = state.recovery?.let { it.retainedLinkIds.size + it.linkMayRemain.size } ?: 0,
+            connection = connection.value?.let { ConnectionProblem.valueOf(it.name) },
         )
     }
 

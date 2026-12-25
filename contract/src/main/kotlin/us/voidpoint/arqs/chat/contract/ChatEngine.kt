@@ -120,6 +120,9 @@ data class SearchPage(val hits: List<SearchHit>, val next: String?)
 /** A stored pairing that cannot be read. [canSetAside] is false while it may still become readable. */
 data class UnreadablePairing(val rowId: String, val keyLost: Boolean, val canSetAside: Boolean)
 
+/** Why nothing can currently be sent to or received from the server. */
+enum class ConnectionProblem { Unreachable, Insecure }
+
 data class Diagnostics(
     val enrollment: EnrollmentStatus,
     val lastActivity: Instant?,
@@ -131,6 +134,7 @@ data class Diagnostics(
     val unreadablePairings: List<UnreadablePairing> = emptyList(),
     /** Server links that could not or must not be removed and may remain. */
     val linksLeftBehind: Int = 0,
+    val connection: ConnectionProblem? = null,
 )
 
 enum class PairingMode { IdentityOnly, Combined, RouteOnly }

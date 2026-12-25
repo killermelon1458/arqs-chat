@@ -42,6 +42,7 @@ fun NewChatScreen(model: AppViewModel) {
             modifier.verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            ConnectionNotice(model)
             Text("Pair with someone to start a chat. One person shows an invitation and the other scans it.")
             WideButton("Show invitation") { model.startPairing(PairingMode.Combined) }
             WideButton("Scan invitation", onClick = input.scan)

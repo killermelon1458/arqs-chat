@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.contract.Command
 import us.voidpoint.arqs.chat.contract.UnreadablePairing
+import us.voidpoint.arqs.chat.ui.logic.connectionText
 
 /** Losses and stored state the user must be told about. */
 @Composable
@@ -40,6 +41,12 @@ fun Notices(model: AppViewModel) {
             "Set aside", { model.submit(Command.SetAsidePairing(pairing.rowId, pairing.keyLost)) }, { confirm = null },
         )
     }
+}
+
+@Composable
+fun ConnectionNotice(model: AppViewModel) {
+    val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
+    diagnostics.connection?.let { Notice(connectionText(it), null) {} }
 }
 
 @Composable

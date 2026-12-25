@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -34,6 +35,7 @@ import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 import us.voidpoint.arqs.chat.runtime.acceptance.CHAT_E2EE_CONFIG
+import us.voidpoint.arqs.chat.runtime.acceptance.DeferredLedger
 import us.voidpoint.arqs.chat.runtime.pairing.FakePairingClock
 import us.voidpoint.arqs.chat.runtime.pairing.GcmTestProtector
 import us.voidpoint.arqs.chat.runtime.platform.ChatRuntime
@@ -47,7 +49,9 @@ import us.voidpoint.arqs.chat.runtime.platform.harness.FakeSink
 import us.voidpoint.arqs.chat.runtime.platform.harness.Network
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
+import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.StorageTestFixture
+import us.voidpoint.arqs.chat.runtime.transport.ConnectionFault
 import us.voidpoint.arqs.chat.runtime.transport.EnrollmentOutcome
 import us.voidpoint.arqs.chat.runtime.transport.EnrollmentResult
 import us.voidpoint.arqs.chat.runtime.transport.TransportConfig
@@ -78,6 +82,8 @@ private class Device(private val network: Network) : AutoCloseable {
     val sink = FakeSink()
     var enrollFailure: TransportFailure? = null
     var enrollments = 0
+    var enrollDetail: String? = null
+    val connection = MutableStateFlow<ConnectionFault?>(null)
 
     private val transport: TransportPort = object : TransportPort by client {
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
@@ -104,7 +110,10 @@ private class Device(private val network: Network) : AutoCloseable {
         boot(fixture.open())
     }
 
-    private fun boot(chat: us.voidpoint.arqs.chat.runtime.storage.ChatStore) {
+    private lateinit var chatStore: ChatStore
+
+    private fun boot(chat: ChatStore) {
+        chatStore = chat
         val vault = CredentialVault(preferences) { vaultKey }
         val e2ee = ChatE2ee(
             ChatE2eeSecurityStore(chat), protector,
@@ -121,7 +130,7 @@ private class Device(private val network: Network) : AutoCloseable {
             dependencies, ChatRuntime(dependencies), vault,
             { origin ->
                 enrollments++
-                enrollFailure?.let { EnrollmentResult.Failed(it, null) } ?: EnrollmentResult.Success(
+                enrollFailure?.let { EnrollmentResult.Failed(it, enrollDetail) } ?: EnrollmentResult.Success(
                     EnrollmentOutcome(
                         NodeIdentity(UUID.randomUUID(), API_KEY, endpoint),
                         TransportConfig(origin, API_KEY, endpoint),
@@ -129,6 +138,7 @@ private class Device(private val network: Network) : AutoCloseable {
                 )
             },
             CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            connection,
         ).also { it.start() }
     }
 
@@ -140,6 +150,9 @@ private class Device(private val network: Network) : AutoCloseable {
     }
 
     suspend fun ready() = await { engine.loaded.value }
+
+    /** What the runtime's deferred ledger records when received data is dropped. */
+    fun dropReceivedData() = DeferredLedger(chatStore, System::currentTimeMillis).refused("0".repeat(64))
 
     fun storedCredentials(): String = preferences.all.values.joinToString()
 
@@ -346,6 +359,33 @@ class RoomChatEngineTest {
         alice.engine.submit(Command.ConfirmRemove(contact, deleteHistory = true)).ok()
         await { alice.engine.conversations.value.isEmpty() }
         assertEquals(1, bob.engine.conversations.value.size)
+    }
+
+    @Test fun aSecureConnectionFailureIsShownAndClears() = runBlocking<Unit> {
+        val alice = device()
+        alice.ready()
+        alice.enrollFailure = TransportFailure.Temporary
+        alice.enrollDetail = ConnectionFault.Insecure.name
+        alice.engine.submit(Command.Initialize("Alice")).ok()
+        await { alice.engine.diagnostics.value.connection == ConnectionProblem.Insecure }
+        assertEquals(EnrollmentStatus.Unreachable, alice.engine.installation.value.enrollment)
+
+        alice.enrollFailure = null
+        alice.engine.submit(Command.RetryEnrollment).ok()
+        await { alice.engine.diagnostics.value.connection == null }
+        alice.connection.value = ConnectionFault.Unreachable
+        await { alice.engine.diagnostics.value.connection == ConnectionProblem.Unreachable }
+    }
+
+    @Test fun droppedDataIsReportedUntilAcknowledged() = runBlocking<Unit> {
+        val alice = device()
+        alice.setUp("Alice")
+        alice.dropReceivedData()
+        await { alice.engine.diagnostics.value.lostMessages == 1 }
+        alice.restart()
+        assertEquals(1, alice.engine.diagnostics.value.lostMessages)
+        alice.engine.submit(Command.AcknowledgeLostMessages).ok()
+        await { alice.engine.diagnostics.value.lostMessages == 0 }
     }
 
     @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {
