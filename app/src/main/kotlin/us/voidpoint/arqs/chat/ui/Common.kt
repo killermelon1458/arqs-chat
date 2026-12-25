@@ -94,12 +94,12 @@ fun Note(text: String) {
 
 @Composable
 fun WideButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Text(text) }
+    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Label(text) }
 }
 
 @Composable
 fun WideOutlinedButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Text(text) }
+    OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Label(text) }
 }
 
 /** Decoded pictures shared by every place that shows one. A stored picture never changes under its reference. */
@@ -150,8 +150,8 @@ fun Confirm(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(text) },
-        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirm) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Label(confirm) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Label("Cancel") } },
     )
 }
 

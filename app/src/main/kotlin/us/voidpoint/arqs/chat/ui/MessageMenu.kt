@@ -91,7 +91,7 @@ fun MessageMenuContent(
                     Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 200.dp)) {
                         actions.forEachIndexed { index, action ->
                             DropdownMenuItem(
-                                { Text(action.label) },
+                                { Label(action.label) },
                                 { onDismiss(); action.run() },
                                 if (index == 0) Modifier.focusRequester(first) else Modifier,
                                 enabled = action.enabled,
@@ -136,6 +136,6 @@ fun MessageInfoDialog(message: Message, onClose: () -> Unit) {
         onDismissRequest = onClose,
         title = { Text("Message info") },
         text = { Column { messageInfo(message).forEach { Text(it) } } },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+        confirmButton = { TextButton(onClick = onClose) { Label("Close") } },
     )
 }

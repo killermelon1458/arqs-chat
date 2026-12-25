@@ -69,7 +69,7 @@ internal fun Notice(text: String, action: String?, onAction: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.errorContainer) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Text(text)
-            action?.let { TextButton(onClick = onAction) { Text(it) } }
+            action?.let { TextButton(onClick = onAction) { Label(it) } }
         }
     }
 }

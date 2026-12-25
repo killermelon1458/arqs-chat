@@ -57,14 +57,14 @@ fun SettingsScreen(model: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Heading("You")
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Display name") })
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Label("Display name") })
             WideOutlinedButton(
                 "Save name", enabled = name.trim() != installation.displayName && nameProblem(name) == null,
             ) { model.submit(Command.SetOwnName(name.trim())) }
             installation.avatar?.let { Avatar(it, installation.displayName.orEmpty(), 72) }
             WideOutlinedButton("Choose picture", onClick = pick)
             if (installation.avatar != null) {
-                TextButton(onClick = { model.submit(Command.SetOwnAvatar(null)) }) { Text("Remove picture") }
+                TextButton(onClick = { model.submit(Command.SetOwnAvatar(null)) }) { Label("Remove picture") }
             }
             Note("Your name is shared with contacts.")
             Note("Your contacts can see this picture. Photo details such as location are removed before it is sent.")
@@ -75,7 +75,7 @@ fun SettingsScreen(model: AppViewModel) {
             Text("Your identity fingerprint")
             SelectionContainer { Text(installation.fingerprint ?: "Unavailable") }
             installation.fingerprint?.let { value ->
-                TextButton(onClick = { copyText(context, "Fingerprint", value) }) { Text("Copy fingerprint") }
+                TextButton(onClick = { copyText(context, "Fingerprint", value) }) { Label("Copy fingerprint") }
             }
 
             HorizontalDivider()
@@ -84,7 +84,7 @@ fun SettingsScreen(model: AppViewModel) {
             val origin = httpsOrigin(server)
             OutlinedTextField(
                 server, { server = it }, Modifier.fillMaxWidth(), singleLine = true, isError = origin == null,
-                label = { Text("Server address") },
+                label = { Label("Server address") },
             )
             WideOutlinedButton("Change server", enabled = origin != null && origin != installation.serverOrigin) {
                 switchTo = origin
@@ -120,7 +120,7 @@ fun SettingsScreen(model: AppViewModel) {
             diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
             if (diagnostics.lostMessages > 0) {
                 Text("Received data lost before it could be read: " + diagnostics.lostMessages)
-                TextButton(onClick = { model.submit(Command.AcknowledgeLostMessages) }) { Text("Dismiss loss record") }
+                TextButton(onClick = { model.submit(Command.AcknowledgeLostMessages) }) { Label("Dismiss loss record") }
             }
             if (diagnostics.waitingMessages > 0) {
                 Text("Received data waiting for a pairing to finish: " + diagnostics.waitingMessages)
@@ -148,9 +148,9 @@ fun SettingsScreen(model: AppViewModel) {
                 TextButton(onClick = {
                     share = false
                     model.submit(Command.ShareAvatar)
-                }) { Text("Share") }
+                }) { Label("Share") }
             },
-            dismissButton = { TextButton(onClick = { share = false }) { Text("Not now") } },
+            dismissButton = { TextButton(onClick = { share = false }) { Label("Not now") } },
         )
     }
 }

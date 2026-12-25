@@ -117,7 +117,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 actions = {
                     IconButton(onClick = { menu = true }, Modifier.size(48.dp)) { Icon(Icons.Default.MoreVert, "Chat options") }
                     DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem({ Text("Contact details") }, {
+                        DropdownMenuItem({ Label("Contact details") }, {
                             menu = false
                             model.navigate(Screen.Contact(screen.contact))
                         })
@@ -131,7 +131,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(reason, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
                         TextButton(onClick = { model.navigate(Screen.Contact(screen.contact)) }) {
-                            Text(if (gate.help == RouteHelp.Unblock) "Unblock" else "Details")
+                            Label(if (gate.help == RouteHelp.Unblock) "Unblock" else "Details")
                         }
                     }
                 }
@@ -196,7 +196,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                 )
                             }
                         }
-                        if (shown.older) item { TextButton(onClick = { pages++ }) { Text("Load older messages") } }
+                        if (shown.older) item { TextButton(onClick = { pages++ }) { Label("Load older messages") } }
                     }
                 }
             }
@@ -206,7 +206,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 ExtendedFloatingActionButton(
                     onClick = { scope.launch { list.animateScrollToItem(0) } },
                     Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                ) { Text(if (unread > 0) "Newest ($unread unread)" else "Newest") }
+                ) { Label(if (unread > 0) "Newest ($unread unread)" else "Newest") }
             }
         }
     }
@@ -371,8 +371,8 @@ fun ComposerBar(
                     Icon(Icons.Default.AttachFile, "Attach a photo or file")
                 }
                 DropdownMenu(choosing, { choosing = false }) {
-                    DropdownMenuItem({ Text("Photo") }, { choosing = false; onAttachPhoto() })
-                    DropdownMenuItem({ Text("File") }, { choosing = false; onAttachFile() })
+                    DropdownMenuItem({ Label("Photo") }, { choosing = false; onAttachPhoto() })
+                    DropdownMenuItem({ Label("File") }, { choosing = false; onAttachFile() })
                 }
             }
             Surface(
@@ -382,7 +382,7 @@ fun ComposerBar(
                 Column {
                     attachment?.let { AttachmentPreview(it, onRemoveAttachment) }
                     TextField(
-                        text, onText, Modifier.fillMaxWidth(), placeholder = { Text("Message") }, maxLines = 6,
+                        text, onText, Modifier.fillMaxWidth(), placeholder = { Label("Message") }, maxLines = 6,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,

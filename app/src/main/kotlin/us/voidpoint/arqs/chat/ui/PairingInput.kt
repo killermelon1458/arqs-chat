@@ -66,7 +66,7 @@ fun rememberPairingInput(model: AppViewModel): PairingInput {
             text = {
                 OutlinedTextField(
                     pasted, { pasted = it.take(AppViewModel.MAX_ARTIFACT_BYTES) }, maxLines = 6,
-                    label = { Text("Pairing data") },
+                    label = { Label("Pairing data") },
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                 )
             },
@@ -80,9 +80,9 @@ fun rememberPairingInput(model: AppViewModel): PairingInput {
                         model.import(value.toByteArray(Charsets.UTF_8), PairingSource.Paste)
                     },
                     enabled = pasted.isNotBlank(),
-                ) { Text("Review") }
+                ) { Label("Review") }
             },
-            dismissButton = { TextButton(onClick = { pasting = false; pasted = "" }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { pasting = false; pasted = "" }) { Label("Cancel") } },
         )
     }
     return PairingInput(

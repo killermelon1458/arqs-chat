@@ -102,7 +102,7 @@ fun DeliverySettings() {
     var instant by remember { mutableStateOf(InstantDelivery.enabled(context)) }
     val request = rememberNotificationRequest()
     if (!allowed) Notice(NOTIFICATIONS_OFF, "Allow notifications", request)
-    TextButton(onClick = { openNotificationSettings(context) }) { Text("Notification settings") }
+    TextButton(onClick = { openNotificationSettings(context) }) { Label("Notification settings") }
     SwitchRow("Instant delivery", instant) {
         instant = it
         InstantDelivery.set(context, it)
@@ -130,8 +130,8 @@ fun DeliveryNotices() {
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text("Turn on instant delivery? $BATTERY_NOTE")
                 Row {
-                    TextButton(onClick = { InstantDelivery.set(context, true); answered = true }) { Text("Turn on") }
-                    TextButton(onClick = { InstantDelivery.set(context, false); answered = true }) { Text("Not now") }
+                    TextButton(onClick = { InstantDelivery.set(context, true); answered = true }) { Label("Turn on") }
+                    TextButton(onClick = { InstantDelivery.set(context, false); answered = true }) { Label("Not now") }
                 }
             }
         }

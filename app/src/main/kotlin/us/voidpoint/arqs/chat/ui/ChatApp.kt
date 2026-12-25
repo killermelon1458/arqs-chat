@@ -17,13 +17,6 @@ fun ChatApp(model: AppViewModel) {
     val installation by model.engine.installation.collectAsStateWithLifecycle()
     ChatTheme(preferences.appearance, preferences.accent) {
         Surface(Modifier.fillMaxSize()) {
-            val snackbar = remember { SnackbarHostState() }
-            LaunchedEffect(model.message) {
-                model.message?.let {
-                    snackbar.showSnackbar(it)
-                    model.message = null
-                }
-            }
             val avatars = remember(model) { avatarCache { model.engine.avatar(it) } }
             CompositionLocalProvider(LocalAvatars provides avatars) {
               Box(Modifier.fillMaxSize()) {
@@ -33,7 +26,12 @@ fun ChatApp(model: AppViewModel) {
                         OnboardingScreen(model, installation)
                     else -> Screens(model)
                 }
-                SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding().imePadding())
+                model.message?.let {
+                    NoticeBar(
+                        it, { model.message = null },
+                        Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding().imePadding(),
+                    )
+                }
               }
             }
         }

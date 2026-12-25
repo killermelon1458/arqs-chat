@@ -52,7 +52,7 @@ fun NewChatScreen(model: AppViewModel) {
             // The engine also reports pairings that outlived the process.
             val stored by model.engine.pendingPairings.collectAsStateWithLifecycle()
             (stored + model.openPairings).distinct().asReversed().forEach { id -> key(id) { ResumeButton(model, id) } }
-            TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced" else "Advanced") }
+            TextButton(onClick = { advanced = !advanced }) { Label(if (advanced) "Hide advanced" else "Advanced") }
             if (advanced) {
                 WideOutlinedButton("Identity-only invitation") { model.startPairing(PairingMode.IdentityOnly) }
                 Note("Verifies identity without creating a link. Messages cannot be sent until a link exists.")
@@ -115,7 +115,7 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
             WideOutlinedButton("Paste response", onClick = input.paste)
             WideOutlinedButton("Import response file", onClick = input.file)
             WideOutlinedButton("Close (keep invitation)") { model.closePairing(view.id) }
-            TextButton(onClick = { model.cancelPairing(view.id) }) { Text("Cancel pairing") }
+            TextButton(onClick = { model.cancelPairing(view.id) }) { Label("Cancel pairing") }
         }
         PairingPanel.Review -> PairingReview(
             view, state.busy,
@@ -259,7 +259,7 @@ fun PairingReview(view: PairingView, busy: Boolean, onApprove: () -> Unit, onDec
             )
         }
         if (fingerprint != null) {
-            TextButton(onClick = { copyText(context, "Fingerprint", fingerprint) }) { Text("Copy fingerprint") }
+            TextButton(onClick = { copyText(context, "Fingerprint", fingerprint) }) { Label("Copy fingerprint") }
         }
         Row(
             Modifier.fillMaxWidth().testTag("trust-warning")
@@ -279,7 +279,7 @@ fun PairingReview(view: PairingView, busy: Boolean, onApprove: () -> Unit, onDec
             onDismissRequest = { explain = false },
             title = { Text("About this fingerprint") },
             text = { Text(TRUST_EXPLANATION, Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { explain = false }) { Text("Close") } },
+            confirmButton = { TextButton(onClick = { explain = false }) { Label("Close") } },
         )
     }
 }
@@ -339,8 +339,8 @@ fun ReplacementDialog(
             }
         },
         confirmButton = {
-            if (target != null) TextButton(onClick = { onConfirm(target.id) }) { Text("Replace pairing") }
+            if (target != null) TextButton(onClick = { onConfirm(target.id) }) { Label("Replace pairing") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Keep existing") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Label("Keep existing") } },
     )
 }

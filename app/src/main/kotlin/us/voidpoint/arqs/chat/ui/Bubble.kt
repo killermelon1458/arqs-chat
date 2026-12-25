@@ -129,7 +129,7 @@ fun MessageBubble(
                 LinearProgressIndicator(Modifier.width(160.dp))
             }
             if (!outgoing && transfer?.phase == TransferPhase.Offered) {
-                TextButton(onClick = onDownload) { Text("Download") }
+                TextButton(onClick = onDownload) { Label("Download") }
             }
             attachmentNote(message)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -145,7 +145,7 @@ fun MessageBubble(
                     ) {
                         DeliveryIcon(status, described = false)
                         Spacer(Modifier.width(4.dp))
-                        Text(status.label)
+                        Label(status.label)
                     }
                     else -> DeliveryIcon(status)
                 }
@@ -166,11 +166,11 @@ fun MessageBubble(
             text = { Text(if (sendAllowed) reason else "$reason Restore the connection before retrying.") },
             confirmButton = {
                 when {
-                    !sendAllowed -> TextButton(onClick = { failure = false; onRepair() }) { Text("Connection details") }
-                    retry -> TextButton(onClick = { failure = false; onRetry() }) { Text("Retry") }
+                    !sendAllowed -> TextButton(onClick = { failure = false; onRepair() }) { Label("Connection details") }
+                    retry -> TextButton(onClick = { failure = false; onRetry() }) { Label("Retry") }
                 }
             },
-            dismissButton = { TextButton(onClick = { failure = false }) { Text("Close") } },
+            dismissButton = { TextButton(onClick = { failure = false }) { Label("Close") } },
         )
     }
 }
@@ -263,8 +263,8 @@ fun BubbleBody(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null)
                     Column {
-                        Text(shortName(attachment.name), maxLines = 3)
-                        Text(formatSize(attachment.size), style = MaterialTheme.typography.labelSmall)
+                        Label(shortName(attachment.name), maxLines = 3)
+                        Label(formatSize(attachment.size), style = MaterialTheme.typography.labelSmall)
                     }
                 }
             } else {
@@ -296,7 +296,7 @@ private fun MessageText(message: Message, selectable: Boolean) {
         contentDescription = (if (outgoing) "You: " else "Received: ") + message.text
     }
     if (!selectable) {
-        Text(shown, described)
+        Label(shown, described)
         return
     }
     SelectionContainer(
@@ -304,7 +304,7 @@ private fun MessageText(message: Message, selectable: Boolean) {
             if (it.hasFocus) selected.value = message.id
             else if (selected.value == message.id) selected.value = null
         },
-    ) { Text(shown, described) }
+    ) { Label(shown, described) }
 }
 
 @Composable
@@ -336,6 +336,6 @@ private fun Quote(reply: Reply, quoted: Quoted?, onJump: (MessageId) -> Unit, ac
             ReplyAvailability.Missing -> "Reply to a message not on this device"
             ReplyAvailability.Deleted -> "Reply to a deleted message"
         }
-        Text(label, style = MaterialTheme.typography.bodySmall)
+        Label(label, style = MaterialTheme.typography.bodySmall)
     }
 }

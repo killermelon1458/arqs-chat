@@ -76,7 +76,7 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
 
     OutlinedTextField(
         nickname, { nickname = it; nicknameError = null }, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text("Nickname on this device") }, isError = nicknameError != null,
+        label = { Label("Nickname on this device") }, isError = nicknameError != null,
         supportingText = nicknameError?.let { message -> { Text(message) } },
     )
     fun saveNickname(value: String?) {
@@ -86,10 +86,10 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
         "Save nickname",
         enabled = nickname.trim() != contact.nickname.orEmpty() && nickname.isNotBlank() && nameProblem(nickname) == null,
     ) { saveNickname(nickname.trim()) }
-    if (contact.nickname != null) TextButton(onClick = { saveNickname(null) }) { Text("Clear nickname") }
+    if (contact.nickname != null) TextButton(onClick = { saveNickname(null) }) { Label("Clear nickname") }
     WideOutlinedButton(if (contact.avatar == null) "Set local picture" else "Change local picture", onClick = pick)
     if (contact.avatar != null) {
-        TextButton(onClick = { model.submit(Command.SetContactAvatar(contact.id, null)) }) { Text("Clear picture") }
+        TextButton(onClick = { model.submit(Command.SetContactAvatar(contact.id, null)) }) { Label("Clear picture") }
     }
     Note("Nickname and picture stay on this device.")
 
@@ -149,9 +149,9 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
                 TextButton(onClick = {
                     dismiss()
                     model.submit(Command.ConfirmRemove(contact.id, deleteHistory)) { model.home() }
-                }) { Text(if (deleteHistory) "Remove and delete history" else "Remove, keep history") }
+                }) { Label(if (deleteHistory) "Remove and delete history" else "Remove, keep history") }
             },
-            dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = dismiss) { Label("Cancel") } },
         )
     }
 }

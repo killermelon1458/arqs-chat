@@ -40,12 +40,12 @@ fun ConversationsScreen(model: AppViewModel) {
                 FilledTonalButton({ model.navigate(Screen.Search) }, Modifier.heightIn(min = 56.dp)) {
                     Icon(Icons.Default.Search, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Search")
+                    Label("Search")
                 }
                 Button({ model.navigate(Screen.NewChat) }, Modifier.heightIn(min = 56.dp)) {
                     Icon(Icons.Default.Add, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("New chat")
+                    Label("New chat")
                 }
             }
         },
@@ -125,7 +125,7 @@ fun SearchScreen(model: AppViewModel) {
         Column(modifier.padding(horizontal = 16.dp)) {
             OutlinedTextField(
                 text, { text = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("Search contacts and messages") },
+                label = { Label("Search contacts and messages") },
             )
             // Contact names are matched here; message text is searched by the engine.
             val contacts = if (text.isBlank()) emptyList() else
@@ -157,7 +157,7 @@ fun SearchScreen(model: AppViewModel) {
                         load is Load.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         load is Load.Failed -> Text(errorText(load.error), color = MaterialTheme.colorScheme.error)
                         load is Load.Data && load.value.next != null && limit < 100 ->
-                            TextButton(onClick = { limit = 100 }) { Text("Show more") }
+                            TextButton(onClick = { limit = 100 }) { Label("Show more") }
                         load is Load.Data && load.value.next != null -> Note("Refine the search to see more results.")
                         load != null && hits.isEmpty() && contacts.isEmpty() -> Text("No results.")
                     }

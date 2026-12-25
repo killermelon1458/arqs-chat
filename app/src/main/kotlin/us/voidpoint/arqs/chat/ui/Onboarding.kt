@@ -65,7 +65,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         Text("ARQS Chat", style = MaterialTheme.typography.headlineMedium)
         Text("Encrypted one-to-one chat with people you pair with yourself.")
         OutlinedTextField(
-            name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Display name (required)") }, singleLine = true,
+            name, { name = it }, Modifier.fillMaxWidth(), label = { Label("Display name (required)") }, singleLine = true,
         )
         picture?.let { (_, preview) ->
             val bitmap = remember(preview) { preview.asImageBitmap() }
@@ -74,7 +74,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         WideOutlinedButton("Choose a picture (optional)", onClick = pick)
         Note("Your contacts can see this picture. Photo details such as location are removed before it is sent.")
         OutlinedTextField(
-            server, { server = it }, Modifier.fillMaxWidth(), label = { Text("Server address") }, singleLine = true,
+            server, { server = it }, Modifier.fillMaxWidth(), label = { Label("Server address") }, singleLine = true,
             isError = origin == null,
             supportingText = { Text(if (origin == null) "Enter an https:// address." else "Public test server by default.") },
         )
