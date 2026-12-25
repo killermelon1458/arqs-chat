@@ -75,3 +75,4 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 - Owner decisions: no shrinking or compressing (product rule); text is held to select and tapped for the menu; photos and files are held for the menu; full-screen photo controls; semantic versions from 0.6.0 (rules in AGENTS.md). C1a is still not approved.
 - Devices: the S21 (`R5CR3050Z7T`, broken screen, Android testing only) may be used for tests. The owner has the tablet (`R52N10VMWAA`): no tests on it until they say so; copying an APK to its Downloads is allowed.
 
+- 0.6.0 (`8ae1950`, tag `v0.6.0`, on `task/FEEDBACK`, not merged until the owner has tried it): 650 offline tests passed with 1 skipped; gestures and photo view checked on the S21 over a fake engine; installed and launched there. APK `/home/malachi/arqs-chat-builds/arqs-chat-0.6.0.apk`. Not yet copied to the tablet (not connected).
