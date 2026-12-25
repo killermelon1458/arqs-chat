@@ -76,3 +76,11 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 - Devices: the S21 (`R5CR3050Z7T`, broken screen, Android testing only) may be used for tests. The owner has the tablet (`R52N10VMWAA`): no tests on it until they say so; copying an APK to its Downloads is allowed.
 
 - 0.6.0 (`8ae1950`, tag `v0.6.0`, on `task/FEEDBACK`, not merged until the owner has tried it): 650 offline tests passed with 1 skipped; gestures and photo view checked on the S21 over a fake engine; installed and launched there. APK `/home/malachi/arqs-chat-builds/arqs-chat-0.6.0.apk`. Not yet copied to the tablet (not connected).
+
+## 2026-12-25: C1a and 0.7.0
+
+- C1a approved by the owner (building on `task/FEEDBACK`). Work is on `task/C1a`, not merged and not independently reviewed.
+- 0.7.0 (`66b8d12`, tag `v0.7.0`): 677 offline tests passed with 1 skipped. S21 and Tab S6 over the live server: 7.4 MB photo, 60 MB with both apps force-stopped mid-transfer, 100 MB, all with matching SHA-256. Test identities deleted.
+- Open in C1a: HEIC checked only on built test files; copyable text (approved, up to 40k tokens) not started.
+- C1b and C2 are not approved.
+- The owner took the tablet. The S21 is restart-confirmed (2026-12-25). An emulator is being set up by another session; use it only once the owner says it is ready (`~/arqs-chat-builds/EMULATOR.md`). Do not run `adb kill-server`.
