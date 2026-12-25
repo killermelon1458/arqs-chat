@@ -140,7 +140,11 @@ data class PairingRecovery(
 class PairingCoordinator(
     private val chatStore: ChatStore,
     private val e2ee: ChatE2ee,
-    private val keyProtector: KeyProtector,
+    /**
+     * Protects session rows only; the identity keeps its own protector. Production passes a
+     * [us.voidpoint.arqs.chat.runtime.security.PairingSessionKeyProtector].
+     */
+    private val sessionKeyProtector: KeyProtector,
     private val clock: PairingClock,
     private val origin: String,
     /** Null until the node is enrolled; identity pairing works without it. */
@@ -157,7 +161,7 @@ class PairingCoordinator(
 
     /** Serialises local read-modify-write operations on sessions. Never held across network calls. */
     private val lock = Any()
-    internal val store: PairingSessionStore = ChatStorePairingSessionStore(chatStore, keyProtector, clock::nowMillis)
+    internal val store: PairingSessionStore = ChatStorePairingSessionStore(chatStore, sessionKeyProtector, clock::nowMillis)
     private val publisher = ContactPublisher(chatStore, clock::nowMillis)
     private val jobs = RoomLifecycleStore(chatStore)
     /** Default invitation lifetime: ten minutes per the pairing specification. */
@@ -2186,6 +2190,42 @@ class PairingCoordinator(
         }
     }
 
+    /**
+     * How many pairings [quarantineLostSessionKey] would set aside now, to show before asking.
+     * Zero means there is nothing to decide.
+     */
+    fun lostSessionKeyPairings(): Admission<Int> = synchronized(lock) {
+        try {
+            Admission.Accepted(store.lostKeyRows())
+        } catch (e: Exception) {
+            Admission.Rejected(toChatError(e))
+        }
+    }
+
+    /**
+     * The user's one explicit decision for every pairing whose session key is confirmed missing or
+     * invalidated. Call only after the user was told how many are affected and what
+     * [LostKeyConsequence] states. Rows are kept and no key is deleted. Nothing calls this
+     * automatically.
+     */
+    fun quarantineLostSessionKey(consequence: LostKeyConsequence): Admission<List<QuarantinedSession>> =
+        synchronized(lock) {
+            try {
+                val relationships = e2ee.relationships().map { it.relationshipId.toHex() }.toSet()
+                val records = store.quarantineLostKey(relationships, clock.nowMillis(), consequence)
+                if (records.isNotEmpty()) {
+                    Admission.Accepted(records)
+                } else {
+                    Admission.Rejected(
+                        transientlyUnreadable()?.let { toChatError(it) }
+                            ?: wrong(ErrorCode.Invalid, "no session key is lost"),
+                    )
+                }
+            } catch (e: Exception) {
+                Admission.Rejected(toChatError(e))
+            }
+        }
+
     fun session(sessionId: SessionId): PairingSession? = store.load(sessionId)
     fun view(sessionId: SessionId): PairingView? = store.load(sessionId)?.toView()
 
@@ -2215,12 +2255,16 @@ class PairingCoordinator(
     private fun toChatError(e: Throwable): ChatError = when (e) {
         is PairingSessionUnreadableException -> when (e.reason) {
             UnreadableSession.Unavailable -> wrong(
-                ErrorCode.KeyUnavailable, "pairing state temporarily unavailable", true,
+                ErrorCode.KeyUnavailable, "pairing state temporarily unavailable", !e.keyMissingConfirmed,
                 if (e.keyMissingConfirmed) NextAction.Review else NextAction.Retry,
             )
             UnreadableSession.KeyRejected, UnreadableSession.Corrupt, UnreadableSession.KeyMissing ->
                 wrong(ErrorCode.StorageUnavailable, "pairing state unreadable", false, NextAction.Review)
         }
+        is PairingSessionKeyException -> wrong(
+            ErrorCode.KeyUnavailable, "pairing key unavailable", !e.resolutionNeeded,
+            if (e.resolutionNeeded) NextAction.Review else NextAction.Retry,
+        )
         is KeyUnavailableException -> if (e.permanent) {
             wrong(ErrorCode.IdentityLost, "identity unavailable", false, NextAction.None)
         } else {

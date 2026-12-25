@@ -11,6 +11,9 @@ import us.voidpoint.arqs.chat.contract.PairingView
 import us.voidpoint.arqs.chat.contract.ReviewHandle
 import us.voidpoint.arqs.chat.contract.Route
 import us.voidpoint.arqs.chat.contract.SessionId
+import us.voidpoint.arqs.chat.runtime.security.PairingSessionKeyProtector
+import us.voidpoint.arqs.chat.runtime.security.SESSION_KEY_ROW_PREFIX
+import us.voidpoint.arqs.chat.runtime.security.SessionKeyState
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.PairingSessionDao
 import us.voidpoint.arqs.chat.runtime.storage.PairingSessionEntity
@@ -78,6 +81,13 @@ class PairingSessionUnreadableException(
 ) : RuntimeException("pairing session unreadable: $reason")
 
 /**
+ * A session could not be saved because its key cannot be used. Never an identity failure.
+ * [resolutionNeeded] means waiting will not help: the user has to review the lost key.
+ */
+class PairingSessionKeyException(val resolutionNeeded: Boolean) :
+    RuntimeException("pairing session key unavailable")
+
+/**
  * The audit record of a permanently unreadable row that the user set aside. The row itself is kept
  * unchanged. What it claimed cannot be known, so everything it could have claimed stays contested:
  * the relationships that existed when it was quarantined, and, for links found only by endpoint
@@ -115,7 +125,8 @@ private const val QUARANTINE = "quarantine:"
 /** Row identifier prefix of missing-key observation records, which share the session table. */
 private const val MISSING = "missing:"
 
-private fun isSessionRow(id: String) = !id.startsWith(QUARANTINE) && !id.startsWith(MISSING)
+private fun isSessionRow(id: String) =
+    !id.startsWith(QUARANTINE) && !id.startsWith(MISSING) && !id.startsWith(SESSION_KEY_ROW_PREFIX)
 
 /**
  * Persistent store for pairing sessions. Implementations must be durable across process restart
@@ -140,6 +151,19 @@ interface PairingSessionStore {
         lostKey: LostKeyConsequence? = null,
     ): QuarantineOutcome
 
+    /** How many pairings [quarantineLostKey] would set aside now. */
+    fun lostKeyRows(): Int
+
+    /**
+     * Sets aside, in one transaction and without changing them, the rows of every session key that
+     * is confirmed missing or invalidated. Empty means nothing qualified and nothing changed.
+     */
+    fun quarantineLostKey(
+        relationshipIds: Set<String>,
+        nowMs: Long,
+        consequence: LostKeyConsequence,
+    ): List<QuarantinedSession>
+
     /** Readable pending sessions. Use [scan] where unreadable rows matter. */
     fun listPending(): List<PairingSession> = scan().sessions.filter { it.isPending() }
 }
@@ -149,6 +173,9 @@ interface PairingSessionStore {
  * Sessions are serialized and encrypted/authenticated with the injected [KeyProtector], using the
  * session id as associated data. No invitation/response artifact or link code is ever stored
  * plaintext.
+ *
+ * With a [PairingSessionKeyProtector] one key covers every row, which adds the replacement of an
+ * unusable key on save and [quarantineLostKey].
  */
 class ChatStorePairingSessionStore(
     private val chatStore: ChatStore,
@@ -158,10 +185,12 @@ class ChatStorePairingSessionStore(
 ) : PairingSessionStore {
     private val dao: PairingSessionDao = chatStore.pairingSessionDao()
     private val json = Json { ignoreUnknownKeys = true }
+    private val sessionKeys = keyProtector as? PairingSessionKeyProtector
 
     override fun save(session: PairingSession) {
-        val payload = protect(session)
         chatStore.inTransaction {
+            // Inside the transaction, which is the only lock on the session key.
+            val payload = protect(session)
             dao.saveSession(PairingSessionEntity(id = session.id.value.toString(), protectedPayload = payload))
             // A session that could be read and saved again is no longer quarantined.
             dao.deleteSession(QUARANTINE + session.id.value)
@@ -239,21 +268,104 @@ class ChatStorePairingSessionStore(
                 }
                 reason = UnreadableSession.KeyMissing
             }
-            val record = QuarantinedSession(
-                rowId = rowId, sessionId = failure.sessionId, reason = reason, quarantinedAtMs = nowMs,
-                contestedRelationshipIds = relationshipIds,
-                contemporarySessionIds = dao.sessions().map { it.id }
-                    .filter { it != rowId && isSessionRow(it) }.toSet(),
-            )
-            // Identifiers only, so the record stays auditable when the protector cannot be used.
-            val payload = buildJsonObject {
-                put("reason", JsonPrimitive(record.reason.name))
-                put("quarantined_at_ms", JsonPrimitive(record.quarantinedAtMs))
-                put("relationships", JsonArray(record.contestedRelationshipIds.map { JsonPrimitive(it) }))
-                put("sessions", JsonArray(record.contemporarySessionIds.map { JsonPrimitive(it) }))
-            }.toString().toByteArray(Charsets.UTF_8)
-            dao.saveSession(PairingSessionEntity(id = QUARANTINE + rowId, protectedPayload = payload))
-            QuarantineOutcome.Quarantined(record)
+            QuarantineOutcome.Quarantined(setAside(rowId, failure.sessionId, reason, relationshipIds, nowMs))
+        }
+    }
+
+    /** Writes the audit record, in the caller's transaction. */
+    private fun setAside(
+        rowId: String,
+        sessionId: SessionId?,
+        reason: UnreadableSession,
+        relationshipIds: Set<String>,
+        nowMs: Long,
+    ): QuarantinedSession {
+        val record = QuarantinedSession(
+            rowId = rowId, sessionId = sessionId, reason = reason, quarantinedAtMs = nowMs,
+            contestedRelationshipIds = relationshipIds,
+            contemporarySessionIds = dao.sessions().map { it.id }
+                .filter { it != rowId && isSessionRow(it) }.toSet(),
+        )
+        // Identifiers only, so the record stays auditable when the protector cannot be used.
+        val payload = buildJsonObject {
+            put("reason", JsonPrimitive(record.reason.name))
+            put("quarantined_at_ms", JsonPrimitive(record.quarantinedAtMs))
+            put("relationships", JsonArray(record.contestedRelationshipIds.map { JsonPrimitive(it) }))
+            put("sessions", JsonArray(record.contemporarySessionIds.map { JsonPrimitive(it) }))
+        }.toString().toByteArray(Charsets.UTF_8)
+        dao.saveSession(PairingSessionEntity(id = QUARANTINE + rowId, protectedPayload = payload))
+        return record
+    }
+
+    // ------------------------------------------------------------------------
+    // One session key for all rows (KEY-R1)
+    // ------------------------------------------------------------------------
+
+    /** Rows with a session identifier that no valid record has set aside. */
+    private fun unquarantinedRows(): List<PairingSessionEntity> {
+        val all = dao.sessions()
+        val setAside = all.filter { it.id.startsWith(QUARANTINE) }.mapNotNull(::record).map { it.rowId }.toSet()
+        return all.filter { isSessionRow(it.id) && sessionIdOf(it.id) != null && it.id !in setAside }
+    }
+
+    private class LostRow(val rowId: String, val sessionId: SessionId?, val reason: UnreadableSession)
+
+    /**
+     * The policy of the bulk action, per key named by the rows. A key qualifies when its rows are
+     * confirmed missing (at least one, the rest confirmed or permanently unreadable), or when it
+     * probes as invalidated and every row is permanently unreadable. A row that reads, or fails in
+     * any other temporary way, disqualifies its key.
+     */
+    private fun lostKeys(keys: PairingSessionKeyProtector): Map<String, List<LostRow>> {
+        // Observed first and in their own transactions, so that a refusal still counts.
+        for (entity in chatStore.inTransaction { unquarantinedRows() }) {
+            try {
+                observe(entity, rowSessionId(entity))
+            } catch (_: PairingSessionUnreadableException) {
+            }
+        }
+        return chatStore.inTransaction {
+            unquarantinedRows().groupBy { keys.aliasOf(it.protectedPayload) }.mapNotNull { (alias, rows) ->
+                if (alias == null) return@mapNotNull null
+                var confirmedMissing = false
+                var allPermanent = true
+                val lost = rows.map { entity ->
+                    val failure = try {
+                        read(entity)
+                        return@mapNotNull null
+                    } catch (e: PairingSessionUnreadableException) {
+                        e
+                    }
+                    var reason = failure.reason
+                    if (reason == UnreadableSession.Unavailable) {
+                        if (!failure.keyNotFound || missing(entity)?.confirmed != true) return@mapNotNull null
+                        confirmedMissing = true
+                        allPermanent = false
+                        reason = UnreadableSession.KeyMissing
+                    }
+                    LostRow(entity.id, failure.sessionId, reason)
+                }
+                val invalidated = allPermanent && keys.probe(alias) == SessionKeyState.Invalidated
+                if (confirmedMissing || invalidated) alias to lost else null
+            }.toMap()
+        }
+    }
+
+    override fun lostKeyRows(): Int = sessionKeys?.let { keys -> lostKeys(keys).values.sumOf { it.size } } ?: 0
+
+    override fun quarantineLostKey(
+        relationshipIds: Set<String>,
+        nowMs: Long,
+        consequence: LostKeyConsequence,
+    ): List<QuarantinedSession> {
+        val keys = sessionKeys ?: return emptyList()
+        return chatStore.inTransaction {
+            val lost = lostKeys(keys)
+            val records = lost.values.flatten()
+                .map { setAside(it.rowId, it.sessionId, it.reason, relationshipIds, nowMs) }
+            // So that setting rows aside does not depend on generating a key working.
+            if (keys.currentAlias() in lost.keys) keys.forgetCurrent()
+            records
         }
     }
 
@@ -336,10 +448,34 @@ class ChatStorePairingSessionStore(
     private fun rowSessionId(entity: PairingSessionEntity): SessionId = sessionIdOf(entity.id)
         ?: throw PairingSessionUnreadableException(null, UnreadableSession.Corrupt, entity.id)
 
+    /** Call inside a transaction. */
     private fun protect(session: PairingSession): ByteArray {
         val plaintext = serializeSession(session).toByteArray(Charsets.UTF_8)
         val associatedData = session.id.value.toString().toByteArray(Charsets.UTF_8)
-        return keyProtector.wrap(plaintext, associatedData)
+        var resolutionNeeded = false
+        return try {
+            sessionKeys?.let { resolutionNeeded = replaceUnusableKey(it) }
+            keyProtector.wrap(plaintext, associatedData)
+        } catch (e: KeyUnavailableException) {
+            // Without the cause: it must not read as a failure of the identity key.
+            throw PairingSessionKeyException(resolutionNeeded)
+        }
+    }
+
+    /**
+     * The policy for replacement without user action: the current key is missing or invalidated and
+     * no unquarantined row names it. Otherwise returns whether only the user can unblock saving.
+     */
+    private fun replaceUnusableKey(keys: PairingSessionKeyProtector): Boolean {
+        val alias = keys.currentAlias() ?: return false
+        val state = keys.probe(alias)
+        if (state != SessionKeyState.Missing && state != SessionKeyState.Invalidated) return false
+        val named = unquarantinedRows().filter { keys.aliasOf(it.protectedPayload) == alias }
+        if (named.isEmpty()) {
+            keys.forgetCurrent()
+            return false
+        }
+        return state == SessionKeyState.Invalidated || named.any { missing(it)?.confirmed == true }
     }
 
     private fun unprotect(payload: ByteArray, sessionId: SessionId): PairingSession {
@@ -617,6 +753,12 @@ class InMemoryPairingSessionStore : PairingSessionStore {
         sessions.remove(sessionId)
     }
     override fun scan(): SessionScan = SessionScan(sessions.values.toList(), emptyList())
+    override fun lostKeyRows(): Int = 0
+    override fun quarantineLostKey(
+        relationshipIds: Set<String>,
+        nowMs: Long,
+        consequence: LostKeyConsequence,
+    ): List<QuarantinedSession> = emptyList()
     override fun quarantine(
         rowId: String,
         relationshipIds: Set<String>,
