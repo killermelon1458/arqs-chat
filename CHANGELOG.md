@@ -1,0 +1,31 @@
+# Changelog
+
+One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
+
+## 0.6.0 (2026-12-25)
+
+- A tap on a text message opens its menu; holding it selects text; links open when tapped.
+- Photos and files are held for the menu. A tapped photo opens full screen with Close, Reply, Save, Info and Delete; another tap hides them and the system bars.
+- Photos get their own bubble, a chosen photo or file waits in the message box, and location data is removed from photos without recompressing them. HEIC, GIF and other formats are no longer converted: they are refused as photos.
+- The held message stays in place behind its menu. Contact pictures line up with their bubbles.
+- Version and commit shown in Settings.
+
+## 0.5.0 (2026-12-25, `85c9a1c`)
+
+- Photo bubbles, attachment preview in the message box, location removal, press-and-hold menu.
+
+## 0.4.0 (2026-12-25, `a3b60e6`)
+
+- Your picture is sent to your contacts.
+
+## 0.3.0 (2026-12-25, `4eed575`)
+
+- Sending and receiving small files and pictures.
+
+## 0.2.0 (2026-12-25, `75e02a8`)
+
+- Fixes from the first device tests.
+
+## 0.1.0 (2026-12-24, `7e4d205`)
+
+- First test build with the real engine: pairing and text messages.
