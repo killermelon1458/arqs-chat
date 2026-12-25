@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.contract.Command
@@ -61,7 +62,13 @@ fun Notices(model: AppViewModel) {
 @Composable
 fun ConnectionNotice(model: AppViewModel) {
     val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
-    diagnostics.connection?.let { Notice(connectionText(it), null) {} }
+    val context = LocalContext.current.applicationContext
+    val details = diagnostics.connectionDetails
+    diagnostics.connection?.let {
+        Notice(connectionText(it), details?.let { "Copy details" }) {
+            copyText(context, "Connection details", connectionDetailsReport(details.orEmpty()))
+        }
+    }
 }
 
 @Composable

@@ -111,6 +111,25 @@ class OutboundRetryTest {
         assertEquals(6, h.transport.submitted.size)
     }
 
+    @Test fun attemptsThatNeverLeftTheDeviceDoNotUseUpTheRetries() {
+        h.transport.failure = TransportFailure.Temporary
+        h.transport.neverSent = true
+        val id = h.send()
+        drain()
+        repeat(30) {
+            h.now += 3 * MINUTE
+            drain()
+        }
+        assertEquals(31, h.transport.submitted.size)
+        assertEquals(0, h.packets(id).single().retryCount)
+        assertEquals(OutboundState.Waiting, h.item(id).state)
+
+        h.transport.failure = null
+        h.now += 3 * MINUTE
+        drain()
+        assertEquals(OutboundState.Sent, h.item(id).state)
+    }
+
     @Test fun jitterStaysWithinTwentyPercent() {
         h.transport.failure = TransportFailure.Temporary
         h.random.value = 0.0

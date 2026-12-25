@@ -397,7 +397,7 @@ class RoomChatEngineTest {
         val alice = device()
         alice.ready()
         alice.enrollFailure = TransportFailure.Temporary
-        alice.enrollDetail = ConnectionFault.Insecure.name
+        alice.enrollDetail = "Insecure\njavax.net.ssl.SSLException"
         alice.engine.submit(Command.Initialize("Alice")).ok()
         await { alice.engine.diagnostics.value.connection == ConnectionProblem.Insecure }
         assertEquals(EnrollmentStatus.Unreachable, alice.engine.installation.value.enrollment)
@@ -405,8 +405,21 @@ class RoomChatEngineTest {
         alice.enrollFailure = null
         alice.engine.submit(Command.RetryEnrollment).ok()
         await { alice.engine.diagnostics.value.connection == null }
-        alice.connection.value = ConnectionFault.Unreachable
+        alice.connection.value = ConnectionFault(ConnectionProblem.Unreachable)
         await { alice.engine.diagnostics.value.connection == ConnectionProblem.Unreachable }
+    }
+
+    @Test fun setupIsRepeatedByItselfUntilTheServerCanBeTalkedTo() = runBlocking<Unit> {
+        val alice = device()
+        alice.enrollFailure = TransportFailure.Temporary
+        alice.enrollDetail = ConnectionProblem.TlsVersion.name
+        alice.engine.setForeground(true)
+        alice.engine.submit(Command.Initialize("Alice")).ok()
+        await { alice.engine.diagnostics.value.connection == ConnectionProblem.TlsVersion }
+
+        alice.enrollFailure = null
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Active }
+        await { alice.engine.diagnostics.value.connection == null }
     }
 
     @Test fun droppedDataIsReportedUntilAcknowledged() = runBlocking<Unit> {

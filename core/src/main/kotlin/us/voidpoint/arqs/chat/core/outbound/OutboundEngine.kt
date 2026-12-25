@@ -62,7 +62,8 @@ class OutboundEngine(
     private val limits = CodecLimits(policy.maxPayloadBytes, 4)
     private val fileSends = ArrayDeque<Long>()
 
-    private class Reservation(val packet: CarrierPacket, val number: Int, val manual: Boolean)
+    /** [counted] says that this attempt was charged to the automatic retry budget. */
+    private class Reservation(val packet: CarrierPacket, val number: Int, val manual: Boolean, val counted: Boolean)
 
     private sealed interface Step {
         data object Done : Step
@@ -738,7 +739,7 @@ class OutboundEngine(
         )
         store.updateItem(updated)
         mark(updated, SendStatus.Sending, null)
-        return Step.Submit(Reservation(PacketRequest.packet(packet), packet.number, manual))
+        return Step.Submit(Reservation(PacketRequest.packet(packet), packet.number, manual, isRetry && !manual))
     }
 
     private fun record(itemId: String, reservation: Reservation, result: TransportResult<SubmissionReceipt>) {
@@ -790,7 +791,11 @@ class OutboundEngine(
             stop(item, error, now)
             return
         }
+        // Nothing left the device, so the attempt is given back and repeated at a short steady interval.
+        val unsent = failure.neverSent && !reservation.manual
+        val spent = if (unsent && reservation.counted) packet.retryCount - 1 else packet.retryCount
         val scheduled = when {
+            unsent -> now + policy.retryDelaysMs[minOf(1, policy.retryDelaysMs.lastIndex)]
             packet.retryCount >= policy.retryDelaysMs.size -> null
             reservation.manual -> packet.nextRetryAtMs
             else -> now + delay(packet.retryCount)
@@ -801,7 +806,7 @@ class OutboundEngine(
             exhaust(item.copy(lastError = error), recorded, now)
             return
         }
-        store.updatePacket(recorded.copy(nextRetryAtMs = next))
+        store.updatePacket(recorded.copy(nextRetryAtMs = next, retryCount = spent))
         val updated = item.copy(
             state = OutboundState.Waiting, nextAttemptAtMs = next, lastError = error, updatedAtMs = now,
         )

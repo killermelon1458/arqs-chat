@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.transport
 
+import us.voidpoint.arqs.chat.contract.ConnectionProblem
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -17,9 +18,12 @@ class ConnectionFaultTest {
 
     @Test fun tlsFailuresAreToldApartAndKnownNotToHaveBeenSent() {
         val handshake = failed(SSLHandshakeException("protocol version"))
-        assertEquals(ConnectionFault.Insecure, connectionFault(handshake))
+        assertEquals(ConnectionProblem.Insecure, connectionFault(handshake, tls13 = true)?.problem)
+        assertEquals("us.voidpoint.arqs.ARQSConnectionError\njavax.net.ssl.SSLHandshakeException: protocol version",
+            connectionFault(handshake, tls13 = true)?.details)
+        assertEquals(ConnectionFault(ConnectionProblem.TlsVersion), connectionFault(handshake, tls13 = false))
         assertTrue(neverSent(handshake))
-        assertEquals(ConnectionFault.Unreachable, connectionFault(failed(ConnectException())))
+        assertEquals(ConnectionFault(ConnectionProblem.Unreachable), connectionFault(failed(ConnectException())))
         assertTrue(neverSent(failed(ConnectException())))
     }
 

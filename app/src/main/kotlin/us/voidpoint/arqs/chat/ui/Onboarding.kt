@@ -78,6 +78,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
             isError = origin == null,
             supportingText = { Text(if (origin == null) "Enter an https:// address." else "Public test server by default.") },
         )
+        ConnectionTest(origin)
         SetupDelivery(instant) { instant = it }
         ConnectionNotice(model)
         installation.error?.let { Text(errorText(it), color = MaterialTheme.colorScheme.error) }

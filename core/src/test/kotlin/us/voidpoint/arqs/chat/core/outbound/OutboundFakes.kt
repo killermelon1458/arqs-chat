@@ -131,13 +131,14 @@ internal class ScriptedTransport(private val now: () -> Long) : TransportPort {
     val submitted = mutableListOf<CarrierPacket>()
     var failure: TransportFailure? = null
     var retryAfter: Long? = null
+    var neverSent = false
     var reportExpiry = true
     var beforeReturn: suspend () -> Unit = {}
 
     override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
         submitted += packet
         beforeReturn()
-        return failure?.let { TransportResult.Failed(it, retryAfter) } ?: TransportResult.Ok(
+        return failure?.let { TransportResult.Failed(it, retryAfter, neverSent) } ?: TransportResult.Ok(
             SubmissionReceipt(
                 Submission.Accepted,
                 if (reportExpiry) Instant.ofEpochMilli(now() + packet.ttlSeconds!! * 1_000L) else null,

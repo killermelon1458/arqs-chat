@@ -6,6 +6,8 @@ import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -149,7 +151,22 @@ class RoomChatEngine(
             launch { connection.collect { isolated { refresh() } } }
             launch { chat.changes("pairing_session").conflate().collect { isolated { refreshPairings() } } }
             launch { chat.changes("quarantine").conflate().collect { isolated { refreshLosses() } } }
+            launch { retryEnrollmentWhileUnconnected() }
             isolated { enrollIfNeeded(explicit = false) }
+        }
+    }
+
+    /** Setup has no poll loop, so it is repeated here until the server can be talked to. */
+    private suspend fun retryEnrollmentWhileUnconnected() {
+        combine(visibleWanted, instantWanted, connection) { visible, instant, fault ->
+            (visible || instant) && fault != null
+        }.distinctUntilChanged().collectLatest { broken ->
+            var wait = 5_000L
+            while (broken) {
+                delay(wait)
+                isolated { enrollIfNeeded(explicit = false) }
+                wait = (wait * 2).coerceAtMost(60_000L)
+            }
         }
     }
 
@@ -692,7 +709,10 @@ class RoomChatEngine(
         val current = chat.transportDao().activeServer()
         if (current?.id != server.id || current.origin != server.origin) return@withLock
         connection.value = (result as? EnrollmentResult.Failed)?.let { failed ->
-            ConnectionFault.entries.firstOrNull { it.name == failed.detail }
+            val name = failed.detail?.substringBefore('\n')
+            ConnectionProblem.entries.firstOrNull { it.name == name }?.let {
+                ConnectionFault(it, failed.detail.orEmpty().substringAfter('\n', "").ifEmpty { null })
+            }
         }
         when (result) {
             is EnrollmentResult.Success -> {
@@ -993,7 +1013,8 @@ class RoomChatEngine(
                 )
             },
             linksLeftBehind = state.recovery?.let { it.retainedLinkIds.size + it.linkMayRemain.size } ?: 0,
-            connection = connection.value?.let { ConnectionProblem.valueOf(it.name) },
+            connection = connection.value?.problem,
+            connectionDetails = connection.value?.details,
             lostKeyPairings = state.lostKeys,
         )
     }

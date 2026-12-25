@@ -242,7 +242,7 @@ private suspend fun enrollImpl(origin: String, nodeName: String?, requireHttps: 
 /** Sanitized enrollment failure detail; never includes bodies, headers or credentials. */
 private fun sanitizeDetail(e: ARQSError): String? = when (e) {
     is ARQSHTTPError -> "HTTP ${e.statusCode}" // no body, headers or credential
-    else -> connectionFault(e)?.name
+    else -> connectionFault(e)?.let { listOfNotNull(it.problem.name, it.details).joinToString("\n") }
 }
 
 private suspend fun <T> attempt(report: (ConnectionFault?) -> Unit, block: suspend () -> T): TransportResult<T> =
@@ -266,7 +266,7 @@ private suspend fun <T> attemptMutating(
         throw e
     } catch (e: ARQSError) {
         report(connectionFault(e))
-        TransportResult.Failed(e.toMutatingFailure())
+        TransportResult.Failed(e.toMutatingFailure(), neverSent = neverSent(e))
     }
 
 private const val OVERSIZE_DETAIL = "packet exceeds max packet bytes"

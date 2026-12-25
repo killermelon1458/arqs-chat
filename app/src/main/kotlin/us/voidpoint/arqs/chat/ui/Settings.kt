@@ -89,6 +89,7 @@ fun SettingsScreen(model: AppViewModel) {
             WideOutlinedButton("Change server", enabled = origin != null && origin != installation.serverOrigin) {
                 switchTo = origin
             }
+            ConnectionTest(origin)
             if (installation.enrollment != EnrollmentStatus.Active) {
                 WideOutlinedButton("Retry enrollment") { model.submit(Command.RetryEnrollment) }
             }
@@ -116,6 +117,11 @@ fun SettingsScreen(model: AppViewModel) {
             Heading("Diagnostics")
             Text("Server connection: " + enrollmentText(diagnostics.enrollment))
             diagnostics.connection?.let { Text(connectionText(it), color = MaterialTheme.colorScheme.error) }
+            diagnostics.connectionDetails?.let { details ->
+                TextButton(onClick = { copyText(context, "Connection details", connectionDetailsReport(details)) }) {
+                    Label("Copy connection details")
+                }
+            }
             Text("Last activity: " + (diagnostics.lastActivity?.toString() ?: "none"))
             diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
             if (diagnostics.lostMessages > 0) {

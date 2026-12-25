@@ -169,7 +169,20 @@ data class SearchPage(val hits: List<SearchHit>, val next: String?)
 data class UnreadablePairing(val rowId: String, val keyLost: Boolean, val canSetAside: Boolean)
 
 /** Why nothing can currently be sent to or received from the server. */
-enum class ConnectionProblem { Unreachable, Insecure }
+enum class ConnectionProblem {
+    Unreachable,
+
+    /** The handshake failed, not over the certificate, and this device has no TLS 1.3. */
+    TlsVersion,
+    CertificateExpired,
+    CertificateNotYetValid,
+    CertificateUntrusted,
+    CertificateWrongName,
+    Certificate,
+
+    /** A secure connection failed for a reason that is not known. */
+    Insecure,
+}
 
 data class Diagnostics(
     val enrollment: EnrollmentStatus,
@@ -183,6 +196,8 @@ data class Diagnostics(
     /** Server links that could not or must not be removed and may remain. */
     val linksLeftBehind: Int = 0,
     val connection: ConnectionProblem? = null,
+    /** Exception types behind an unexplained connection problem, for the user to copy. */
+    val connectionDetails: String? = null,
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
 )

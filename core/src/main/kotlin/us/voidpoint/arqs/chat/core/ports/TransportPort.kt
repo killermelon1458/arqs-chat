@@ -29,7 +29,12 @@ enum class TransportFailure { Invalid, Oversize, Unauthorized, NotFound, Conflic
 
 sealed interface TransportResult<out T> {
     data class Ok<T>(val value: T) : TransportResult<T>
-    data class Failed(val kind: TransportFailure, val retryAfterSeconds: Long? = null) : TransportResult<Nothing>
+    data class Failed(
+        val kind: TransportFailure,
+        val retryAfterSeconds: Long? = null,
+        /** No byte of the request left the device, so the attempt cannot have had an effect. */
+        val neverSent: Boolean = false,
+    ) : TransportResult<Nothing>
 }
 
 /** One client for an enrolled node, with authenticated origin bound at construction. */
