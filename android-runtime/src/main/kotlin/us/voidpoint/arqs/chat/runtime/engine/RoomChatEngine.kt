@@ -380,7 +380,9 @@ class RoomChatEngine(
                 operation()
             }
             is Command.SetOwnName -> runtime.lifecycle.setOwnName(command.name).also { if (it is Admission.Accepted) kick() }
-            is Command.SetOwnAvatar -> runtime.pictures.setOwn(command.avatar)
+            is Command.SetOwnAvatar ->
+                runtime.pictures.setOwn(command.avatar).also { if (it is Admission.Accepted) kick() }
+            Command.ShareAvatar -> runtime.pictures.shareOwn().also { if (it is Admission.Accepted) kick() }
             is Command.SetContactAvatar ->
                 runtime.pictures.setContact(command.contact.value.toString(), command.avatar)
             is Command.UpdatePreferences -> updatePreferences(command.preferences)
@@ -916,6 +918,7 @@ class RoomChatEngine(
             displayName = row?.displayName,
             fingerprint = state.fingerprint.takeIf { identity == IdentityStatus.Available },
             avatar = row?.avatarRef?.let(::AvatarRef),
+            avatarAwaitingConsent = row?.avatarRef != null && !row.shareAvatar,
             serverOrigin = server?.origin,
             error = state.enrollmentError,
         )

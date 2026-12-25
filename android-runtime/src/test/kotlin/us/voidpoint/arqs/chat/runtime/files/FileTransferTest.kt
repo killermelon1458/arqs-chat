@@ -303,9 +303,9 @@ class FileTransferTest {
             bob.runtime.maintain()
             exchange(bob, alice)
         }
-        assertEquals("file1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
+        assertEquals("avatar1,file1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
         // Bob has no name, so its features travel alone and no name appears.
-        assertEquals("file1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
+        assertEquals("avatar1,file1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
         assertEquals("Peer name", alice.chat.installationDao().contact(alice.contactId(bob))!!.peerName)
         val submitted = alice.submitted.size + bob.submitted.size
         repeat(3) {

@@ -8,6 +8,8 @@ sealed interface Command<T> {
     data object ConfirmReset : Command<OperationId>
     data class SetOwnName(val name: String) : Command<Unit>
     data class SetOwnAvatar(val avatar: AvatarInput?) : Command<Unit>
+    /** The one-time confirmation that the current own picture may be sent to contacts. */
+    data object ShareAvatar : Command<Unit>
     data class UpdatePreferences(val preferences: Preferences) : Command<Unit>
     data class SaveDraft(val conversation: ConversationId, val draft: Draft?) : Command<Unit>
     data class MarkShown(

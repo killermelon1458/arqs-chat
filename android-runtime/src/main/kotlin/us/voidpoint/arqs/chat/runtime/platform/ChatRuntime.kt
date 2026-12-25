@@ -1,5 +1,12 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import us.voidpoint.arqs.chat.contract.Admission
+import us.voidpoint.arqs.chat.runtime.storage.Trust
+import us.voidpoint.arqs.chat.runtime.lifecycle.prepareSharedAvatar
+import us.voidpoint.arqs.chat.runtime.lifecycle.SHARED_AVATAR_MAX_BYTES
+import us.voidpoint.arqs.chat.runtime.engine.acceptsAvatar
+import us.voidpoint.arqs.chat.files.FileFrame
+import us.voidpoint.arqs.chat.files.AvatarFrame
 import java.io.File
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
@@ -147,7 +154,6 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     private val workWake = Channel<Unit>(Channel.CONFLATED)
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var maintenanceRequested = true
-    private var picturesSwept = false
 
     /** The latest recovery of approved identities, with the reason of each failure, for the UI. */
     @Volatile var publication: PublicationRecovery? = null
@@ -222,6 +228,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 chat, deps.e2ee, it, nowMs = deps.clock, onPeerTraffic = coordinator::confirmPeer,
                 files = files, storageSpace = deps.storageSpace, limits = deps.fileLimits,
                 onFileRefused = { peer, id, reason -> engine.refuseFile(peer, id, reason) },
+                pictures = pictures,
             )
         }
         val dispatcher = if (acceptor != null) {
@@ -297,10 +304,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             if (established > 0) step(0) { lifecycleEngine.runCleanup() }
             val deferred = step(0) { current.acceptor?.reprocessDeferred()?.accepted ?: 0 }
             step(0) { lifecycleEngine.publishOwnName() }
+            step(0) { publishOwnAvatar() }
             step(Unit) { mergeDelivered() }
             step(Unit) { failStaleFiles() }
             step(Unit) { notifications.publish() }
-            if (!picturesSwept) step(Unit) { pictures.sweep().also { picturesSwept = true } }
+            step(Unit) { pictures.sweep() }
             step(Unit) { files.sweep() }
             MaintenanceReport(allowed, established, revoked, deferred, problems, failed)
         }
@@ -675,6 +683,27 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     }
 
     /** Fails files whose route or contact can no longer carry them, without waiting for a retry. */
+    /** Queues the own picture for every verified, unblocked contact that takes pictures, once per revision. */
+    private suspend fun publishOwnAvatar(): Int {
+        val (own, contacts) = chat.inTransaction { chat.installation() to chat.installationDao().activeContacts() }
+        if (own == null || !own.shareAvatar || own.avatarRevision == 0L) return 0
+        var frame: ByteArray? = null
+        fun build(): ByteArray? = frame ?: run {
+            val content = when (val ref = own.avatarRef) {
+                null -> ByteArray(0) // removed: tell contacts to drop it
+                else -> pictures.file(ref)?.readBytes()?.let { prepareSharedAvatar(it, SHARED_AVATAR_MAX_BYTES) }
+            }
+            content?.let { FileFrame.encodeAvatar(AvatarFrame(own.avatarRevision, it)) }.also { frame = it }
+        }
+        var queued = 0
+        for (contact in contacts) {
+            if (contact.blocked || contact.trust != Trust.Verified || !contact.acceptsAvatar()) continue
+            val conversation = uuid(contact.conversationId) ?: continue
+            if (engine.queueAvatar(conversation, own.avatarRevision, ::build) is Admission.Accepted) queued++
+        }
+        return queued
+    }
+
     private fun failStaleFiles() {
         for (item in chat.outboxDao().unfinishedFiles()) {
             val peer = item.recipientIdentityId ?: continue

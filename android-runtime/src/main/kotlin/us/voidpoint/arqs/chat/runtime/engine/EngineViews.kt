@@ -40,7 +40,7 @@ internal class EngineViews(private val chat: ChatStore) {
                 id = ConversationId(conversationId),
                 contact = ContactId(contactId),
                 title = labels.getValue(contact.id),
-                avatar = contact.avatarRef?.let(::AvatarRef),
+                avatar = (contact.avatarRef ?: contact.receivedAvatarRef)?.let(::AvatarRef),
                 preview = last?.content?.take(PREVIEW_CHARS),
                 updatedAt = Instant.ofEpochMilli(conversation.lastMessageAtMs ?: contact.createdAtMs),
                 unread = conversation.unreadCount,
@@ -69,7 +69,7 @@ internal class EngineViews(private val chat: ChatStore) {
                 conversation = ConversationId(conversation),
                 peerName = contact.peerName,
                 nickname = contact.nickname,
-                avatar = contact.avatarRef?.let(::AvatarRef),
+                avatar = (contact.avatarRef ?: contact.receivedAvatarRef)?.let(::AvatarRef),
                 fingerprint = contact.identityId,
                 trust = Trust.valueOf(contact.trust.name),
                 route = route(contact, contact.id in cleanupContacts(), awaitingRoute),
@@ -203,5 +203,7 @@ internal class EngineViews(private val chat: ChatStore) {
         }
     }
 }
+
+internal fun ContactEntity.acceptsAvatar(): Boolean = features?.split(',')?.contains("avatar1") == true
 
 internal fun ContactEntity.acceptsFiles(): Boolean = features?.split(',')?.contains("file1") == true

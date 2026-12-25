@@ -85,6 +85,7 @@ enum class OutboxKind {
     Message,
     Receipt,
     Profile,
+    Avatar,
 }
 
 enum class OutboxState {

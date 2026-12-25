@@ -76,5 +76,7 @@ val MIGRATION_2_3: Migration = object : Migration(2, 3) {
         db.execSQL("ALTER TABLE `installation` ADD COLUMN `avatarRevision` INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `installation` ADD COLUMN `shareAvatar` INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `contact` ADD COLUMN `receivedAvatarRevision` INTEGER NOT NULL DEFAULT 0")
+        // Contacts learn that this build takes pictures from a new profile revision.
+        db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
     }
 }

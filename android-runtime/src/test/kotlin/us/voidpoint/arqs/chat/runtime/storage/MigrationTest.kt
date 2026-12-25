@@ -91,7 +91,7 @@ class MigrationTest {
         try {
             val chat = ChatStore(database)
             assertEquals("Me", chat.installation()!!.displayName)
-            assertEquals("the profile is sent again", 5, chat.installation()!!.displayNameRevision)
+            assertEquals("the profile is sent again", 6, chat.installation()!!.displayNameRevision)
             val contact = chat.installationDao().contact("c")!!
             assertEquals("Nick", contact.nickname)
             assertNull(contact.features)
