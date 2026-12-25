@@ -31,16 +31,20 @@ The repository and its history are intentionally public; unfinished work, docume
 
 ## Development resource allocation
 
-Choose the executor by expected total delivery cost and risk: implementation effort, coordination, independent review, likely rework, delay, and the consequences of a defect. Free-agent usage is not an objective. Do not require a failed Kilo Auto Free attempt before escalating when task complexity, security/durability sensitivity, prior performance, or review burden already justify a more capable agent.
+Policy set by the owner on 2026-12-25. Claude usage is being conserved.
 
-- Use Kilo Auto Free for narrow, well-specified, low-risk work with local deterministic tests and contained ownership.
-- Use direct Copilot/coordinator implementation for small surgical changes, integration decisions, and work whose shared-interface or repository context makes delegation more expensive than doing it directly.
-- Recommend a capable paid development agent (for example Claude or Codex) early for broad stateful work, security/trust boundaries, durability/recovery, complex dependency integration, or repeated high-cost rework. Keep implementation and required independent review separate.
-- A paid recommendation is not authorization. Do not start a paid agent, incur a charge, or buy credits without explicit owner approval. Prepare a self-contained handoff with the task base/head, ownership, canonical docs, pinned references, existing work, known defects, acceptance gates, and exact validation.
-- Reevaluate when scope, prerequisites, model availability, or evidence changes. Continue independent Ready work while an escalation waits; do not bypass prerequisites or independent-review gates to create work.
+- The coordinator keeps its own usage low: read only what is needed, do not poll or repeat full reviews, and keep reports short. It may make small fixes and integrate work itself when that costs less than delegating.
+- Use Kilo Auto Free as much as possible for implementation, tests, documents and first-pass reviews.
+- **Do not start any Claude or other paid worker, subagent or reviewer without the owner's approval for that specific task.** Ask with the task, why Kilo is not suitable, the expected size, and what happens if it waits. Group requests where possible. A recommendation is not authorization; no additional billing or credits without explicit approval.
+- Do not lower security or durability requirements to suit a cheaper worker. Ask the owner instead. Independent-review gates and prerequisites stay.
 
-Use the [resource-allocation assessment](docs/implementation/resource-allocation.md) for current task recommendations. Respect Gateway's limit of two implementation workers and serialize substantial Gradle builds.
+Use the [resource-allocation assessment](docs/implementation/resource-allocation.md) for current assignments. Serialize substantial Gradle builds.
 
-The coordinator may run an authorized task with `kilo run -m kilo/kilo-auto/free` non-interactively from its assigned worktree. Keep existing Kilo permissions and use the [build environment](docs/implementation/build.md). Make prompts self-contained and keep worker inspection inside the assigned worktree. Pass the approved Maven input to Gradle through the documented environment. Redirect output and record the exit code under a task-specific local log directory outside the repository. Read the completion summary, Git diff and test results. Review and integrate independently.
+### Kilo workers
 
-For the existing Kilo configuration, keep all worker reads and edits in the assigned worktree. Pass the pinned Maven path only as the Gradle `-ParqsMaven="$CHAT_MAVEN"` argument. The coordinator verifies the artifacts. Avoid entering the main checkout from a worker. Bound each invocation with a coordinator-owned shell timeout sized to the assignment and record exit status 124 as a wrapper timeout.
+- Always pass `-m kilo/kilo-auto/free` explicitly. Never use Auto Small, Auto Balanced, Auto Frontier or any other model that could cost money.
+- On failure, wait a few minutes and retry once. If it fails again, report the exact error to the owner and stop trying.
+- Run one Kilo worker at a time. Free use may be limited to about 200 requests an hour; stop if a limit is hit.
+- Give narrow tasks with exact files and tests, in the worker's own worktree. No credentials, private repositories, live server or device access. Check the diff and test results before merging.
+- Run `kilo run` non-interactively from the assigned worktree. Keep existing Kilo permissions and use the [build environment](docs/implementation/build.md). Make prompts self-contained and keep worker reads and edits inside the worktree. Pass the pinned Maven path only as the Gradle `-ParqsMaven="$CHAT_MAVEN"` argument; the coordinator verifies the artifacts. Avoid entering the main checkout from a worker.
+- Bound each invocation with a coordinator-owned shell timeout sized to the assignment, record exit status 124 as a wrapper timeout, and write output and exit code to a task log directory outside the repository.
