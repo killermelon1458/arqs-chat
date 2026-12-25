@@ -31,6 +31,7 @@ Android 8.0 (API 26) is the preferred minimum for V1, matching both library base
 - Existing same-identity contacts resolve to the same conversation. A key change requires full explicit re-verification; no silent replacement or history merge.
 
 ### Daily messaging
+- **Photos and files are never shrunk or compressed** (owner rule, 2026-12-25), and the app does not offer to. What cannot be sent at its own size is refused with the reason; large photos wait for chunked transfer (TACR). Removing a photo's metadata must not re-encode it, so a format that would need re-encoding is not sent as a photo. The one exception is the shared profile picture, which is its own case.
 - Main screen: ARQS Chat heading, conversation list, settings/overflow action, bottom-centered search and New chat controls; conversation rows show contact image/name, latest message or draft, time and unread state.
 - Conversation: back, contact image/name, message bubbles, chronological history, composer/send, reply to a message by logical message UUID, time grouping, readable delivery states. Text works with native partial selection/copy handles on both incoming and outgoing messages; whole-message copy also available. Selection, scrolling and context actions coexist.
 - Persistent drafts, conversation/message search, unread counts, local message deletion, mute per conversation, retry failed message, and meaningful empty/loading/offline/error states. Local deletions do not erase remote copies.
