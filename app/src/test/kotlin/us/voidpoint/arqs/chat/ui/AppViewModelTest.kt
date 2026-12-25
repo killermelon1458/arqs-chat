@@ -142,10 +142,7 @@ class AppViewModelTest {
         advanceUntilIdle()
         val id = (model.screen as Screen.Pairing).session
         val review = model.view(id)
-        model.approve(review)
-        advanceUntilIdle()
-        assertNull(model.pairingState(id).exported)
-        model.pairingState(id).choose(review.review, Verification.InPerson)
+        assertNull("importing never approves", model.pairingState(id).exported)
         model.approve(review)
         advanceUntilIdle()
         assertEquals(PairingStage.Paired, model.view(id).stage)
@@ -162,7 +159,6 @@ class AppViewModelTest {
         advanceUntilIdle()
         val review = model.view(id)
         assertEquals(PairingStage.Response, review.stage)
-        model.pairingState(id).choose(review.review, Verification.TrustedChannel)
         model.approve(review)
         advanceUntilIdle()
         assertEquals(PairingStage.Paired, model.view(id).stage)
@@ -200,21 +196,41 @@ class AppViewModelTest {
         assertEquals(2, recreated.openPairings.size)
         assertTrue(responding in recreated.openPairings)
         assertEquals("Resume review (Fake peer)", resumeLabel(recreated.view(responding)))
-        // Nothing approved is remembered: the choice must be made again.
-        assertNull(recreated.pairingState(responding).method(recreated.view(responding).review))
     }
 
-    @Test fun aChoiceBelongsToTheReviewItWasMadeOn() {
-        val state = PairingUiState()
-        val first = ReviewHandle(UUID(0, 1))
-        val second = ReviewHandle(UUID(0, 2))
-        state.choose(first, Verification.IndependentFingerprint)
-        state.type(first, "abcd")
-        assertNull(state.method(second))
-        assertEquals("", state.typed(second))
-        state.choose(second, Verification.TrustedChannel)
-        assertEquals("", state.typed(second))
-        assertNull(state.method(first))
+    @Test fun successIsAnnouncedOnceAndLeavesTheWaitingScreen() = runTest(dispatcher) {
+        val engine = DemoEngine()
+        val model = AppViewModel(engine)
+        model.import(invitation().copyBytes(), PairingSource.Camera)
+        advanceUntilIdle()
+        val id = (model.screen as Screen.Pairing).session
+        model.pairingSucceeded(listOf(id))
+        assertEquals("Pairing successful", model.message)
+        assertEquals(Screen.Conversations, model.screen)
+        assertTrue(id !in model.openPairings)
+        model.message = null
+        model.pairingSucceeded(listOf(id))
+        assertNull(model.message)
+    }
+
+    @Test fun successDoesNotPullTheUserFromAnotherScreen() = runTest(dispatcher) {
+        val model = AppViewModel(DemoEngine())
+        model.navigate(Screen.Settings)
+        model.pairingSucceeded(listOf(SessionId(UUID(0, 7))))
+        advanceUntilIdle()
+        assertEquals(Screen.Settings, model.screen)
+    }
+
+    @Test fun badPastedDataSaysWhatIsWrong() = runTest(dispatcher) {
+        val base = DemoEngine()
+        val engine = object : ChatEngine by base {
+            override suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId> =
+                Admission.Rejected(ChatError(ErrorCode.Invalid, false, NextAction.Review))
+        }
+        val model = AppViewModel(engine)
+        model.import("half a code".toByteArray(), PairingSource.Paste)
+        advanceUntilIdle()
+        assertTrue(model.message!!.startsWith("That is not ARQS Chat pairing data"))
     }
 
     @Test fun textTypedDuringASendIsKept() = runTest(dispatcher) {

@@ -10,7 +10,6 @@ import us.voidpoint.arqs.chat.contract.PairingView
 import us.voidpoint.arqs.chat.contract.ReviewHandle
 import us.voidpoint.arqs.chat.contract.Route
 import us.voidpoint.arqs.chat.contract.SessionId
-import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.e2ee.InvitationId
 import us.voidpoint.arqs.e2ee.RelationshipId
 import java.time.Instant
@@ -30,6 +29,12 @@ data class ApprovalIntent(
     /** Relationship IDs that existed before this approval; none of them can be its result. */
     val priorRelationshipIds: Set<String>,
 )
+
+/**
+ * Whether the peer has been heard over the approved relationship. Sessions without a value, such as
+ * those saved by earlier builds, are never announced.
+ */
+enum class PeerConfirmation { Awaited, Confirmed, Announced }
 
 /**
  * Durable pairing session. Holds both the contract-facing [PairingView] fields and the internal
@@ -119,8 +124,8 @@ data class PairingSession(
     val contactId: String? = null,
     /** Route-only: the contact's active route row when the session began, if any. */
     val contactRouteId: String? = null,
-    /** How the user chose to trust the peer. Set only by an explicit approval. */
-    val trustMethod: TrustMethod? = null,
+    /** Set at approval of a combined pairing; see [PeerConfirmation]. */
+    val peerConfirmation: PeerConfirmation? = null,
     /** Withdrawn, but the local invitation or owned relationship still has to be released. */
     val trustCleanupPending: Boolean = false,
     /** Route given up, but a link this session may have created still has to be revoked. */
@@ -164,6 +169,9 @@ data class PairingSession(
         remoteCompletionKnown = remoteCompletionKnown,
         displayHint = displayHint,
         error = error,
+        awaitingPeer = peerConfirmation == PeerConfirmation.Awaited && !routeAbandoned,
+        peerConfirmed = peerConfirmation == PeerConfirmation.Confirmed ||
+            peerConfirmation == PeerConfirmation.Announced,
     )
 
     /** Whether this session is still in a pending (non-terminal) stage. */

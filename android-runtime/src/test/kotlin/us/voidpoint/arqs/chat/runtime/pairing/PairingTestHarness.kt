@@ -6,7 +6,6 @@ import us.voidpoint.arqs.chat.contract.Admission
 import us.voidpoint.arqs.chat.contract.PairingBytes
 import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingSource
-import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.security.PairingSessionKeyProtector
@@ -162,7 +161,7 @@ internal class TestParty(
 
     fun approveResult(session: PairingSession, peer: TestParty, replace: String? = null): PairingResult =
         coordinator.approvePairing(
-            session.id, session.review!!, Verification.IndependentFingerprint, peer.identity,
+            session.id, session.review!!,
             replace?.let { us.voidpoint.arqs.chat.contract.ContactId(java.util.UUID.fromString(it)) },
         )
 

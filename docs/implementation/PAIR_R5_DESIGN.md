@@ -121,14 +121,14 @@ Published contact and server row on both sides, unpublished-session recovery, ow
 | # | Decision | Recommendation |
 | --- | --- | --- |
 | 1 | Sealed payload replaces the unsigned route section | Accept |
-| 2 | Keep trust-method selection for repair | Keep (specification requires it) |
+| 2 | Keep trust-method selection for repair | Superseded 2026-12-24: one confirmation, no method (owner feedback A1) |
 | 3 | Responder approves the offer before the link ID exists; offerer approves it in the response | Accept |
 | 4 | Repair response is shown only after networking (differs from I3) | Accept |
 | 5 | Revoke the replaced link | **Option D:** revoke it on promotion (owner, 2026-12-24; replaces the retention amendment) |
 | 6 | Possible orphan link if the response is never imported | Accept; next repair adopts it |
 | 7 | Lifetime and clock skew | 10 minutes and 2 minutes |
 
-Decisions 1, 2, 3, 4, 6 and 7 are approved as recommended (2026-12-24). Decision 5 is option D. `routeOnlyEnabled` stays false until the release gate passes.
+Decisions 1, 3, 4, 6 and 7 are approved as recommended (2026-12-24). Decision 5 is option D. Decision 2 is superseded by the single confirmation. `routeOnlyEnabled` stays false until the release gate passes.
 
 ### Open question
 

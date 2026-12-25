@@ -11,7 +11,6 @@ import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingSource
 import us.voidpoint.arqs.chat.contract.Route
-import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
 import us.voidpoint.arqs.chat.core.inbound.PacketRoute
 import us.voidpoint.arqs.chat.core.lifecycle.LifecycleEngine
@@ -98,8 +97,7 @@ abstract class RepairFixture {
 
     internal fun approveResult(
         party: TestParty, session: PairingSession,
-        verification: Verification = Verification.IndependentFingerprint,
-    ) = party.coordinator.approvePairing(session.id, session.review!!, verification, peerOf(party).identity, null)
+    ) = party.coordinator.approvePairing(session.id, session.review!!, null)
 
     internal fun approve(party: TestParty, session: PairingSession) = approveResult(party, session).ok()
 

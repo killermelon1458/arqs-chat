@@ -196,7 +196,7 @@ class RoomChatEngineTest {
     private suspend fun Device.approve(id: SessionId) {
         val view = pairing(id)
         engine.submit(
-            Command.ApprovePairing(id, view.review!!, Verification.InPerson, null, null),
+            Command.ApprovePairing(id, view.review!!, null),
         ).ok()
     }
 

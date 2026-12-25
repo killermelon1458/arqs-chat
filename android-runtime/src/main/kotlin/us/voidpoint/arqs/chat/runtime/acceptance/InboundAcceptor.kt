@@ -94,6 +94,8 @@ class InboundAcceptor(
     private val ownEndpoint: UUID,
     private val codec: ChatCodec = createChatCodec(),
     private val nowMs: () -> Long = System::currentTimeMillis,
+    /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
+    private val onPeerTraffic: (relationshipId: String) -> Unit = {},
 ) : InboundAcceptance {
 
     private var identityLost = false
@@ -344,7 +346,15 @@ class InboundAcceptor(
             held.accepted(digest)
         }
         // Durably accepted now or earlier, so it can no longer be lost, whatever recovery decides.
-        if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) settle(digest)
+        if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) {
+            settle(digest)
+            try {
+                // Before the server acknowledgement, so an interrupted call is repeated.
+                onPeerTraffic(message.relationshipId.toHex())
+            } catch (_: Exception) {
+                // Only the success notice waits; the next message of this peer reports it.
+            }
+        }
         return when (result.outcome) {
             ReceiveOutcome.ACCEPTED -> InboundDisposition.Release(AckReason.Committed)
             ReceiveOutcome.DUPLICATE -> recoverDuplicate(message, route, inCustody = hold == null)

@@ -140,7 +140,6 @@ data class Diagnostics(
 enum class PairingMode { IdentityOnly, Combined, RouteOnly }
 enum class PairingRole { Initiator, Responder }
 enum class PairingSource { Camera, Paste, File }
-enum class Verification { InPerson, TrustedChannel, IndependentFingerprint }
 enum class PairingStage { Invitation, Review, Response, IdentityOnly, Paired, Expired, Cancelled }
 
 data class PairingView(
@@ -156,6 +155,10 @@ data class PairingView(
     val remoteCompletionKnown: Boolean,
     val displayHint: String? = null,
     val error: ChatError? = null,
+    /** Approved here, and nothing authenticated has been received from the peer yet. */
+    val awaitingPeer: Boolean = false,
+    /** The peer was heard over the approved relationship. */
+    val peerConfirmed: Boolean = false,
 )
 
 class PairingBytes(bytes: ByteArray) {
@@ -185,6 +188,8 @@ interface ChatEngine {
     fun pairing(id: SessionId): Flow<Load<PairingView>>
     /** Unfinished pairings that survived a restart and can be resumed. */
     val pendingPairings: StateFlow<List<SessionId>> get() = NO_PENDING_PAIRINGS
+    /** Pairings that succeeded and have not been announced; see [Command.AcknowledgePairing]. */
+    val confirmedPairings: StateFlow<List<SessionId>> get() = NO_PENDING_PAIRINGS
     suspend fun send(action: SendText): Admission<MessageId>
     suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
     suspend fun exportPairing(id: SessionId): Admission<PairingBytes>

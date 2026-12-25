@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import us.voidpoint.arqs.chat.contract.SessionId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -24,9 +25,9 @@ import us.voidpoint.arqs.chat.contract.SendText
 import us.voidpoint.arqs.chat.contract.PairingBytes
 import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingSource
-import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.chat.core.inbound.PollReport
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.chat.runtime.pairing.PeerConfirmation
 import us.voidpoint.arqs.chat.runtime.pairing.ok
 import us.voidpoint.arqs.chat.runtime.platform.harness.Network
 import us.voidpoint.arqs.chat.runtime.platform.harness.Node
@@ -202,16 +203,41 @@ class ChatRuntimeTest {
         alice.runtime.pairing().prepareRouteOffer(invitation.id).ok()
         val imported = bob.runtime.pairing().importPairing(alice.export(invitation.id), PairingSource.Paste).ok()
         bob.runtime.pairing().approvePairing(
-            imported.id, imported.review!!, Verification.IndependentFingerprint, alice.identity, null,
+            imported.id, imported.review!!, null,
         ).ok()
         val response = alice.runtime.pairing()
             .importPairing(bob.export(imported.id), PairingSource.Paste).ok()
         alice.runtime.pairing().approvePairing(
-            response.id, response.review!!, Verification.IndependentFingerprint, bob.identity, null,
+            response.id, response.review!!, null,
         ).ok()
     }
 
     private fun Node.contacts() = chat.installationDao().activeContacts()
+
+    private fun Node.confirmations() = chat.pairingSessionDao().sessions().mapNotNull { row ->
+        runCatching { runtime.pairing().session(SessionId(java.util.UUID.fromString(row.id))) }.getOrNull()
+            ?.peerConfirmation
+    }
+
+    @Test
+    fun successNeedsAuthenticatedTrafficFromThePeerOnBothSides() = runBlocking {
+        val alice = node()
+        val bob = node()
+        listOf(alice to "Alice", bob to "Bob").forEach { (node, name) ->
+            node.chat.installationDao().updateInstallation(node.chat.installation()!!.copy(displayName = name))
+        }
+        approvedRoutePairing(alice, bob)
+        assertEquals(listOf(PeerConfirmation.Awaited), alice.confirmations())
+        assertEquals(listOf(PeerConfirmation.Awaited), bob.confirmations())
+
+        repeat(3) {
+            bob.runtime.sync()
+            alice.runtime.sync()
+        }
+
+        assertEquals(listOf(PeerConfirmation.Confirmed), alice.confirmations())
+        assertEquals(listOf(PeerConfirmation.Confirmed), bob.confirmations())
+    }
 
     @Test
     fun aCrashBeforePublicationIsRecoveredOnceBeforeRoutesAndDeferredInput() = runBlocking {
@@ -249,7 +275,7 @@ class ChatRuntimeTest {
         val invitation = alice.runtime.pairing().startPairing(PairingMode.IdentityOnly, null).ok()
         val imported = bob.runtime.pairing().importPairing(alice.export(invitation.id), PairingSource.Paste).ok()
         bob.runtime.pairing().approvePairing(
-            imported.id, imported.review!!, Verification.IndependentFingerprint, alice.identity, null,
+            imported.id, imported.review!!, null,
         ).ok()
         val relationship = bob.party.e2ee.relationships().single().relationshipId
         bob.runtime.maintain()
@@ -271,7 +297,7 @@ class ChatRuntimeTest {
 
         val response = alice.runtime.pairing().importPairing(bob.export(imported.id), PairingSource.Paste).ok()
         alice.runtime.pairing().approvePairing(
-            response.id, response.review!!, Verification.IndependentFingerprint, bob.identity, null,
+            response.id, response.review!!, null,
         ).ok()
         alice.restart()
         val first = alice.runtime.maintain()!!
@@ -346,7 +372,7 @@ class ChatRuntimeTest {
         val bytes = (offering.exportPairing(offered.id) as Admission.Accepted<PairingBytes>).value
         val answering = bob.runtime.pairing()
         val review = answering.importPairing(bytes, PairingSource.Camera).ok()
-        answering.approvePairing(review.id, review.review!!, Verification.InPerson, null, null).ok()
+        answering.approvePairing(review.id, review.review!!, null).ok()
 
         bob.restart()
         assertEquals(1, bob.runtime.maintain()!!.routesEstablished)

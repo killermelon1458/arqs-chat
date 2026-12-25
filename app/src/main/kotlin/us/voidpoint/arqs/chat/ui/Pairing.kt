@@ -4,10 +4,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -69,7 +70,7 @@ private fun ResumeButton(model: AppViewModel, id: SessionId) {
 }
 
 fun resumeLabel(view: PairingView): String? {
-    val who = view.displayHint?.let { " ($it)" }.orEmpty()
+    val who = shownName(view.displayHint)?.let { " ($it)" }.orEmpty()
     return when (panel(view, reviewDismissed = false, responseClosed = false)) {
         PairingPanel.Invitation -> "Resume invitation"
         PairingPanel.Review -> "Resume review$who"
@@ -117,9 +118,7 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
             TextButton(onClick = { model.cancelPairing(view.id) }) { Text("Cancel pairing") }
         }
         PairingPanel.Review -> PairingReview(
-            view, state.method(view.review), state.typed(view.review), state.busy,
-            onMethod = { state.choose(view.review, it) },
-            onTyped = { state.type(view.review, it) },
+            view, state.busy,
             onApprove = { model.approve(view) },
             onDecline = {
                 if (view.role == PairingRole.Responder) {
@@ -132,8 +131,14 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
         PairingPanel.ResponseQr -> {
             Heading("Step 2 of 2 · Response")
             Text("Show this response to the person who invited you. They must scan and approve it.")
+            if (view.awaitingPeer) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Waiting for the other device. This closes when it answers; you can also leave.")
+            }
             Artifact(model, view, state, response = true)
-            WideButton("Done") { state.responseClosed = true }
+            WideButton(if (view.awaitingPeer) "Close (finishes in the background)" else "Done") {
+                state.responseClosed = true
+            }
         }
         PairingPanel.Outcome -> {
             RouteStatus(
@@ -233,23 +238,15 @@ private fun Artifact(model: AppViewModel, view: PairingView, state: PairingUiSta
     }
 }
 
-/** Always shows the full fingerprint. Nothing is preselected and nothing approves by itself. */
+/** Always shows the full fingerprint. Nothing approves by itself; the warning adds no step. */
 @Composable
-fun PairingReview(
-    view: PairingView,
-    method: Verification?,
-    typed: String,
-    busy: Boolean,
-    onMethod: (Verification) -> Unit,
-    onTyped: (String) -> Unit,
-    onApprove: () -> Unit,
-    onDecline: () -> Unit,
-) {
+fun PairingReview(view: PairingView, busy: Boolean, onApprove: () -> Unit, onDecline: () -> Unit) {
     val context = LocalContext.current
     val fingerprint = view.fingerprint
+    var explain by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Heading("Review before approving")
-        Text("Name given by the other device (not verified): " + (view.displayHint ?: "none"))
+        shownName(view.displayHint)?.let { Text("Name (not verified): $it") }
         Text("Received by: " + sourceDescription(view.source))
         Text("Full identity fingerprint")
         SelectionContainer {
@@ -264,36 +261,26 @@ fun PairingReview(
         if (fingerprint != null) {
             TextButton(onClick = { copyText(context, "Fingerprint", fingerprint) }) { Text("Copy fingerprint") }
         }
-        Text("How did you make sure this is the intended person?")
-        Column(Modifier.selectableGroup()) {
-            methods(view.source).forEach { option ->
-                Row(
-                    Modifier.fillMaxWidth().testTag("method-" + option.name)
-                        .selectable(selected = method == option, onClick = { onMethod(option) }, role = Role.RadioButton)
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = method == option, onClick = null)
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(methodTitle(option))
-                        Note(methodDescription(option))
-                    }
-                }
-            }
+        Row(
+            Modifier.fillMaxWidth().testTag("trust-warning")
+                .clickable(onClickLabel = "Explain", role = Role.Button) { explain = true }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Info, null, tint = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.width(8.dp))
+            Text(TRUST_WARNING, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        if (method == Verification.IndependentFingerprint) {
-            OutlinedTextField(
-                typed, onTyped, Modifier.fillMaxWidth().testTag("typed-fingerprint"),
-                label = { Text("Fingerprint from your separate source") },
-            )
-        }
-        WideButton("Approve this identity", enabled = !busy && canApprove(view, method, typed), onClick = onApprove)
-        if (view.role == PairingRole.Responder) {
-            WideOutlinedButton("Decline", onClick = onDecline)
-        } else {
-            WideOutlinedButton("Dismiss (keep my invitation)", onClick = onDecline)
-        }
+        WideButton("I trust this fingerprint", enabled = !busy && canApprove(view), onClick = onApprove)
+        WideOutlinedButton("Cancel", onClick = onDecline)
+    }
+    if (explain) {
+        AlertDialog(
+            onDismissRequest = { explain = false },
+            title = { Text("About this fingerprint") },
+            text = { Text(TRUST_EXPLANATION, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { explain = false }) { Text("Close") } },
+        )
     }
 }
 

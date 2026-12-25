@@ -18,7 +18,6 @@ import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingSource
 import us.voidpoint.arqs.chat.contract.PairingStage
 import us.voidpoint.arqs.chat.contract.Route
-import us.voidpoint.arqs.chat.contract.Verification
 import us.voidpoint.arqs.chat.core.inbound.AckReason
 import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
 import us.voidpoint.arqs.chat.core.ports.RouteLink
@@ -96,16 +95,6 @@ class PairingRouteOnlyTest : RepairFixture() {
             assertEquals(RouteState.Active, route(party)!!.status)
         }
         assertTrustUntouched()
-    }
-
-    @Test
-    fun forwardedOfferNeedsAnAuthenticatedChannel() {
-        val wrapper = alice.export(offer())
-        val pasted = bob.import(wrapper, PairingSource.Paste)
-        assertCode(ErrorCode.VerificationRequired, approveResult(bob, pasted, Verification.InPerson))
-        bob.coordinator.declinePairing(pasted.id)
-        val scanned = bob.import(wrapper, PairingSource.Camera)
-        assertTrue(approveResult(bob, scanned, Verification.InPerson) is PairingResult.Ok)
     }
 
     @Test
@@ -192,7 +181,7 @@ class PairingRouteOnlyTest : RepairFixture() {
     }
 
     @Test
-    fun alteredSessionValuesFailAtApprovalUnderEveryMethod() {
+    fun alteredSessionValuesFailAtApproval() {
         val review = bob.import(alice.export(offer()), PairingSource.Camera)
         for (changed in listOf(
             review.copy(offeredEndpoint = UUID.randomUUID().toString()),
@@ -202,10 +191,7 @@ class PairingRouteOnlyTest : RepairFixture() {
             review.copy(wrapperText = offerText(offerPayload(exchange = review.exchangeId))),
         )) {
             bob.coordinator.store.save(changed)
-            for (method in TrustMethod.entries) {
-                val result = bob.coordinator.approvePairing(changed.id, changed.review!!, method, alice.identity, null)
-                assertCode(ErrorCode.PairingMismatch, result)
-            }
+            assertCode(ErrorCode.PairingMismatch, bob.coordinator.approvePairing(changed.id, changed.review!!, null))
         }
         assertEquals(0, bob.transport!!.redeemCalls)
     }
@@ -251,7 +237,7 @@ class PairingRouteOnlyTest : RepairFixture() {
     fun replacementCannotBeSmuggledThroughRepair() {
         val review = bob.import(alice.export(offer()))
         val result = bob.coordinator.approvePairing(
-            review.id, review.review!!, Verification.IndependentFingerprint, alice.identity,
+            review.id, review.review!!,
             ContactId(UUID.fromString(bobContact)),
         )
         assertCode(ErrorCode.PairingMismatch, result)
@@ -303,7 +289,6 @@ class PairingRouteOnlyTest : RepairFixture() {
         bob.coordinator.store.save(
             review.copy(
                 approvalMessageId = approved.approvalMessageId, approvalDigest = approved.approvalDigest,
-                trustMethod = approved.trustMethod,
             ),
         )
         bob.restart()

@@ -73,7 +73,7 @@ fun errorText(error: ChatError): String = when (error.code) {
     ErrorCode.Expired -> "This pairing expired. Start a new one."
     ErrorCode.Cancelled -> "This pairing was cancelled."
     ErrorCode.PairingMismatch -> "This pairing data does not match the current pairing."
-    ErrorCode.VerificationRequired -> "Verification is required and the fingerprint must match exactly."
+    ErrorCode.VerificationRequired -> "Approve the pairing first."
     ErrorCode.ReplacementRequired -> "This person is already a contact. Confirm identity continuity to continue."
     ErrorCode.WrongOrigin -> "This pairing uses a different server."
     ErrorCode.NicknameConflict -> "Another contact already has that nickname."

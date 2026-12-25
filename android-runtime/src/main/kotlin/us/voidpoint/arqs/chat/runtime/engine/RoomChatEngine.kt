@@ -29,6 +29,7 @@ import us.voidpoint.arqs.chat.runtime.pairing.PairingRecovery
 import us.voidpoint.arqs.chat.runtime.pairing.PairingResult
 import us.voidpoint.arqs.chat.runtime.pairing.PairingSession
 import us.voidpoint.arqs.chat.runtime.pairing.PairingSessionUnreadableException
+import us.voidpoint.arqs.chat.runtime.pairing.PeerConfirmation
 import us.voidpoint.arqs.chat.runtime.pairing.PublicationResult
 import us.voidpoint.arqs.chat.runtime.pairing.UnreadableSession
 import us.voidpoint.arqs.chat.runtime.platform.ChatRuntime
@@ -106,12 +107,14 @@ class RoomChatEngine(
     private val diagnosticsState = MutableStateFlow(Diagnostics(EnrollmentStatus.Unconfigured, null, null))
     private val pendingState = MutableStateFlow<List<SessionId>>(emptyList())
     private val loadedState = MutableStateFlow(false)
+    private val confirmedState = MutableStateFlow<List<SessionId>>(emptyList())
 
     override val installation: StateFlow<Installation> = installationState.asStateFlow()
     override val preferences: StateFlow<Preferences> = preferencesState.asStateFlow()
     override val conversations: StateFlow<List<ConversationSummary>> = conversationState.asStateFlow()
     override val diagnostics: StateFlow<Diagnostics> = diagnosticsState.asStateFlow()
     override val pendingPairings: StateFlow<List<SessionId>> = pendingState.asStateFlow()
+    override val confirmedPairings: StateFlow<List<SessionId>> = confirmedState.asStateFlow()
 
     /** False until the stored state has been read; [installation] means nothing before that. */
     val loaded: StateFlow<Boolean> = loadedState.asStateFlow()
@@ -270,6 +273,7 @@ class RoomChatEngine(
             is Command.DiscardPending -> withdraw(command.session) { discardPending(it) }
             is Command.KeepIdentityOnly -> withdraw(command.session) { keepIdentityOnly(it) }
             is Command.ApprovePairing -> approve(command)
+            is Command.AcknowledgePairing -> withdraw(command.session) { markAnnounced(it) }
             is Command.RetryPairingRoute -> retryRoute(command.session)
             is Command.SetNickname ->
                 runtime.lifecycle.setNickname(command.contact.value.toString(), command.name)
@@ -626,9 +630,7 @@ class RoomChatEngine(
         val before = coordinator.session(command.session) ?: return rejected(ErrorCode.Invalid)
         // Without an own endpoint a combined pairing could never be linked.
         if (before.mode == PairingMode.Combined && !enrolled()) return noLink()
-        val result = coordinator.approvePairing(
-            command.session, command.review, command.verification, command.matchedFingerprint, command.replace,
-        )
+        val result = coordinator.approvePairing(command.session, command.review, command.replace)
         if (result is PairingResult.Rejected) return Admission.Rejected(result.error)
         // The contact and conversation exist before any route work.
         val publication = coordinator.publishContact(command.session)
@@ -695,11 +697,10 @@ class RoomChatEngine(
         }
     }
 
-    /** Readable sessions that are unfinished or still wait for their link. Changes nothing. */
+    /** All readable sessions. Changes nothing. */
     private fun sessions(): List<PairingSession> {
         if (chat.installation()?.identityStatus != StoredIdentity.Available) return emptyList()
         val coordinator = runtime.pairing()
-        val now = deps.pairingClock.nowMillis()
         return chat.pairingSessionDao().sessions().mapNotNull { row ->
             val id = uuidOrNull(row.id) ?: return@mapNotNull null
             try {
@@ -707,11 +708,19 @@ class RoomChatEngine(
             } catch (_: PairingSessionUnreadableException) {
                 null // disclosed by [refreshDisclosures]
             }
-        }.filter { it.needsRoute() || it.isPending() && !it.isExpired(now) }
+        }
     }
 
     private fun refreshPairings() {
-        val sessions = sessions()
+        val all = sessions()
+        val now = deps.pairingClock.nowMillis()
+        confirmedState.value = all.filter { it.peerConfirmation == PeerConfirmation.Confirmed }.map { it.id }
+        // A responder can show its response again while the inviter could still answer it.
+        val sessions = all.filter {
+            it.needsRoute() || it.isPending() && !it.isExpired(now) ||
+                it.role == PairingRole.Responder && it.peerConfirmation == PeerConfirmation.Awaited &&
+                !it.routeAbandoned && !it.isExpired(now)
+        }
         pendingState.value = sessions.sortedBy { it.startedAtMs }.map { it.id }
         val awaiting = sessions.filter { it.needsRoute() }.mapNotNullTo(HashSet()) { it.expectedPeerIdentityId }
         local.update { it.copy(awaitingRoute = awaiting) }

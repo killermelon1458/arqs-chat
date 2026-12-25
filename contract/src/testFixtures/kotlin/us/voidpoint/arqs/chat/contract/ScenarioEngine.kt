@@ -129,9 +129,6 @@ class ScenarioEngine(
             when {
                 view?.stage == PairingStage.Cancelled -> rejected(ErrorCode.Cancelled)
                 view?.stage != PairingStage.Review || view.review != command.review -> rejected(ErrorCode.PairingMismatch)
-                command.verification == Verification.IndependentFingerprint &&
-                    (view.fingerprint == null || command.matchedFingerprint != view.fingerprint) ->
-                    rejected(ErrorCode.VerificationRequired)
                 else -> rejected(ErrorCode.Unsupported)
             }
         }
