@@ -3,6 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Shown in Settings. "-dirty" marks a build from uncommitted changes.
+val commit = runCatching {
+    providers.exec {
+        commandLine("git", "describe", "--always", "--dirty", "--abbrev=7", "--exclude=*")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("").ifEmpty { "unknown" }
+
 android {
     namespace = "us.voidpoint.arqs.chat"
     compileSdk = 36
@@ -10,11 +18,16 @@ android {
         applicationId = "us.voidpoint.arqs.chat"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.0.0"
+        // Raise both for every APK given out; see AGENTS.md and CHANGELOG.md.
+        versionCode = 2
+        versionName = "0.6.0"
+        buildConfigField("String", "COMMIT", "\"$commit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -5,6 +5,14 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
@@ -17,6 +25,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntRect
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
@@ -132,6 +141,82 @@ class ChatScreensTest {
         assertEquals(1 to 1, opened to menus)
     }
 
+    // Below API 28: the offline renderer cannot run the selection magnifier.
+    @Config(sdk = [27])
+    @Test fun aTapOnTextOpensTheMenuAndAHoldOnlySelects() {
+        var menus = 0
+        show(false) { MessageBubble(message("Select part of this sentence", false), false, true, {}, {}, {}, { menus++ }) }
+        val text = compose.onNodeWithText("Select part of this sentence", useUnmergedTree = true)
+        text.performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertEquals(0, menus)
+        // The first tap only drops the selection.
+        text.performTouchInput { click() }
+        compose.waitForIdle()
+        assertEquals(0, menus)
+        text.performTouchInput { advanceEventTime(1_000); click() }
+        compose.waitForIdle()
+        assertEquals(1, menus)
+    }
+
+    @Test fun theMenuIsReachableWithoutTouch() {
+        var menus = 0
+        show(false) { MessageBubble(message("hi", false), false, true, {}, {}, {}, { menus++ }) }
+        compose.onNode(hasClickAction() and hasAnyDescendantOrSelf("Received: hi"), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, menus)
+    }
+
+    private fun hasAnyDescendantOrSelf(description: String) =
+        hasContentDescription(description) or hasAnyDescendant(hasContentDescription(description))
+
+    @Test fun aLinkOpensAndDoesNotOpenTheMenu() {
+        var menus = 0
+        val opened = mutableListOf<String>()
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) { opened += uri }
+        }
+        show(false) {
+            CompositionLocalProvider(LocalUriHandler provides handler) {
+                MessageBubble(message("https://example.org/page", false), false, true, {}, {}, {}, { menus++ })
+            }
+        }
+        compose.onNodeWithText("https://example.org/page", useUnmergedTree = true)
+            .performTouchInput { click(centerLeft + Offset(20f, 0f)) }
+        compose.waitForIdle()
+        assertEquals(listOf("https://example.org/page"), opened)
+        assertEquals(0, menus)
+    }
+
+    @Test fun aSingleTapOnAFullScreenPhotoHidesTheControlsWithoutMovingIt() {
+        val photo = picture(400, 300).asImageBitmap()
+        show(false) {
+            var controls by remember { mutableStateOf(true) }
+            PhotoViewerContent(photo, "hills.png", 100, controls, { controls = !controls }, PhotoActions({}, {}, {}, {}), {})
+        }
+        val image = compose.onNodeWithContentDescription("Picture: hills.png")
+        val before = image.getBoundsInRoot()
+        listOf("Reply", "Save", "Info", "Delete from this device").forEach { compose.onNodeWithText(it).assertExists() }
+        shot("viewer")
+        val area = compose.onNodeWithTag("photo")
+        // Neither a double tap nor a drag counts as a tap.
+        area.performTouchInput { doubleClick() }
+        compose.mainClock.advanceTimeBy(1_000)
+        area.performTouchInput { swipeLeft() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithContentDescription("Close").assertExists()
+        area.performTouchInput { doubleClick() }
+        compose.mainClock.advanceTimeBy(1_000)
+        area.performTouchInput { click() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithContentDescription("Close").assertDoesNotExist()
+        compose.onNodeWithText("Reply").assertDoesNotExist()
+        assertEquals(before, image.getBoundsInRoot())
+        area.performTouchInput { click() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithContentDescription("Close").assertExists()
+    }
+
     private fun labels(message: Message, allowed: Boolean = true) =
         messageActions(message, allowed, {}, {}, {}, {}, {}, {}, {}).map { it.label }
 
@@ -152,7 +237,7 @@ class ChatScreensTest {
     @Test fun menu() {
         val held = message("Hold a message to get this menu.", true)
         show(false) {
-            MessageMenuContent(300, true, messageActions(held, true, {}, {}, {}, {}, {}, {}, {}), {}) {
+            MessageMenuContent(IntRect(300, 300, 780, 390), true, messageActions(held, true, {}, {}, {}, {}, {}, {}, {}), {}) {
                 BubbleBody(held, false, null, null, {}, null, {})
             }
         }

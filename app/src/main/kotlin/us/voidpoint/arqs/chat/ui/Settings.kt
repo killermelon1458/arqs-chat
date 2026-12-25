@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import us.voidpoint.arqs.chat.BuildConfig
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.*
 
@@ -124,10 +125,10 @@ fun SettingsScreen(model: AppViewModel) {
             if (diagnostics.waitingMessages > 0) {
                 Text("Received data waiting for a pairing to finish: " + diagnostics.waitingMessages)
             }
-            val version = remember {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            Column {
+                Text("ARQS Chat version ${BuildConfig.VERSION_NAME}")
+                Text("Commit ${BuildConfig.COMMIT}", style = MaterialTheme.typography.labelSmall)
             }
-            Text("ARQS Chat version $version")
             Note("A reachable server does not mean a contact is online.")
         }
     }

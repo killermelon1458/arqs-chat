@@ -66,14 +66,14 @@ class ChatUiTest {
         }
     }
 
-    @Test fun messageActionsOpenByPressingAndHolding() {
+    @Test fun tappingTextOpensMessageActions() {
         var opened = false
         compose.setContent {
             ChatTheme(Appearance.Light, null) {
                 MessageBubble(message("hi", SendStatus.Settled, Evidence.PeerAccepted), false, true, {}, {}, {}, { opened = true })
             }
         }
-        compose.onNodeWithContentDescription("You: hi").performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("You: hi").performTouchInput { click() }
         assertTrue(opened)
         compose.onNodeWithContentDescription("Delivered").assertExists()
     }

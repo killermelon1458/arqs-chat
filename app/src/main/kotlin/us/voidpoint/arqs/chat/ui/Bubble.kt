@@ -2,6 +2,22 @@ package us.voidpoint.arqs.chat.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -23,6 +39,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -34,6 +52,9 @@ private val PICTURE = 32.dp
 private val SLOT = 38.dp
 private val PHOTO_WIDTH = 260.dp
 private val PHOTO_HEIGHT = 320.dp
+
+/** The message whose text currently holds the selection, so that a tap elsewhere only clears it. */
+val LocalSelectedText = compositionLocalOf<MutableState<MessageId?>> { mutableStateOf(null) }
 
 /** Distinct per message, so that a screen reader does not list identical actions. */
 fun actionsLabel(message: Message): String {
@@ -48,7 +69,8 @@ class Quoted(val thumbnail: ImageBitmap)
 
 /**
  * One message. The sender's picture sits beside the bubble; time and marks go below both and do not
- * move it. Press and hold opens the actions; [onMenu] gets the bubble's top on screen.
+ * move it. A tap on text opens the actions and holding it selects text; a photo or file is held for
+ * the actions and a photo is tapped to open it. [onMenu] gets where the bubble is on screen.
  */
 @Composable
 fun MessageBubble(
@@ -58,7 +80,7 @@ fun MessageBubble(
     onRetry: () -> Unit,
     onRepair: () -> Unit,
     onJump: (MessageId) -> Unit,
-    onMenu: (Int) -> Unit,
+    onMenu: (IntRect) -> Unit,
     picture: PictureSlot = PictureSlot.None,
     avatar: AvatarRef? = null,
     name: String = "",
@@ -153,36 +175,59 @@ fun BubbleBody(
     photo: ImageBitmap?,
     quoted: Quoted?,
     onJump: (MessageId) -> Unit,
-    onMenu: ((Int) -> Unit)?,
+    onMenu: ((IntRect) -> Unit)?,
     onOpenPhoto: () -> Unit,
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val haptic = LocalHapticFeedback.current
     val view = LocalView.current
-    var top by remember { mutableIntStateOf(0) }
+    val focus = LocalFocusManager.current
+    val selected = LocalSelectedText.current
+    val interaction = remember { MutableInteractionSource() }
+    var bounds by remember { mutableStateOf(IntRect.Zero) }
     val open = {
         if (onMenu != null) {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             val location = IntArray(2)
             view.getLocationOnScreen(location)
-            onMenu(location[1] + top)
+            onMenu(bounds.translate(location[0], location[1]))
         }
     }
-    val press = if (onMenu == null) Modifier else Modifier
-        .onGloballyPositioned { top = it.positionInWindow().y.toInt() }
-        .onPreviewKeyEvent {
-            val menuKey = it.key == Key.Menu || (it.isShiftPressed && it.key == Key.F10) ||
-                (photo == null && (it.key == Key.Enter || it.key == Key.DirectionCenter))
-            if (menuKey && it.type == KeyEventType.KeyUp) open()
-            menuKey
-        }
-        .combinedClickable(
+    val hold = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        open()
+    }
+    val text = message.attachment == null
+    fun menuKey(event: KeyEvent): Boolean {
+        val pressed = event.key == Key.Menu || (event.isShiftPressed && event.key == Key.F10) ||
+            (photo == null && (event.key == Key.Enter || event.key == Key.DirectionCenter))
+        if (pressed && event.type == KeyEventType.KeyUp) open()
+        return pressed
+    }
+    val placed = if (onMenu == null) Modifier else Modifier
+        .onGloballyPositioned { bounds = IntRect(it.positionInWindow().round(), it.size) }
+        .onPreviewKeyEvent(::menuKey)
+    val press = when {
+        onMenu == null -> Modifier
+        // Not clickable(): holding must be left to text selection, without opening the menu on release.
+        text -> placed
+            .pointerInput(message.id) {
+                detectTapGestures(onLongPress = {}, onTap = {
+                    if (selected.value != null) focus.clearFocus() else open()
+                })
+            }
+            .indication(interaction, LocalIndication.current)
+            .focusable(interactionSource = interaction)
+            .semantics(mergeDescendants = true) {
+                onClick(label = actionsLabel(message)) { open(); true }
+            }
+        else -> placed.combinedClickable(
             onClickLabel = if (photo != null) "Open photo" else null,
             onLongClickLabel = actionsLabel(message),
-            onLongClick = open,
+            onLongClick = hold,
             onClick = { if (photo != null) onOpenPhoto() },
         )
-    val reply: (@Composable () -> Unit)? = message.reply?.let { { Quote(it, quoted, onJump, onMenu != null, open) } }
+    }
+    val reply: (@Composable () -> Unit)? = message.reply?.let { { Quote(it, quoted, onJump, onMenu != null, hold) } }
     if (photo != null) {
         Column(horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
             reply?.let {
@@ -214,13 +259,43 @@ fun BubbleBody(
                     }
                 }
             } else {
-                Text(
-                    message.text,
-                    Modifier.semantics { contentDescription = (if (outgoing) "You: " else "Received: ") + message.text },
-                )
+                MessageText(message, selectable = onMenu != null)
             }
         }
     }
+}
+
+@Composable
+private fun MessageText(message: Message, selectable: Boolean) {
+    val outgoing = message.direction == Direction.Outgoing
+    val selected = LocalSelectedText.current
+    val uri = LocalUriHandler.current
+    val linkStyle = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))
+    val links = remember(message.text) { webLinks(message.text) }
+    val shown = buildAnnotatedString {
+        append(message.text)
+        links.forEach { link ->
+            if (selectable) addLink(
+                LinkAnnotation.Url(link.url, linkStyle) { runCatching { uri.openUri(link.url) } },
+                link.start, link.end,
+            )
+            else addStyle(linkStyle.style!!, link.start, link.end)
+        }
+    }
+    // A description would hide the links from a screen reader.
+    val described = if (links.isNotEmpty()) Modifier else Modifier.semantics {
+        contentDescription = (if (outgoing) "You: " else "Received: ") + message.text
+    }
+    if (!selectable) {
+        Text(shown, described)
+        return
+    }
+    SelectionContainer(
+        Modifier.onFocusChanged {
+            if (it.hasFocus) selected.value = message.id
+            else if (selected.value == message.id) selected.value = null
+        },
+    ) { Text(shown, described) }
 }
 
 @Composable

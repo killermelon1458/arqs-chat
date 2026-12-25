@@ -1,6 +1,24 @@
 package us.voidpoint.arqs.chat.ui
 
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -52,33 +70,84 @@ fun rememberPhoto(model: AppViewModel, conversation: ConversationId, message: Me
     return photo
 }
 
-/** Full screen with pinch and double-tap zoom; name, size and Save are here, not in the chat. */
+class PhotoActions(val onReply: () -> Unit, val onSave: () -> Unit, val onInfo: () -> Unit, val onDelete: () -> Unit)
+
+/** A full screen window of its own: Back closes it and the chat behind stays where it was. */
 @Composable
-fun PhotoViewer(model: AppViewModel, conversation: ConversationId, message: Message, onSave: () -> Unit, onClose: () -> Unit) {
+fun PhotoViewer(
+    model: AppViewModel,
+    conversation: ConversationId,
+    message: Message,
+    actions: PhotoActions,
+    onClose: () -> Unit,
+) {
     val attachment = message.attachment ?: return
     val full by produceState<ImageBitmap?>(null, messageKey(message)) {
         value = model.engine.fileBytes(conversation, message.id, message.direction)?.let { decodeImage(it, 4096) }
     }
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
-        PhotoViewerContent(full, attachment.name, attachment.size, onSave, onClose)
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        var shown by rememberSaveable { mutableStateOf(true) }
+        val exploring = rememberTouchExploration()
+        val visible = shown || exploring
+        val view = LocalView.current
+        SideEffect {
+            val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            if (Build.VERSION.SDK_INT >= 28) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            val bars = WindowCompat.getInsetsController(window, view)
+            bars.isAppearanceLightStatusBars = false
+            bars.isAppearanceLightNavigationBars = false
+            if (visible) bars.show(WindowInsetsCompat.Type.systemBars())
+            else bars.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        PhotoViewerContent(
+            full, attachment.name, attachment.size, visible, { if (!exploring) shown = !shown }, actions, onClose,
+        )
     }
 }
 
+/** Whether a screen reader is exploring by touch; the controls then stay. */
 @Composable
-fun PhotoViewerContent(photo: ImageBitmap?, name: String, size: Long, onSave: () -> Unit, onClose: () -> Unit) {
+private fun rememberTouchExploration(): Boolean {
+    val context = LocalContext.current
+    val manager = remember { context.getSystemService(AccessibilityManager::class.java) }
+    var exploring by remember { mutableStateOf(manager.isTouchExplorationEnabled) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { exploring = it }
+        manager.addTouchExplorationStateChangeListener(listener)
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return exploring
+}
+
+/**
+ * The photo always fills the window. The controls lie on top of it, on a dark ground so that they
+ * can be read over any picture, and showing or hiding them therefore does not move it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PhotoViewerContent(
+    photo: ImageBitmap?,
+    name: String,
+    size: Long,
+    controls: Boolean,
+    onTap: () -> Unit,
+    actions: PhotoActions,
+    onClose: () -> Unit,
+) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    Column(Modifier.fillMaxSize().background(Color.Black)) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(shortName(name), color = Color.White, maxLines = 2)
-                Text(formatSize(size), color = Color.White, style = MaterialTheme.typography.labelSmall)
-            }
-            TextButton(onClick = onSave) { Text("Save", color = Color.White) }
-        }
+    val tap by rememberUpdatedState(onTap)
+    val scrim = Color.Black.copy(alpha = 0.65f)
+    // The same space whether or not the bars are hidden, so the controls do not jump.
+    val insets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
-            Modifier.weight(1f).fillMaxWidth().clipToBounds()
+            Modifier.fillMaxSize().clipToBounds().testTag("photo")
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         scale = (scale * zoom).coerceIn(1f, 8f)
@@ -89,11 +158,15 @@ fun PhotoViewerContent(photo: ImageBitmap?, name: String, size: Long, onSave: ()
                         )
                     }
                 }
+                // Cancelled by a drag or a pinch, which the detector above consumes.
                 .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = {
-                        scale = if (scale > 1f) 1f else 3f
-                        offset = Offset.Zero
-                    })
+                    detectTapGestures(
+                        onTap = { tap() },
+                        onDoubleTap = {
+                            scale = if (scale > 1f) 1f else 3f
+                            offset = Offset.Zero
+                        },
+                    )
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -109,5 +182,38 @@ fun PhotoViewerContent(photo: ImageBitmap?, name: String, size: Long, onSave: ()
                 contentScale = ContentScale.Fit,
             )
         }
+        if (!controls) return@Box
+        Row(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().background(scrim)
+                .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(shortName(name), color = Color.White, maxLines = 2)
+                Text(formatSize(size), color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Row(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(scrim)
+                .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
+        ) {
+            Control("Reply", Icons.AutoMirrored.Filled.Reply, actions.onReply)
+            Control("Save", Icons.Default.Download, actions.onSave)
+            Control("Info", Icons.Default.Info, actions.onInfo)
+            Control("Delete from this device", Icons.Default.Delete, actions.onDelete)
+        }
+    }
+}
+
+@Composable
+private fun RowScope.Control(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Column(
+        Modifier.weight(1f).clickable(role = Role.Button, onClick = onClick).heightIn(min = 56.dp).padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, tint = Color.White)
+        Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
     }
 }

@@ -1,19 +1,13 @@
 package us.voidpoint.arqs.chat.ui
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -35,42 +29,17 @@ class PendingAttachment(
 
 /** A photo to clean may be much larger than what can be sent, but not unbounded. */
 private const val MAX_PHOTO_SOURCE = 48 * 1024 * 1024
-private const val REENCODE_QUALITY = 95
 
 /** A photo without its location, or null when that could not be done. The source is not changed. */
 class CleanedPhoto(val bytes: ByteArray, val name: String, val mediaType: String)
 
 /**
- * JPEG, PNG and WebP keep their pixels and lose their metadata. Anything else that decodes is
- * encoded again. A damaged file of a known format is refused, never sent as it is.
+ * JPEG, PNG and WebP keep their pixels and lose their metadata. Nothing is ever compressed again
+ * (product rule), so any other format, and any damaged file, is refused.
  */
 fun cleanPhoto(source: ByteArray, name: String, mediaType: String): CleanedPhoto? = runCatching {
-    if (looksLikeImage(source)) {
-        PhotoCleaner.clean(source)?.let { CleanedPhoto(it, name, mediaType) }
-    } else {
-        reencode(source, name)
-    }
+    PhotoCleaner.clean(source)?.let { CleanedPhoto(it, name, mediaType) }
 }.getOrNull() // includes running out of memory
-
-private fun reencode(source: ByteArray, name: String): CleanedPhoto? {
-    val bitmap = if (Build.VERSION.SDK_INT >= 28) {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(source))) { decoder, info, _ ->
-            require(imageBoundsAllowed(info.size.width, info.size.height))
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        }
-    } else {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
-        if (!imageBoundsAllowed(bounds.outWidth, bounds.outHeight)) return null
-        BitmapFactory.decodeByteArray(source, 0, source.size) ?: return null
-    }
-    val format = if (bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-    val out = ByteArrayOutputStream()
-    if (!bitmap.compress(format, REENCODE_QUALITY, out)) return null
-    val (extension, type) =
-        if (format == Bitmap.CompressFormat.PNG) "png" to "image/png" else "jpg" to "image/jpeg"
-    return CleanedPhoto(out.toByteArray(), "${name.substringBeforeLast('.').ifEmpty { "photo" }}.$extension", type)
-}
 
 private fun describe(context: Context, uri: Uri): Pair<String, Long?> = context.contentResolver.query(
     uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null,
@@ -113,7 +82,11 @@ private suspend fun attach(model: AppViewModel, context: Context, conversation: 
         val data = source.getOrNull()
             ?: return finish(null, if (source.isFailure) "That photo could not be read." else "That photo is too large to prepare.")
         val cleaned = withContext(Dispatchers.Default) { cleanPhoto(data, name, type) }
-            ?: return finish(null, "The location could not be removed from this photo, so it cannot be sent.")
+            ?: return finish(
+                null,
+                if (looksLikeImage(data)) "The location could not be removed from this photo, so it cannot be sent."
+                else "Only JPEG, PNG and WebP photos can be sent as photos. Photos are never recompressed.",
+            )
         bytes = cleaned.bytes
         name = cleaned.name
         type = cleaned.mediaType

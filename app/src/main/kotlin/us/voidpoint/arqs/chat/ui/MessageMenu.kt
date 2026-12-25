@@ -13,7 +13,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -52,20 +54,20 @@ fun messageActions(
  */
 @Composable
 fun MessageMenu(
-    top: Int,
+    anchor: IntRect,
     outgoing: Boolean,
     actions: List<MessageAction>,
     onDismiss: () -> Unit,
     bubble: @Composable () -> Unit,
 ) {
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        MessageMenuContent(top, outgoing, actions, onDismiss, bubble)
+        MessageMenuContent(anchor, outgoing, actions, onDismiss, bubble)
     }
 }
 
 @Composable
 fun MessageMenuContent(
-    top: Int,
+    anchor: IntRect,
     outgoing: Boolean,
     actions: List<MessageAction>,
     onDismiss: () -> Unit,
@@ -78,11 +80,13 @@ fun MessageMenuContent(
             .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close menu", onClick = onDismiss),
         content = {
             Column(
-                Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+                Modifier.verticalScroll(rememberScrollState()),
                 horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(Modifier.heightIn(max = 240.dp).clipToBounds()) { bubble() }
+                // The bubble keeps the width it had, so that its text does not wrap differently.
+                val width = with(LocalDensity.current) { anchor.width.toDp() }
+                Box(Modifier.width(width).heightIn(max = 240.dp).clipToBounds()) { bubble() }
                 Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 3.dp, shadowElevation = 3.dp) {
                     Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 200.dp)) {
                         actions.forEachIndexed { index, action ->
@@ -102,8 +106,12 @@ fun MessageMenuContent(
         layout(constraints.maxWidth, constraints.maxHeight) {
             val location = IntArray(2)
             view.getLocationOnScreen(location)
-            val y = (top - location[1]).coerceIn(0, maxOf(0, constraints.maxHeight - content.height))
-            content.place(if (outgoing) constraints.maxWidth - content.width else 0, y)
+            val x = (if (outgoing) anchor.right - content.width else anchor.left) - location[0]
+            val y = anchor.top - location[1]
+            content.place(
+                x.coerceIn(0, maxOf(0, constraints.maxWidth - content.width)),
+                y.coerceIn(0, maxOf(0, constraints.maxHeight - content.height)),
+            )
         }
     }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }

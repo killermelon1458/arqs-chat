@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -62,10 +63,11 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<MessageId?>(null) }
     var menu by remember { mutableStateOf(false) }
-    // The held message and where its bubble was.
-    var held by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    // The message whose menu is open and where its bubble was.
+    var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var viewing by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedText = remember { mutableStateOf<MessageId?>(null) }
     val context = LocalContext.current
     // Saved as a string so that a finished jump is not repeated after rotation.
     var jumpTo by rememberSaveable { mutableStateOf(screen.target?.value?.toString()) }
@@ -166,33 +168,35 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 if (shown.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (!shown.loading && shown.messages.isEmpty()) Text("No messages yet.", Modifier.padding(16.dp))
                 // Composed only once loaded, so that an empty list cannot discard the restored scroll position.
-                if (!shown.loading) LazyColumn(
-                    Modifier.fillMaxSize().testTag("history"), state = list, reverseLayout = true,
-                ) {
-                    itemsIndexed(shown.messages, key = { _, it -> messageKey(it) }) { index, message ->
-                        val older = shown.messages.getOrNull(index + 1)
-                        Column {
-                            if (startsDay(older?.timestamp, message.timestamp)) DaySeparator(message.timestamp)
-                            val outgoing = message.direction == Direction.Outgoing
-                            val key = messageKey(message)
-                            MessageBubble(
-                                message,
-                                picture = pictureSlot(shown.messages, index, installation.avatar != null),
-                                avatar = if (outgoing) installation.avatar else summary?.avatar ?: view?.avatar,
-                                name = if (outgoing) installation.displayName.orEmpty() else title,
-                                highlighted = highlighted == message.id.value.toString(),
-                                sendAllowed = gate.allowed,
-                                onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
-                                onRepair = { model.navigate(Screen.Contact(screen.contact)) },
-                                onJump = { jumpTo = it.value.toString() },
-                                onMenu = { held = key to it },
-                                photo = rememberPhoto(model, screen.id, message),
-                                quoted = quotedPhoto(model, screen.id, shown.messages, message),
-                                onOpenPhoto = { viewing = key },
-                            )
+                CompositionLocalProvider(LocalSelectedText provides selectedText) {
+                    if (!shown.loading) LazyColumn(
+                        Modifier.fillMaxSize().testTag("history"), state = list, reverseLayout = true,
+                    ) {
+                        itemsIndexed(shown.messages, key = { _, it -> messageKey(it) }) { index, message ->
+                            val older = shown.messages.getOrNull(index + 1)
+                            Column {
+                                if (startsDay(older?.timestamp, message.timestamp)) DaySeparator(message.timestamp)
+                                val outgoing = message.direction == Direction.Outgoing
+                                val key = messageKey(message)
+                                MessageBubble(
+                                    message,
+                                    picture = pictureSlot(shown.messages, index, installation.avatar != null),
+                                    avatar = if (outgoing) installation.avatar else summary?.avatar ?: view?.avatar,
+                                    name = if (outgoing) installation.displayName.orEmpty() else title,
+                                    highlighted = highlighted == message.id.value.toString(),
+                                    sendAllowed = gate.allowed,
+                                    onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
+                                    onRepair = { model.navigate(Screen.Contact(screen.contact)) },
+                                    onJump = { jumpTo = it.value.toString() },
+                                    onMenu = { held = key to it },
+                                    photo = rememberPhoto(model, screen.id, message),
+                                    quoted = quotedPhoto(model, screen.id, shown.messages, message),
+                                    onOpenPhoto = { viewing = key },
+                                )
+                            }
                         }
+                        if (shown.older) item { TextButton(onClick = { pages++ }) { Text("Load older messages") } }
                     }
-                    if (shown.older) item { TextButton(onClick = { pages++ }) { Text("Load older messages") } }
                 }
             }
             val reviewing by remember { derivedStateOf { list.firstVisibleItemIndex > 1 } }
@@ -206,11 +210,11 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
         }
     }
     fun find(key: String?) = shown.messages.find { messageKey(it) == key }
-    held?.let { (key, top) ->
+    held?.let { (key, anchor) ->
         val message = find(key) ?: return@let
         val outgoing = message.direction == Direction.Outgoing
         MessageMenu(
-            top, outgoing,
+            anchor, outgoing,
             messageActions(
                 message, gate.allowed,
                 onReply = { model.edit(screen.id, composer.text, message.id) },
@@ -233,7 +237,17 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
         }
     }
     find(info)?.let { MessageInfoDialog(it) { info = null } }
-    find(viewing)?.let { PhotoViewer(model, screen.id, it, { save(it) }, { viewing = null }) }
+    find(viewing)?.let { message ->
+        PhotoViewer(
+            model, screen.id, message,
+            PhotoActions(
+                onReply = { viewing = null; model.edit(screen.id, composer.text, message.id) },
+                onSave = { save(message) },
+                onInfo = { info = messageKey(message) },
+                onDelete = { delete = message.id },
+            ),
+        ) { viewing = null }
+    }
     delete?.let { id ->
         Confirm(
             "Delete message?", "This deletes only your copy on this device. It is not recalled from the other person.",
