@@ -8,9 +8,9 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the G
 
 ## State
 
-- Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4 (with lost-key quarantine), IN, OUT, LIFE, RT, NETQ (measurements only), IN-FIX, and the INT device smoke test. None is security or release accepted. The engines are not yet wired into the app.
-- UI: accepted for development against the fake engine, integrated at `3bf6a9e`. WIREUP replaces `ChatApplication.engine`; seams and gaps in `tasks/UI.md`.
-- PAIR-R5: design revised and reviewed; previous-link handling (A–D) awaits the owner; implementation not started. WIREUP and full INT: blocked.
+- Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4, PAIR-R5 (gate off), IN, OUT, LIFE, RT, NETQ (measurements only), IN-FIX, UI (fake engine), INT offline device cases. None is security or release accepted. Engines are not wired into the app.
+- In progress: `task/INT-LIVE`, two-phone live-server cases (worker writes offline; coordinator runs after review). Then reboot cases (neither phone is restart-confirmed), then WIREUP.
+- Waiting on owner: PAIR-R5 previous link (A–D, recommend D); session-key storage (KEY-R1); screenshot blocking; early-resend minimum age. Latest report: Agent Exchange `336a0ee`.
 
 ## Method
 
