@@ -9,7 +9,7 @@ Claude Code, since GitHub Copilot's allowance ran out. Publication follows the G
 ## State
 
 - Development-accepted and on `main`: FND, WIRE, NET, DB, PAIR, PAIR-R12, PAIR-R3, PAIR-R4 (with lost-key quarantine), IN, OUT, LIFE, RT, NETQ (measurements only), IN-FIX, and the INT device smoke test. None is security or release accepted. The engines are not yet wired into the app.
-- UI: `task/UI`, changes required by review (pairing stages misread); corrections running. Device run of `b63500a`: 8 of 10 instrumented tests on each phone.
+- UI: accepted for development against the fake engine, integrated at `3bf6a9e`. WIREUP replaces `ChatApplication.engine`; seams and gaps in `tasks/UI.md`.
 - PAIR-R5: design revised and reviewed; previous-link handling (A–D) awaits the owner; implementation not started. WIREUP and full INT: blocked.
 
 ## Method

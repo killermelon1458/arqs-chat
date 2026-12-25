@@ -24,7 +24,7 @@ Accepted foundation (FND) revision: **`9e808f70a8b8e04e6f1965050ae34e4bf7187a79`
 | [RT](RT.md) | LIFE | Accepted (development) · `0745271f02c05301a342911e5c9caf27a71d4541`, integrated at `cd237c048987cef4ba56fd00953eb7af5ea35fdd` | Independent review; coordinator gate on the merged tree (3 contract, 94 core, 323 runtime); no device case run |
 | [INT](INT.md) | RT, NETQ | In progress · smoke test integrated at `69ba14d08aaa97e6f99ee5fd7e41dd818bd9722e` and passing on both phones; full cases pending | Coordinator; independent security and device review |
 | [IN-FIX](IN-FIX.md) | IN, OUT | Accepted (development) · `d74b48f1fd26fb43cf2ba72a4eb74bce7bc7758f`, integrated at `944f15cc25e62bde6483a652b14feceea5ce1e15` | Independent review; coordinator gate on merged tree |
-| [UI](UI.md) | FND (fake), PAIR (view contract) | Changes required · `task/UI` at `b63500a`; corrections in progress | Claude UI and accessibility reviewer |
+| [UI](UI.md) | FND (fake), PAIR (view contract) | Accepted (development, fake engine) · `b90af59`, integrated at `3bf6a9e5fe46b7d404ee46581e9051c629dc6dbd` | Independent review; offline gate with release assembly; instrumented tests on both phones |
 | [WIREUP](WIREUP.md) | UI, INT | Blocked · prerequisites | Coordinator; independent app and security review |
 
 ## Coordinator worktree workflow
