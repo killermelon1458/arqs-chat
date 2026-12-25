@@ -120,7 +120,7 @@ private class Device(private val network: Network) : AutoCloseable {
             ApplicationContext.of("us.voidpoint.arqs.chat.test"), CHAT_E2EE_CONFIG, E2eeClock.system(),
         )
         val dependencies = RuntimeDependencies(
-            chat = chat, e2ee = e2ee, keyProtector = protector, credentials = vault, notifications = sink,
+            chat = chat, e2ee = e2ee, keyProtector = protector, sessionKeyProtector = protector, credentials = vault, notifications = sink,
             notificationMarks = marks, retries = retries, scheduler = FakeScheduler(),
             picturesDirectory = pictures, transports = { transport }, pairingClock = pairingClock,
             io = Dispatchers.Default,

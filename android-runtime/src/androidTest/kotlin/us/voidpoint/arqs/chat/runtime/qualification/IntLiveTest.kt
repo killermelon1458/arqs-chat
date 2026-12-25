@@ -226,6 +226,7 @@ class IntLiveTest {
                 chat = chat,
                 e2ee = e2ee,
                 keyProtector = protector,
+                sessionKeyProtector = protector,
                 credentials = { ref -> if (ref == CREDENTIAL_REF) credential().getString("apiKey") else null },
                 notifications = notificationSink(),
                 notificationMarks = PreferenceNotificationMarks(preferenceContext()),
