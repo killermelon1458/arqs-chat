@@ -2,6 +2,15 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.13.0 (2026-12-26, this commit)
+
+Fixes from the security review, stage 1.
+
+- Messages that cannot be accepted yet are kept on the phone instead of blocking everyone else's new messages.
+- Deleting a message no longer also deletes another with the same ID.
+- A pairing you approved is finished after an interruption; one that cannot be is listed with its fingerprint, to replace or remove.
+- A link the server stops listing now pauses sending and resumes if it returns, instead of ending the connection.
+
 ## 0.12.0 (2026-12-26, `fb78b1b`)
 
 - File transfers sent in parts can be paused and resumed, by either side. What arrived is kept, also after the app restarts. A pause lasts until the person who paused resumes. Pausing shows on the other side only if both run 0.12.0 or later.
