@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import us.voidpoint.arqs.chat.ui.logic.TransferRate
 import kotlinx.coroutines.delay
 import android.os.SystemClock
@@ -286,11 +289,13 @@ private fun MessageText(message: Message, selectable: Boolean) {
     val uri = LocalUriHandler.current
     val linkStyle = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))
     val links = remember(message.text) { webLinks(message.text) }
+    // A link's touch area reacts to the finger lifting however long it was held, and a hold selects.
+    val held = remember { booleanArrayOf(false) }
     val shown = buildAnnotatedString {
         append(message.text)
         links.forEach { link ->
             if (selectable) addLink(
-                LinkAnnotation.Url(link.url, linkStyle) { runCatching { uri.openUri(link.url) } },
+                LinkAnnotation.Url(link.url, linkStyle) { if (!held[0]) runCatching { uri.openUri(link.url) } },
                 link.start, link.end,
             )
             else addStyle(linkStyle.style!!, link.start, link.end)
@@ -305,7 +310,18 @@ private fun MessageText(message: Message, selectable: Boolean) {
         return
     }
     OwnSelection(
-        Modifier.onFocusChanged {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                held[0] = false
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    held[0] = event.changes.any {
+                        it.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
+                    }
+                } while (!held[0] && event.changes.any { it.pressed })
+            }
+        }.onFocusChanged {
             if (it.hasFocus) selected.value = message.id
             else if (selected.value == message.id) selected.value = null
         },

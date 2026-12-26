@@ -1,12 +1,16 @@
 package us.voidpoint.arqs.chat.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.ComposeFoundationFlags
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.ui.platform.TextToolbar
-import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.runtime.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -30,13 +34,6 @@ import androidx.compose.ui.unit.dp
  * inside a message bubble, where the bubble's own gestures apply.
  */
 
-/**
- * The classic selection toolbar, which tells [Selectable] when something is selected and offers
- * "Select all". The newer context menu does neither through this interface.
- */
-@OptIn(ExperimentalFoundationApi::class)
-private val classicToolbar = run { ComposeFoundationFlags.isNewContextMenuEnabled = false }
-
 /** True inside [Selectable], where one selection covers everything. */
 private val LocalInSelection = compositionLocalOf { false }
 
@@ -46,49 +43,77 @@ private val LocalInSelection = compositionLocalOf { false }
  */
 @Composable
 fun Selectable(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    classicToolbar
     val focus = LocalFocusManager.current
-    val platform = LocalTextToolbar.current
-    var selecting by remember { mutableStateOf(false) }
-    // The toolbar shows while something is selected, which the container does not otherwise tell.
-    val toolbar = remember(platform) {
-        object : TextToolbar {
-            override val status get() = platform.status
-
-            override fun showMenu(
-                rect: Rect,
-                onCopyRequested: (() -> Unit)?,
-                onPasteRequested: (() -> Unit)?,
-                onCutRequested: (() -> Unit)?,
-                onSelectAllRequested: (() -> Unit)?,
-            ) {
-                selecting = true
-                platform.showMenu(rect, onCopyRequested, onPasteRequested, onCutRequested, onSelectAllRequested)
-            }
-
-            override fun hide() {
-                selecting = false
-                platform.hide()
-            }
-        }
+    // The container takes focus itself when a selection starts in it; a focused text field inside it
+    // does not count. Focus can come straight back after being cleared, so clearing is remembered
+    // until the next long press.
+    var focused by remember { mutableStateOf(false) }
+    var dismissed by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var inner by remember { mutableStateOf(false) }
+    val selecting = (focused || inner) && !dismissed
+    val clear = {
+        dismissed = true
+        clearing = true
+        focus.clearFocus()
+        clearing = false
     }
-    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
-        SelectionContainer(modifier) {
-            CompositionLocalProvider(LocalInSelection provides true, content = content)
-        }
+    SelectionContainer(
+        modifier.onFocusChanged {
+            if (it.isFocused && !focused && !clearing) dismissed = false
+            focused = it.isFocused
+        }.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                // Null while the finger is still down after the long-press time.
+                val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    listOf(waitForUpOrCancellation(PointerEventPass.Initial))
+                }
+                if (ended == null) {
+                    dismissed = false
+                    return@awaitEachGesture
+                }
+                // A tap anywhere else clears the selection, and still does what it was meant to do.
+                val up = ended.single() ?: return@awaitEachGesture
+                if ((focused || inner) && !dismissed && (up.position - down.position).getDistance() < viewConfiguration.touchSlop) {
+                    clear()
+                }
+            }
+        },
+    ) {
+        CompositionLocalProvider(
+            LocalInSelection provides true,
+            LocalOwnSelection provides { has: Boolean ->
+                if (has && !inner && !clearing) dismissed = false
+                inner = has
+            },
+            content = content,
+        )
     }
     // Registered after the content's own handlers, so it is asked first.
-    BackHandler(selecting) {
-        focus.clearFocus()
-        selecting = false
-    }
+    BackHandler(selecting, clear)
 }
 
 /** A container whose own selection replaces the screen's, as a message bubble's does. */
 @Composable
-fun OwnSelection(modifier: Modifier = Modifier, content: @Composable () -> Unit) = SelectionContainer(modifier) {
-    CompositionLocalProvider(LocalInSelection provides false, content = content)
+fun OwnSelection(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    // The screen is told, so that a tap elsewhere and Back clear this selection too.
+    val report = rememberUpdatedState(LocalOwnSelection.current)
+    val has = remember { booleanArrayOf(false) }
+    DisposableEffect(Unit) { onDispose { if (has[0]) report.value(false) } }
+    SelectionContainer(
+        modifier.onFocusChanged {
+            if (it.hasFocus != has[0]) {
+                has[0] = it.hasFocus
+                report.value(it.hasFocus)
+            }
+        },
+    ) {
+        CompositionLocalProvider(LocalInSelection provides false, content = content)
+    }
 }
+
+private val LocalOwnSelection = compositionLocalOf<(Boolean) -> Unit> { {} }
 
 /** Text that holding selects. A tap still reaches whatever contains it. */
 @Composable

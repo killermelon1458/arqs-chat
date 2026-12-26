@@ -170,6 +170,8 @@ class ChatScreensTest {
     private fun hasAnyDescendantOrSelf(description: String) =
         hasContentDescription(description) or hasAnyDescendant(hasContentDescription(description))
 
+    // The selection magnifier of later versions does not run under Robolectric.
+    @org.robolectric.annotation.Config(sdk = [27])
     @Test fun aLinkOpensAndDoesNotOpenTheMenu() {
         var menus = 0
         val opened = mutableListOf<String>()
@@ -186,6 +188,11 @@ class ChatScreensTest {
         compose.waitForIdle()
         assertEquals(listOf("https://example.org/page"), opened)
         assertEquals(0, menus)
+        // Holding it selects text instead.
+        compose.onNodeWithText("https://example.org/page", useUnmergedTree = true)
+            .performTouchInput { longClick(centerLeft + Offset(20f, 0f)) }
+        compose.waitForIdle()
+        assertEquals(1, opened.size)
     }
 
     @Test fun aSingleTapOnAFullScreenPhotoHidesTheControlsWithoutMovingIt() {

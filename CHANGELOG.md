@@ -2,7 +2,14 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.11.2 (2026-12-25)
+## 0.11.3 (2026-12-25)
+
+- Selected text offers the phone's actions again (smart actions, Dictionary, other apps), and now also Share and Web search. Other apps get the selection read-only, when tapped.
+- Holding a message near a link no longer opens the link.
+- Tapping elsewhere clears a selection in a message too.
+- A slow download no longer asks again for data still on its way, which could make a large file fail.
+
+## 0.11.2 (2026-12-25, `0593906`)
 
 - Saving the server limits shows "Saved."
 - "Local storage is unavailable" is shown only for storage failures; other faults have their own message with details to copy.

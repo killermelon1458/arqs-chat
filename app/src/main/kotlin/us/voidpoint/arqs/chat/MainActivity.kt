@@ -28,6 +28,15 @@ import us.voidpoint.arqs.chat.ui.ChatApp
 import us.voidpoint.arqs.chat.ui.logic.Screen
 
 class MainActivity : ComponentActivity() {
+    /**
+     * Selected text goes to other apps' text actions as read-only: no result is read back, so
+     * nothing here can be replaced by one. The selection menu starts them without saying so.
+     */
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        if (intent.action == Intent.ACTION_PROCESS_TEXT) intent.putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+        super.startActivity(intent, options)
+    }
+
     /** The conversation of a tapped notification, until it has been opened. */
     private var requested by mutableStateOf<String?>(null)
 
