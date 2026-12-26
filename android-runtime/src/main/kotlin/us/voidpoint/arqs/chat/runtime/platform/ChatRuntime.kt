@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import us.voidpoint.arqs.chat.core.inbound.RetainReason
+import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
 import us.voidpoint.arqs.chat.core.limits.Limits
 import us.voidpoint.arqs.chat.contract.Admission
 import us.voidpoint.arqs.chat.runtime.storage.Trust
@@ -173,9 +175,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     val files = LocalFiles(chat, deps.filesDirectory)
 
+    val health = RuntimeHealth(deps.retries, deps.clock)
+
     private val engine = OutboundEngine(
         RoomOutboundStore(chat, ::localIdentity, files),
-        ActiveTransport(::binding),
+        ActiveTransport(::binding, health),
         E2eeOutboundSealer(deps.e2ee),
         createChatCodec(),
         deps.clock,
@@ -186,10 +190,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     /** Files that travel in several packets. */
     val transfers = ChunkedTransfers(
-        chat, files, engine, E2eeOutboundSealer(deps.e2ee), ActiveTransport(::binding), deps.fileLimits,
+        chat, files, engine, E2eeOutboundSealer(deps.e2ee), ActiveTransport(::binding, health), deps.fileLimits,
         deps.storageSpace, deps.clock, ::localIdentity, deps.limits,
     )
     private val transferWake = Channel<Unit>(Channel.CONFLATED)
+    private val maintenanceWake = Channel<Unit>(Channel.CONFLATED)
 
     private val lifecycleEngine = LifecycleEngine(
         lifecycleStore,
@@ -227,6 +232,12 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         val origin = server?.origin.orEmpty()
         val usable = server?.takeIf { it.enrollmentState == ServerState.Active }
         val transport = usable?.let(transports::transport)
+        if (usable != null && transport == null) {
+            health.failed(
+                RuntimeHealth.Area.Setup,
+                "no server connection could be made: " + (transports.lastFailure ?: "no credential or endpoint"),
+            )
+        }
         val endpoint = transport?.let { uuid(usable.defaultEndpoint) }
         cached?.let {
             if (it.serverId == server?.id && it.origin == origin && it.endpoint == endpoint &&
@@ -251,15 +262,21 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 transfers = transfers,
             )
         }
+        // A receive side that cannot be built must not stop sending, and must not go unsaid.
         val dispatcher = if (acceptor != null) {
-            InboundDispatcher(
-                transport, PeerEvents(acceptor, deps.e2ee, engine),
-                InboundLimits(
-                    maxEnvelopeBytes = deps.fileLimits.maxInboundEnvelopeBytes(),
-                    maxBatch = inboxBatch(),
-                ),
-                maxBatch = ::inboxBatch,
-            )
+            try {
+                InboundDispatcher(
+                    transport, PeerEvents(acceptor, deps.e2ee, engine),
+                    InboundLimits(
+                        maxEnvelopeBytes = deps.fileLimits.maxInboundEnvelopeBytes(),
+                        maxBatch = inboxBatch(),
+                    ),
+                    maxBatch = ::inboxBatch,
+                ).also { health.worked(RuntimeHealth.Area.Setup) }
+            } catch (e: Exception) {
+                health.failed(RuntimeHealth.Area.Setup, e)
+                null
+            }
         } else {
             null
         }
@@ -287,9 +304,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         if (chat.installation()?.identityStatus != IdentityStatus.Available) return false
         try {
             localIdentity()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            health.failed(RuntimeHealth.Area.Identity, e)
             return false // temporarily unavailable; repeated by the next pass
         }
+        health.worked(RuntimeHealth.Area.Identity)
         return true
     }
 
@@ -309,8 +328,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 block()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 failed++
+                health.failed(RuntimeHealth.Area.Maintenance, e)
                 fallback
             }
             // Order matters: routes are given up and revoked before any route is retried.
@@ -335,6 +355,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(Unit) { pictures.sweep() }
             step(Unit) { files.sweep() }
             step(Unit) { transfers.sweep() }
+            if (failed == 0) health.worked(RuntimeHealth.Area.Maintenance)
             MaintenanceReport(allowed, established, revoked, deferred, problems, failed)
         }
     }
@@ -378,6 +399,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         // Registered here and in [start], so catch-up exists even if no pass ever finishes.
         deps.scheduler.ensurePeriodic()
         maintenanceRequested = true
+        maintenanceWake.trySend(Unit)
         workWake.trySend(Unit)
         pollWake.trySend(Unit)
         if (foreground?.isActive != true) deps.scheduler.scheduleIn(0)
@@ -413,6 +435,16 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             polling.unlock()
         }
         if (report != null && report !is PollReport.Processed) transfers.linkFailed()
+        when (report) {
+            is PollReport.PollFailed -> health.failed(RuntimeHealth.Area.Receiving, "the server check failed: ${report.failure.name}")
+            is PollReport.Processed ->
+                if (report.deliveries.any { !it.acknowledged && it.disposition is InboundDisposition.Retain && (it.disposition as InboundDisposition.Retain).reason == RetainReason.Transient }) {
+                    health.failed(RuntimeHealth.Area.Receiving, "a received packet could not be stored yet")
+                } else {
+                    health.received()
+                }
+            else -> {}
+        }
         when {
             report == PollReport.IdentityLost -> deps.scheduler.cancel()
             report is PollReport.Processed && report.deliveries.any { it.acknowledged } -> {
@@ -427,6 +459,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     /** One bounded background pass, then the next one is scheduled. */
     suspend fun sync() = withContext(deps.io) {
+        // What is already queued never waits for upkeep or file work.
+        isolated(RuntimeHealth.Area.Sending) { drain() }
         maintain()
         var seen = 0
         for (round in 0 until timing.backgroundPollRounds) {
@@ -450,7 +484,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     private suspend fun CoroutineScope.transferLoop() {
         while (isActive) {
             var wait: Long? = TRANSFER_RETRY_MS
-            isolated { wait = pumpTransfers() }
+            isolated(RuntimeHealth.Area.Files) { wait = pumpTransfers() }
             val pause = wait ?: timing.maintenanceIntervalMs
             if (pause <= 0) yield() else withTimeoutOrNull(pause) { transferWake.receive() }
         }
@@ -487,6 +521,28 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         return due.minOrNull()
     }
 
+    /** Whether this app, with its own key and setup, can use the server now. Changes nothing. */
+    suspend fun checkConnection(): Pair<Boolean, String> = withContext(deps.io) {
+        if (!ready()) return@withContext false to "This device's identity or enrollment is not ready."
+        try {
+            val current = binding()
+            val transport = current.transport
+                ?: return@withContext false to (health.current()?.reason ?: "The app has no server connection.")
+            if (current.dispatcher == null) {
+                return@withContext false to "Receiving could not be set up: " + health.current()?.reason
+            }
+            when (val result = transport.listLinks()) {
+                is TransportResult.Ok -> true to "The server accepted this app's own key."
+                is TransportResult.Failed -> false to "The server request failed: " + result.kind.name
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            health.failed(RuntimeHealth.Area.Setup, e)
+            false to "Setup failed: " + health.current()?.reason
+        }
+    }
+
     // Foreground
 
     /** Starts foreground long polling, draining and maintenance. Repeated calls are ignored. */
@@ -497,6 +553,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + deps.io)
         scope.launch { workLoop() }
+        scope.launch { maintenanceLoop() }
         scope.launch { pollLoop() }
         scope.launch { transferLoop() }
         foreground = job
@@ -519,11 +576,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         }
     }
 
-    private suspend fun CoroutineScope.workLoop() {
+    /** Upkeep has its own loop, so that a slow or stuck pass never holds back a message. */
+    private suspend fun CoroutineScope.maintenanceLoop() {
         var maintainedAt: Long? = null
         while (isActive) {
-            var wait = timing.maintenanceIntervalMs
-            isolated {
+            isolated(RuntimeHealth.Area.Maintenance) {
                 val last = maintainedAt
                 // A clock set backwards must not stall maintenance.
                 if (maintenanceRequested || last == null ||
@@ -531,7 +588,18 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 ) {
                     maintain()
                     maintainedAt = deps.clock()
+                    // It may have queued something.
+                    workWake.trySend(Unit)
                 }
+            }
+            withTimeoutOrNull(timing.maintenanceIntervalMs) { maintenanceWake.receive() }
+        }
+    }
+
+    private suspend fun CoroutineScope.workLoop() {
+        while (isActive) {
+            var wait = timing.maintenanceIntervalMs
+            isolated(RuntimeHealth.Area.Sending) {
                 drain()
                 wait = workWaitMs()
             }
@@ -557,8 +625,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 report = receive(timing.pollWaitSeconds)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 failed = true
+                health.failed(RuntimeHealth.Area.Receiving, e)
             }
             ensureActive()
             when {
@@ -586,13 +655,14 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         }
     }
 
-    private suspend fun isolated(block: suspend () -> Unit) {
+    private suspend fun isolated(area: RuntimeHealth.Area? = null, block: suspend () -> Unit) {
         try {
             block()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // Durable state is unchanged or partly advanced; the next pass repeats the work.
+            area?.let { health.failed(it, e) }
         }
     }
 

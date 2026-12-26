@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
+import android.os.Build
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -88,7 +89,7 @@ fun SettingsScreen(model: AppViewModel) {
             WideOutlinedButton("Change server", enabled = origin != null && origin != installation.serverOrigin) {
                 switchTo = origin
             }
-            ConnectionTest(origin)
+            ConnectionTest(origin, model.engine::checkOwnConnection.takeIf { origin == installation.serverOrigin })
             if (installation.enrollment != EnrollmentStatus.Active) {
                 WideOutlinedButton("Retry enrollment") { model.submit(Command.RetryEnrollment) }
             }
@@ -125,7 +126,13 @@ fun SettingsScreen(model: AppViewModel) {
                     Label("Copy connection details")
                 }
             }
-            Text("Last activity: " + (diagnostics.lastActivity?.toString() ?: "none"))
+            Text("Last successful send: " + timeText(diagnostics.lastSentAt))
+            Text("Last successful receive: " + timeText(diagnostics.lastReceivedAt))
+            diagnostics.problem?.let { Text(problemText(it), color = MaterialTheme.colorScheme.error) }
+            diagnostics.lastProblem?.let { Text("Last error: " + problemText(it) + " (" + timeText(it.at) + ")") }
+            TextButton(onClick = {
+                copyText(context, "Diagnostics", diagnosticsReport(diagnostics, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE))
+            }) { Label("Copy diagnostics") }
             diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
             if (diagnostics.lostMessages > 0) {
                 Text("Received data lost before it could be read: " + diagnostics.lostMessages)

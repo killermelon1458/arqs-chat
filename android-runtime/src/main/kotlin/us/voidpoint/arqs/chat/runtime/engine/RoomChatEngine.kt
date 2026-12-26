@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
+import us.voidpoint.arqs.chat.runtime.platform.RuntimeHealth
 import java.io.IOException
 import android.database.sqlite.SQLiteException
 import kotlinx.coroutines.Job
@@ -158,6 +159,9 @@ class RoomChatEngine(
                 combine(chat.changes(*SNAPSHOT_TABLES), local) { _, _ -> }.conflate().collect { isolated { refresh() } }
             }
             launch { connection.collect { isolated { refresh() } } }
+            val health = MutableStateFlow(0L)
+            runtime.health.onChange = { health.update { it + 1 } }
+            launch { health.collect { isolated { refresh() } } }
             launch { chat.changes("pairing_session").conflate().collect { isolated { refreshPairings() } } }
             launch { chat.changes("quarantine").conflate().collect { isolated { refreshLosses() } } }
             launch { retryEnrollmentWhileUnconnected() }
@@ -989,6 +993,12 @@ class RoomChatEngine(
         }
     }
 
+    private fun problem(fault: RuntimeHealth.Fault) =
+        DeliveryProblem(fault.area.what, fault.reason, Instant.ofEpochMilli(fault.atMs))
+
+    override suspend fun checkOwnConnection(): OwnConnection =
+        runtime.checkConnection().let { (passed, note) -> OwnConnection(passed, note) }
+
     private fun refreshPairings() {
         val all = sessions()
         val now = deps.pairingClock.nowMillis()
@@ -1071,6 +1081,10 @@ class RoomChatEngine(
                 )
             },
             lostKeyPairings = state.lostKeys,
+            problem = runtime.health.current()?.let(::problem),
+            lastProblem = runtime.health.lastFault?.let(::problem),
+            lastSentAt = runtime.health.lastSentAtMs?.let(Instant::ofEpochMilli),
+            lastReceivedAt = runtime.health.lastReceivedAtMs?.let(Instant::ofEpochMilli),
         )
     }
 

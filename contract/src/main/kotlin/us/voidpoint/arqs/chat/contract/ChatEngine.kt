@@ -219,7 +219,19 @@ data class Diagnostics(
     val reconnecting: Boolean = false,
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
+    /** Why messages are not moving now, or null. */
+    val problem: DeliveryProblem? = null,
+    /** The latest failure, also after things work again. */
+    val lastProblem: DeliveryProblem? = null,
+    val lastSentAt: Instant? = null,
+    val lastReceivedAt: Instant? = null,
 )
+
+/** A failure in words for the user; it holds no identity, key or message data. */
+data class DeliveryProblem(val what: String, val reason: String, val at: Instant)
+
+/** Whether the app's own authenticated connection works. */
+data class OwnConnection(val passed: Boolean, val note: String)
 
 enum class PairingMode { IdentityOnly, Combined, RouteOnly }
 enum class PairingRole { Initiator, Responder }
@@ -262,6 +274,9 @@ data class SendText(val requestId: UUID, val conversation: ConversationId, val t
 private val NO_PENDING_PAIRINGS: StateFlow<List<SessionId>> = MutableStateFlow(emptyList())
 
 interface ChatEngine {
+    /** Uses the app's own key and setup against its server. Changes nothing. */
+    suspend fun checkOwnConnection(): OwnConnection = OwnConnection(false, "This build can't check it.")
+
     val installation: StateFlow<Installation>
     val preferences: StateFlow<Preferences>
     val conversations: StateFlow<List<ConversationSummary>>

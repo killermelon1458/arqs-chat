@@ -165,6 +165,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
                 OfflineBanner(installation.enrollment)
+                ConnectionNotice(model)
                 history.error?.let { Text(errorText(it), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
                 if (shown.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (!shown.loading && shown.messages.isEmpty()) Text("No messages yet.", Modifier.padding(16.dp))

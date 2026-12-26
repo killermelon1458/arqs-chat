@@ -2,7 +2,13 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.11.3 (2026-12-25)
+## 0.11.4 (2026-12-25)
+
+- Fixed: devices with a large app memory limit, such as the Tab S6, could not send or receive since 0.10.0.
+- Queued messages no longer wait for background upkeep.
+- The app says why messages are not moving, shows last send and receive times with copyable diagnostics, and Test connection checks the app's own connection.
+
+## 0.11.3 (2026-12-25, `601116e`)
 
 - Selected text offers the phone's actions again (smart actions, Dictionary, other apps), and now also Share and Web search. Other apps get the selection read-only, when tapped.
 - Holding a message near a link no longer opens the link.

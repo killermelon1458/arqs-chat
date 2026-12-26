@@ -98,11 +98,17 @@ class FileLimits(
         const val DEFAULT_MEMORY_PAYLOAD: Long = 1_048_576
         const val FRAME_HEADER_BYTES = 8
 
+        /**
+         * The largest payload whose envelope stays under the 16 MiB the inbox accepts at all. A heap
+         * of 512 MiB or more used to size payloads past it, which stopped all sending and receiving.
+         */
+        const val MAX_MEMORY_PAYLOAD: Long = 16L * 1024 * 1024 - 64 * 1024
+
         /** The ARQS client's own default, used when the device is not known. */
         const val DEFAULT_RESPONSE_CAP = 64L * 1024 * 1024
 
         /** What one payload may take, for a heap of [maxHeap] bytes. */
-        fun memoryPayload(maxHeap: Long): Long = maxOf(DEFAULT_MEMORY_PAYLOAD, maxHeap / 32)
+        fun memoryPayload(maxHeap: Long): Long = (maxHeap / 32).coerceIn(DEFAULT_MEMORY_PAYLOAD, MAX_MEMORY_PAYLOAD)
 
         /** What one inbox response may take: an eighth of the heap, and at least a few packets. */
         fun responseCap(maxHeap: Long): Long = maxOf(4 * memoryPayload(maxHeap), maxHeap / 8)

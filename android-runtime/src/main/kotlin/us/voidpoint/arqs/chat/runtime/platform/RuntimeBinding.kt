@@ -43,6 +43,10 @@ internal class TransportCache(
 
     private val clients = HashMap<Key, TransportPort>()
 
+    /** The kind of the latest failure to make a client. */
+    @Volatile var lastFailure: String? = null
+        private set
+
     @Synchronized
     fun transport(server: ServerEntity): TransportPort? {
         val endpoint = server.defaultEndpoint ?: return null
@@ -52,8 +56,9 @@ internal class TransportCache(
             val apiKey = credentials.apiKey(server.credentialRef) ?: return null
             factory.create(TransportConfig(server.origin, apiKey, UUID.fromString(endpoint)))
                 .also { clients[key] = it }
-        } catch (_: Exception) {
-            null // never surfaced: the cause may carry the origin or credential
+        } catch (e: Exception) {
+            lastFailure = e.javaClass.simpleName
+            null // only the type is kept: the message may carry the origin or credential
         }
     }
 
@@ -123,11 +128,19 @@ internal class ObservedTransport(private val inner: TransportPort) : TransportPo
  * change. A packet is only handed to the client that owns its origin endpoint; otherwise the
  * failure is transient, so a switched or unavailable enrollment never stops a message permanently.
  */
-internal class ActiveTransport(private val binding: () -> Binding) : TransportPort {
+internal class ActiveTransport(private val binding: () -> Binding, private val health: RuntimeHealth) : TransportPort {
     override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
         val current = binding()
-        val transport = current.transport?.takeIf { current.endpoint == packet.from } ?: return unavailable()
-        return transport.submit(packet)
+        val transport = current.transport?.takeIf { current.endpoint == packet.from } ?: return unavailable().also {
+            health.failed(RuntimeHealth.Area.Sending, "no connection for this message's server")
+        }
+        return transport.submit(packet).also {
+            when (it) {
+                is TransportResult.Ok -> health.sent()
+                is TransportResult.Failed ->
+                    health.failed(RuntimeHealth.Area.Sending, "the server did not take a packet: " + it.kind.name)
+            }
+        }
     }
 
     override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> =

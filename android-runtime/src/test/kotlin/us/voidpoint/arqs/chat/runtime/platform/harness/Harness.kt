@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.platform.harness
 
 import us.voidpoint.arqs.chat.core.limits.Limits
+import us.voidpoint.arqs.chat.files.FileLimits
 import us.voidpoint.arqs.chat.runtime.platform.MemoryLimitStore
 import java.io.File
 import java.nio.file.Files
@@ -73,6 +74,8 @@ internal class Node(
     private val network: Network,
     /** None by default, so that tests of other behavior count only the traffic they cause. */
     private val features: List<String> = emptyList(),
+    /** The app heap the runtime sizes itself for, as on a device; null for the defaults. */
+    private val heap: Long? = null,
 ) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
@@ -109,6 +112,8 @@ internal class Node(
     var concurrentPolls = 0
     var maxConcurrentPolls = 0
     var pollGate: CompletableDeferred<Unit>? = null
+    /** Holds link listings, which only upkeep asks for. */
+    var listGate: CompletableDeferred<Unit>? = null
 
     val transport: TransportPort = object : TransportPort by client {
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
@@ -123,8 +128,10 @@ internal class Node(
             )
         }
 
-        override suspend fun listLinks(): TransportResult<List<RouteLink>> =
-            listFailure?.let { TransportResult.Failed(it) } ?: client.listLinks()
+        override suspend fun listLinks(): TransportResult<List<RouteLink>> {
+            listGate?.await()
+            return listFailure?.let { TransportResult.Failed(it) } ?: client.listLinks()
+        }
 
         override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
             redeems++
@@ -182,6 +189,11 @@ internal class Node(
             limits = Limits(user = limitStore::load).also { limits = it },
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10),
+            fileLimits = FileLimits(
+                { limits.current().packetBytes },
+                heap?.let(FileLimits::memoryPayload) ?: FileLimits.DEFAULT_MEMORY_PAYLOAD,
+            ),
+            responseCapBytes = heap?.let(FileLimits::responseCap) ?: FileLimits.DEFAULT_RESPONSE_CAP,
         ).also { it.routeOnlyEnabled = routeOnlyEnabled },
     )
 

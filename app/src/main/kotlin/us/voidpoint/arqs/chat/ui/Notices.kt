@@ -1,5 +1,9 @@
 package us.voidpoint.arqs.chat.ui
 
+import android.os.Build
+import us.voidpoint.arqs.chat.BuildConfig
+import us.voidpoint.arqs.chat.ui.logic.diagnosticsReport
+import us.voidpoint.arqs.chat.ui.logic.problemText
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,9 +71,13 @@ fun ConnectionNotice(model: AppViewModel) {
     val details = diagnostics.connectionDetails
     if (diagnostics.reconnecting) {
         Text("Reconnecting", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
-    } else diagnostics.connection?.let {
-        Notice(connectionText(it), details?.let { "Copy details" }) {
+    } else if (diagnostics.connection != null) {
+        Notice(connectionText(diagnostics.connection!!), details?.let { "Copy details" }) {
             copyText(context, "Connection details", connectionDetailsReport(details.orEmpty()))
+        }
+    } else diagnostics.problem?.let {
+        Notice(problemText(it), "Copy diagnostics") {
+            copyText(context, "Diagnostics", diagnosticsReport(diagnostics, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE))
         }
     }
 }
