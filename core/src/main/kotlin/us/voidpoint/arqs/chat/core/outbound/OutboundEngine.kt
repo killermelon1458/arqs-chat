@@ -409,6 +409,24 @@ class OutboundEngine(
         Admission.Accepted(OperationId(UUID.randomUUID()))
     }
 
+    /**
+     * True for a message in server custody that was never confirmed and that nothing will deliver any
+     * more: its packet expired, or it was sealed or addressed for a link that has been replaced.
+     */
+    fun unconfirmed(conversationId: UUID, messageId: UUID): Boolean = store.transaction {
+        val path = (store.path(conversationId) as? PathResult.Ready)?.path ?: return@transaction false
+        val message = store.message(path.recipient, messageId) ?: return@transaction false
+        val item = store.itemByKey(path.recipient, OutboundKind.Message, messageId.toString())
+            ?: return@transaction false
+        if (message.conversationId != conversationId || delivered(message) || item.state != OutboundState.Sent ||
+            item.payload == null
+        ) {
+            return@transaction false
+        }
+        val packet = store.packets(item.id).lastOrNull() ?: return@transaction false
+        !pinned(item, path) || expired(packet, clock())
+    }
+
     /** User-controlled end of delivery. History stays. */
     fun abandon(recipient: String, messageId: UUID): Boolean = store.transaction {
         val message = store.message(recipient, messageId)

@@ -64,6 +64,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<Message?>(null) }
     var cancelling by remember { mutableStateOf<Message?>(null) }
+    var resending by remember { mutableStateOf<Message?>(null) }
     var menu by remember { mutableStateOf(false) }
     // The message whose menu is open and where its bubble was.
     var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
@@ -231,6 +232,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 onSave = { save(message) },
                 onInfo = { info = key },
                 onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
+                onResend = { resending = message },
                 onCancelSending = { cancelling = message },
                 onDelete = { delete = message },
             ),
@@ -253,6 +255,17 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 onDelete = { delete = message },
             ),
         ) { viewing = null }
+    }
+    resending?.let { chosen ->
+        Confirm(
+            "Send this again?",
+            "The server accepted this message, but the other device never confirmed it and it will not " +
+                "arrive by itself now. It is sent as the same message, so it is normally not shown twice " +
+                "if it did arrive.",
+            "Send again",
+            { model.submit(Command.RetryMessage(screen.id, chosen.id)) },
+            { resending = null },
+        )
     }
     cancelling?.let { chosen ->
         Confirm(

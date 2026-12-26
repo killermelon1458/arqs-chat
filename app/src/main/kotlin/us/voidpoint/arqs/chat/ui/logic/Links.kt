@@ -5,12 +5,13 @@ data class WebLink(val start: Int, val end: Int, val url: String)
 
 private val ADDRESS = Regex("""(?i)\b(?:https?://|www\.)[^\s<>"]+""")
 
+/** Longer than this is not an address; it stays plain text. */
+private const val MAX_ADDRESS = 4096
+
 /** Only http, https and "www." addresses; the text shown is always the address itself. */
 fun webLinks(text: String): List<WebLink> = ADDRESS.findAll(text).mapNotNull { match ->
-    var address = match.value
-    while (address.isNotEmpty() && (address.last() in ".,;:!?'" || unopened(address, '(', ')') || unopened(address, '[', ']'))) {
-        address = address.dropLast(1)
-    }
+    val address = trimmed(match.value)
+    if (address.length > MAX_ADDRESS) return@mapNotNull null
     val scheme = address.startsWith("http://", true) || address.startsWith("https://", true)
     val host = if (scheme) address.substringAfter("//") else address.substring(minOf(4, address.length))
     if (host.isEmpty()) return@mapNotNull null
@@ -20,5 +21,23 @@ fun webLinks(text: String): List<WebLink> = ADDRESS.findAll(text).mapNotNull { m
     WebLink(match.range.first, match.range.first + address.length, url)
 }.toList()
 
-private fun unopened(address: String, open: Char, close: Char) =
-    address.last() == close && address.count { it == close } > address.count { it == open }
+/**
+ * Without trailing punctuation and closing brackets that were never opened. One pass to count and
+ * one from the end, because a received text may end in very many of them.
+ */
+private fun trimmed(address: String): String {
+    var parens = address.count { it == ')' } - address.count { it == '(' }
+    var brackets = address.count { it == ']' } - address.count { it == '[' }
+    var end = address.length
+    while (end > 0) {
+        val last = address[end - 1]
+        when {
+            last in ".,;:!?'" -> Unit
+            last == ')' && parens > 0 -> parens--
+            last == ']' && brackets > 0 -> brackets--
+            else -> break
+        }
+        end--
+    }
+    return address.substring(0, end)
+}

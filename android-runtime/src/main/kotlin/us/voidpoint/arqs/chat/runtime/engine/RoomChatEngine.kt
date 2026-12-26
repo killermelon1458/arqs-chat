@@ -115,7 +115,7 @@ class RoomChatEngine(
     private val chat = deps.chat
     private val io = deps.io
     private val clock = deps.clock
-    private val views = EngineViews(chat)
+    private val views = EngineViews(chat) { conversation, message -> runtime.outbound.unconfirmed(conversation, message) }
     private val local = MutableStateFlow(Local())
 
     private val identityLock = Mutex()

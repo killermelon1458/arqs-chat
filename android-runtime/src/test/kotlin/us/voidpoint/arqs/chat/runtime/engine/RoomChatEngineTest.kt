@@ -89,6 +89,8 @@ private class Device(private val network: Network) : AutoCloseable {
     val sink = FakeSink()
     private val scheduler = FakeScheduler()
     var enrollFailure: TransportFailure? = null
+    /** The server keeps a packet this long instead of what was asked. */
+    var keptFor: Long? = null
     var enrollments = 0
     var polls = 0
     /** Makes enrollment hang until completed. */
@@ -102,7 +104,10 @@ private class Device(private val network: Network) : AutoCloseable {
                 network.inboxes.getOrPut(packet.to) { mutableListOf() } += Delivery(UUID.randomUUID(), packet)
             }
             return TransportResult.Ok(
-                SubmissionReceipt(Submission.Accepted, Instant.now().plusSeconds(packet.ttlSeconds!!.toLong())),
+                SubmissionReceipt(
+                    Submission.Accepted,
+                    Instant.now().plusMillis(keptFor ?: (packet.ttlSeconds!!.toLong() * 1_000)),
+                ),
             )
         }
 
@@ -285,6 +290,30 @@ class RoomChatEngineTest {
         bob.engine.setForeground(true)
         return alice to bob
     }
+
+    @Test fun aTextThatExpiredUnconfirmedCanBeSentAgainUnderTheSameId() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        bob.engine.setForeground(false)
+        alice.keptFor = 2_000
+        val id = alice.send("are you there")
+        await { alice.messages().single().evidence == Evidence.ServerAccepted }
+        assertEquals("not while the server still holds it", false, alice.messages().single().unconfirmed)
+        // The server drops it before anyone collects it.
+        network.inboxes.values.forEach { it.clear() }
+        delay(2_100)
+        alice.engine.setForeground(false)
+        alice.engine.setForeground(true)
+        await { alice.messages().single().unconfirmed }
+        alice.keptFor = null
+        assertTrue(alice.engine.submit(Command.RetryMessage(alice.conversationId(), id)) is Admission.Accepted)
+        bob.engine.setForeground(true)
+        bob.received("are you there")
+        await { alice.messages().single().evidence.let { it == Evidence.PeerAccepted || it == Evidence.Read } }
+        assertEquals(id, bob.messages().single().id)
+        assertEquals(false, alice.messages().single().unconfirmed)
+    }
+
+    private fun Device.conversationId() = engine.conversations.value.single().id
 
     @Test fun setupCreatesIdentityAndEnrollsWithoutStoringTheKeyInClearText() = runBlocking<Unit> {
         val alice = device()

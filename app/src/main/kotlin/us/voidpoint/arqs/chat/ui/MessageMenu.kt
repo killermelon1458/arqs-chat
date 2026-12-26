@@ -38,12 +38,14 @@ fun messageActions(
     onRetry: () -> Unit,
     onCancelSending: () -> Unit,
     onDelete: () -> Unit,
+    onResend: () -> Unit = {},
 ): List<MessageAction> = buildList {
     add(MessageAction("Reply", run = onReply))
     if (message.attachment == null) add(MessageAction("Copy", run = onCopy))
     if (message.attachment?.available == true) add(MessageAction("Save", run = onSave))
     add(MessageAction("Info", run = onInfo))
     if (message.direction == Direction.Outgoing && message.retryable) add(MessageAction("Retry", sendAllowed, onRetry))
+    if (message.unconfirmed) add(MessageAction("Send again", sendAllowed, onResend))
     if (canCancelFile(message)) add(MessageAction(cancelLabel(message), run = onCancelSending))
     add(MessageAction("Delete from this device", run = onDelete))
 }

@@ -27,7 +27,10 @@ internal fun uuidOrNull(value: String?): UUID? =
     try { value?.let(UUID::fromString) } catch (_: IllegalArgumentException) { null }
 
 /** Read models over the shared database. All calls block. */
-internal class EngineViews(private val chat: ChatStore) {
+internal class EngineViews(
+    private val chat: ChatStore,
+    private val unconfirmed: (conversation: UUID, message: UUID) -> Boolean,
+) {
     private val lifecycle = RoomLifecycleStore(chat)
 
     /** [awaitingRoute] are peer identities with a paired session that still needs its link. */
@@ -133,6 +136,8 @@ internal class EngineViews(private val chat: ChatStore) {
             evidence = if (outgoing) Evidence.valueOf(row.evidence.name) else null,
             sendStatus = status,
             retryable = row.retryable && (status == SendStatus.Failed || status == SendStatus.ConfirmationUnknown),
+            unconfirmed = outgoing && row.contentType != FILE_CONTENT && status == SendStatus.Settled &&
+                row.evidence.name == Evidence.ServerAccepted.name && unconfirmed(UUID.fromString(row.conversationId), id),
             error = if (status == SendStatus.Failed) failure(row.failureReason) else null,
             attachment = if (row.contentType == FILE_CONTENT) attachment(row) else null,
         )

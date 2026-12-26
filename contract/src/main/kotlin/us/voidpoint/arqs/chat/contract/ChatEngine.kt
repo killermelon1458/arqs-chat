@@ -124,6 +124,12 @@ data class Message(
     val error: ChatError? = null,
     /** Set for a file; [text] is then its name. */
     val attachment: Attachment? = null,
+    /**
+     * The server accepted it and the other device never confirmed it, and it will not arrive by
+     * itself: the server's copy expired or the link changed. [Command.RetryMessage] sends it again
+     * under the same ID.
+     */
+    val unconfirmed: Boolean = false,
 )
 
 /** Why a file was not kept, or why its recipient refused it. */

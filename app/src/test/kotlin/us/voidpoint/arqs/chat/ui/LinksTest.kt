@@ -22,4 +22,17 @@ class LinksTest {
         val link = webLinks("go to https://example.org, now").single()
         assertEquals(6 to 25, link.start to link.end)
     }
+
+    @Test(timeout = 5_000)
+    fun aLongTailIsTrimmedInReasonableTime() {
+        assertEquals(listOf("https://a.example/x"), urls("https://a.example/x" + ")".repeat(40_000)))
+        assertEquals(listOf("https://a.example/x"), urls("https://a.example/x" + "].".repeat(20_000)))
+    }
+
+    @Test
+    fun aVeryLongAddressStaysPlainText() {
+        val prefix = "https://a.example/"
+        assertEquals(1, urls(prefix + "x".repeat(4096 - prefix.length)).size)
+        assertEquals(0, urls(prefix + "x".repeat(4097 - prefix.length)).size)
+    }
 }
