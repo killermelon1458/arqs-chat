@@ -45,6 +45,8 @@ import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
 import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
 import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import us.voidpoint.arqs.chat.runtime.storage.Trust
+import us.voidpoint.arqs.e2ee.E2eeClock
+import us.voidpoint.arqs.e2ee.MonotonicTime
 import us.voidpoint.arqs.e2ee.store.RelationshipState
 
 /** Contact publication, its recovery after process death, and unpublished trust (PAIR-R3). */
@@ -56,6 +58,59 @@ class ContactPublicationTest {
     private val bob = TestParty(relay = relay)
 
     @After fun tearDown() { alice.close(); bob.close() }
+
+    /** A clock both sides' engines and coordinators can be moved on together. */
+    private class LaterClock : E2eeClock {
+        var laterMs = 0L
+        override fun isWallClockReliable() = true
+        override fun wallMillis() = System.currentTimeMillis() + laterMs
+        override fun monotonic() = MonotonicTime("test", System.nanoTime() + laterMs * 1_000_000)
+    }
+
+    /** Lets the approval record its decision, then fails the save that follows the engine's commit. */
+    private fun dieAfterCommit(party: TestParty, approve: () -> PairingResult) {
+        val database = party.chatStore.supportDatabase()
+        database.execSQL("CREATE TABLE saves (n INTEGER)")
+        database.execSQL("INSERT INTO saves VALUES (0)")
+        database.execSQL(
+            "CREATE TRIGGER die BEFORE INSERT ON pairing_session BEGIN UPDATE saves SET n = n + 1; " +
+                "SELECT CASE WHEN (SELECT n FROM saves) > 1 THEN RAISE(ABORT, 'x') END; END",
+        )
+        assertTrue(approve() is PairingResult.Rejected)
+        database.execSQL("DROP TRIGGER die")
+        database.execSQL("DROP TABLE saves")
+    }
+
+    @Test fun anApprovalCutShortIsFinishedAfterItsInvitationExpired() {
+        for (responder in listOf(true, false)) {
+            val time = LaterClock()
+            TestParty(e2eeClock = time).use { a ->
+                TestParty(e2eeClock = time).use { b ->
+                    val invitation = a.start(PairingMode.IdentityOnly)
+                    val review = b.import(a.export(invitation))
+                    val party: TestParty
+                    if (responder) {
+                        party = b
+                        dieAfterCommit(b) { b.approveResult(review, a) }
+                    } else {
+                        party = a
+                        a.import(b.export(b.approve(review, a)))
+                        dieAfterCommit(a) { a.approveResult(a.session(invitation), b) }
+                    }
+                    assertEquals(1, states(party).size)
+                    assertTrue(contacts(party).isEmpty())
+
+                    time.laterMs = 24L * 3600 * 1000
+                    party.clock.nowMillis += time.laterMs
+                    party.restart()
+                    party.coordinator.publishRecovered()
+
+                    assertEquals("responder=$responder", 1, contacts(party).size)
+                    assertTrue(unpublished(party).isEmpty())
+                }
+            }
+        }
+    }
 
     private fun contacts(party: TestParty) = party.chatStore.installationDao().activeContacts()
     private fun states(party: TestParty) = party.e2ee.relationships().map { it.state }
@@ -259,13 +314,10 @@ class ContactPublicationTest {
         bob.restart()
         bob.clock.nowMillis += 60 * 60 * 1000
 
-        assertTrue("nothing is published without the record", bob.coordinator.publishRecovered().published.isEmpty())
-        assertTrue(contacts(bob).isEmpty())
-        val recovered = bob.coordinator.recoverPending().sessions.single()
-        assertEquals(session.id, recovered.id)
-        val finished = bob.approve(recovered, alice)
-        assertEquals(relationship, finished.relationshipId)
-        publish(bob, finished)
+        // The recorded decision is completed, so nothing waits for the user.
+        assertEquals(1, bob.coordinator.publishRecovered().published.size)
+        assertTrue(bob.coordinator.recoverPending().sessions.isEmpty())
+        assertEquals(relationship, bob.session(session).relationshipId)
         bob.coordinator.publishRecovered()
 
         assertEquals(relationship.toHex(), contacts(bob).single().relationshipId)

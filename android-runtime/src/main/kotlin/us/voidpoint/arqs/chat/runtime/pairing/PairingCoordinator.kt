@@ -1975,6 +1975,7 @@ class PairingCoordinator(
      * stay in [recoverPending] for the user to approve again.
      */
     fun publishRecovered(): PublicationRecovery = synchronized(lock) {
+        finishCommittedApprovals()
         val scan = store.scan()
         val published = mutableListOf<PublicationResult.Published>()
         val failed = mutableMapOf<SessionId, ChatError>()
@@ -1996,6 +1997,27 @@ class PairingCoordinator(
             }
         }
         PublicationRecovery(published, failed, scan.unreadable, scan.quarantined)
+    }
+
+    /**
+     * Completes the record of an approval the process did not live to finish: the engine already
+     * holds the trust, so this repeats the user's own recorded decision and nothing else, whether or
+     * not the invitation has expired since. One that cannot be completed stays listed by
+     * [unpublishedTrust] for the user.
+     */
+    private fun finishCommittedApprovals() {
+        for (session in store.scan().sessions) {
+            val recorded = session.approval ?: continue
+            val review = session.review ?: continue
+            if (!session.isPending() || session.mode == PairingMode.RouteOnly) continue
+            try {
+                if (committedRelationship(session) == null) continue
+                val replace = recorded.replaceContactId?.let { ContactId(UUID.fromString(it)) }
+                approve(session.id, review, replace, null)
+            } catch (_: Exception) {
+                // A temporary key or storage failure: tried again by the next recovery.
+            }
+        }
     }
 
     /**

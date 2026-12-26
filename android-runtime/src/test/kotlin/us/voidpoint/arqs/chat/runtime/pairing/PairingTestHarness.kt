@@ -112,6 +112,7 @@ internal class TestParty(
     private val routeOnly: Boolean = false,
     /** Protects session rows with the KEY-R1 protector over these keys, instead of [protector]. */
     val sessionKeys: InMemorySessionKeys? = null,
+    private val e2eeClock: E2eeClock = E2eeClock.system(),
 ) : AutoCloseable {
     val transport = relay?.Client()
     private val routes = transport?.let { PairingRouteCoordinator(it, it.endpoint, origin) }
@@ -126,7 +127,7 @@ internal class TestParty(
     private fun newE2ee() = ChatE2ee(
         store = ChatE2eeSecurityStore(chatStore), protector = protector,
         context = ApplicationContext.of(APPLICATION_CONTEXT), config = E2eeConfig.defaults(),
-        clock = E2eeClock.system(),
+        clock = e2eeClock,
     )
 
     fun sessionProtector(): KeyProtector =
