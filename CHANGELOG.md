@@ -2,7 +2,11 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.11.0 (2026-12-25)
+## 0.11.1 (2026-12-25)
+
+- Saving or resetting the limits in Settings > Advanced no longer reports "Local storage is unavailable" (the values were saved; since 0.10.0).
+
+## 0.11.0 (2026-12-25, `e7d50e3`)
 
 - A change of network, a VPN included, reconnects at once and transfers continue; "Reconnecting" is shown meanwhile. A connection that dies without a change is replaced after it times out.
 - Slow uploads: fewer packets upload at once and large packets get more time.

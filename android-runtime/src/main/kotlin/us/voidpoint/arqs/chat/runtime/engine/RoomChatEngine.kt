@@ -495,6 +495,8 @@ class RoomChatEngine(
                 deps.limitStore.save(LimitValues(packet?.times(1024L), sends))
                 deps.limits.settingsChanged()
                 local.update { it.copy(limitsChanged = it.limitsChanged + 1) }
+                runtime.onLocalChange()
+                done()
             }
             is Command.SaveDraft -> saveDraft(command)
             is Command.MarkShown -> markShown(command)

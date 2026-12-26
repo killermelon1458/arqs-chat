@@ -297,6 +297,14 @@ class RoomChatEngineTest {
         assertEquals("an enrolled installation does not enroll again", 1, alice.enrollments)
     }
 
+    @Test fun savingAndResettingTheServerLimitsSucceeds() = runBlocking<Unit> {
+        val alice = device()
+        alice.setUp("Alice")
+        alice.engine.submit(Command.SetLimits(null, 1200)).ok()
+        alice.engine.submit(Command.SetLimits(null, null)).ok()
+        assertEquals(ErrorCode.Invalid, alice.engine.submit(Command.SetLimits(1, null)).code())
+    }
+
     @Test fun failedEnrollmentIsRetryableAndAnUncertainOneWaitsForTheUser() = runBlocking<Unit> {
         val alice = device()
         alice.ready()
