@@ -75,6 +75,26 @@ class PairingLinkLifecycleTest {
     }
 
     @Test
+    fun aResponseToOneInvitationCannotBeFiledUnderAnother() {
+        val mode = us.voidpoint.arqs.chat.contract.PairingMode.IdentityOnly
+        val first = alice.start(mode)
+        val second = alice.start(mode)
+        val reply = bob.export(bob.approve(bob.import(alice.export(second)), alice))
+        val exchange = { it: PairingSession -> alice.session(it).exchangeId.toString() }
+        val (prefix, body) = pairingText(reply).split(":", limit = 2)
+        val json = String(java.util.Base64.getUrlDecoder().decode(body))
+        val changed = json.replace(exchange(second), exchange(first))
+        org.junit.Assert.assertNotEquals("the test must change the reference", json, changed)
+        val relabelled = pairingBytes(
+            prefix + ":" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(changed.toByteArray()),
+        )
+
+        val result = alice.coordinator.importPairing(relabelled, us.voidpoint.arqs.chat.contract.PairingSource.Paste)
+
+        assertEquals(ErrorCode.PairingMismatch, result.rejected().code)
+    }
+
+    @Test
     fun cleanupWaitsWhileAnUnansweredOfferCouldOwnTheLink() {
         val first = alice.startRouted()
         val second = alice.startRouted()

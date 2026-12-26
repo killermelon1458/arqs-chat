@@ -421,6 +421,7 @@ class PairingCoordinator(
             if (routeOf(artifact)?.fingerprint?.let { it != peerIdentityId } == true) {
                 return PairingResult.Rejected(mismatch())
             }
+            if (answersAnotherInvitation(initiation, inspected)) return PairingResult.Rejected(mismatch())
             if (isBlockedPeer(peerIdentityId)) {
                 return PairingResult.Rejected(wrong(ErrorCode.Blocked, "peer is blocked"))
             }
@@ -503,6 +504,15 @@ class PairingCoordinator(
     }
 
     /**
+     * The wrapper's exchange reference is unsigned and picks the session; the response itself names
+     * the invitation it answers, which must be that session's own.
+     */
+    private fun answersAnotherInvitation(session: PairingSession?, inspected: InspectedArtifact): Boolean {
+        val own = session?.invitationId ?: return false
+        return inspected is InspectedResponse && inspected.invitationId.toHex() != own.toHex()
+    }
+
+    /**
      * An exact re-import of an artifact already under review returns that session unchanged. A
      * declined or cancelled artifact may be imported again; an expired one stays expired.
      */
@@ -581,7 +591,7 @@ class PairingCoordinator(
 
             // Exact binding checks (bound at import; re-verified against the re-inspected artifact).
             val peerIdentityId = inspected.peerIdentityId.toHex()
-            if (peerIdentityId != session.expectedPeerIdentityId) {
+            if (peerIdentityId != session.expectedPeerIdentityId || answersAnotherInvitation(session, inspected)) {
                 return PairingResult.Rejected(mismatch())
             }
             if (isBlockedPeer(peerIdentityId)) {
