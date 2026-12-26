@@ -255,7 +255,8 @@ class FileTransferTest {
         assertEquals(1, bob.history(alice).count { it.messageId == id.toString() })
         assertEquals(1, bob.storedFiles().size)
 
-        bob.runtime.lifecycle.deleteHistory(bob.conversationId(alice).toString(), id.toString())
+        val order = bob.history(alice).single { it.messageId == id.toString() }.localOrder
+        bob.runtime.lifecycle.deleteHistory(bob.conversationId(alice).toString(), id.toString(), order)
         network.inboxes.getValue(bob.endpoint) += delivery
         bob.runtime.sync()
         bob.runtime.maintain()

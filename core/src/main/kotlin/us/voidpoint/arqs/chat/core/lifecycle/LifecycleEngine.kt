@@ -82,13 +82,16 @@ class LifecycleEngine(
     }
 
     /**
-     * Local deletion of one message or, with a null [messageId], the whole history and draft.
+     * Local deletion of one message, named by its ID and row [order], or with a null [messageId] the
+     * whole history and draft.
      * Trust and route are untouched, and pending delivery of deleted messages is abandoned.
      */
-    fun deleteHistory(conversationId: String, messageId: String?): Admission<Unit> = store.transaction {
-        erase(conversationId, messageId)
-        Admission.Accepted(Unit)
-    }
+    fun deleteHistory(conversationId: String, messageId: String?, order: Long? = null): Admission<Unit> =
+        store.transaction {
+            if (messageId != null && order == null) return@transaction rejected(ErrorCode.Invalid)
+            erase(conversationId, messageId, order)
+            Admission.Accepted(Unit)
+        }
 
     /** The relay no longer has this link: the route is unavailable; trust is not affected. */
     fun linkRevoked(linkId: String): Boolean = store.transaction {
@@ -355,10 +358,10 @@ class LifecycleEngine(
     }
 
     /** Call inside a transaction. */
-    private fun erase(conversationId: String, messageId: String?) {
+    private fun erase(conversationId: String, messageId: String?, order: Long? = null) {
         val now = clock()
         for (entry in store.history(conversationId)) {
-            if (messageId != null && entry.messageId != messageId) continue
+            if (messageId != null && (entry.messageId != messageId || entry.order != order)) continue
             // Erased first, so that abandonment also drops the payload of a delivered message.
             store.erase(conversationId, entry, now)
             if (entry.outgoing) uuid(entry.messageId)?.let { abandon(entry.recipient, it) }

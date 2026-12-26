@@ -363,7 +363,7 @@ class RoomLifecycleTest {
                 message(peer, first)!!.copy(evidence = us.voidpoint.arqs.chat.runtime.storage.Evidence.PeerAccepted),
             )
         }
-        engine().deleteHistory(peer.conversation.toString(), first.toString()).ok()
+        engine().deleteHistory(peer.conversation.toString(), first.toString(), message(peer, first)!!.localOrder).ok()
         assertNull(message(peer, first))
         assertNull(item(peer, first).payload)
         assertNotNull(message(peer, second))

@@ -570,7 +570,7 @@ class RoomChatEngineTest {
         assertArrayEquals(bytes, bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
         assertArrayEquals(bytes, alice.engine.fileBytes(conversation, id, Direction.Outgoing))
 
-        bob.engine.submit(Command.ConfirmDelete(bobConversation, received.id)).ok()
+        bob.engine.submit(Command.ConfirmDelete(bobConversation, received.id, received.order)).ok()
         assertNull(bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
     }
 
@@ -614,6 +614,42 @@ class RoomChatEngineTest {
         assertArrayEquals(other, alice.engine.fileBytes(ours, MessageId(id), Direction.Incoming))
         assertArrayEquals(mine, bob.engine.fileBytes(theirs, MessageId(id), Direction.Incoming))
         assertArrayEquals(other, bob.engine.fileBytes(theirs, MessageId(id), Direction.Outgoing))
+    }
+
+    @Test fun deletingOneOfTwoMessagesWithTheSameIdLeavesTheOther() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        val ours = alice.engine.conversations.value.single().id
+        val theirs = bob.engine.conversations.value.single().id
+        for (deleted in listOf(Direction.Incoming, Direction.Outgoing)) {
+            val id = UUID.randomUUID()
+            bob.engine.send(SendText(id, theirs, "question $deleted", null)).ok()
+            await { alice.messages().any { it.id.value == id } }
+            alice.engine.send(SendText(id, ours, "answer $deleted", null)).ok()
+            await { alice.messages().count { it.id.value == id } == 2 }
+            val target = alice.messages().single { it.id.value == id && it.direction == deleted }
+            assertEquals(
+                "an ID alone deletes nothing", ErrorCode.Invalid,
+                alice.engine.submit(Command.ConfirmDelete(ours, target.id)).code(),
+            )
+            alice.engine.submit(Command.ConfirmDelete(ours, target.id, target.order)).ok()
+            val left = alice.messages().filter { it.id.value == id }
+            assertEquals("after deleting the $deleted one", 1, left.size)
+            assertTrue(left.single().direction != deleted)
+        }
+    }
+
+    @Test fun aQuoteOfAnIdThatNamesTwoMessagesIsNotGuessed() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        val ours = alice.engine.conversations.value.single().id
+        val theirs = bob.engine.conversations.value.single().id
+        val id = UUID.randomUUID()
+        bob.engine.send(SendText(id, theirs, "theirs", null)).ok()
+        await { alice.messages().any { it.id.value == id } }
+        alice.engine.send(SendText(id, ours, "ours", null)).ok()
+        alice.send("the reply", MessageId(id))
+        fun quote(messages: List<Message>) = messages.single { it.text == "the reply" }.reply!!
+        assertEquals(ReplyAvailability.Missing, quote(alice.messages()).availability)
+        assertNull(quote(alice.messages()).preview)
     }
 
     @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {

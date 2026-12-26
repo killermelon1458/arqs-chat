@@ -62,7 +62,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val save = rememberFileSaver(model, screen.id)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var delete by remember { mutableStateOf<MessageId?>(null) }
+    var delete by remember { mutableStateOf<Message?>(null) }
     var menu by remember { mutableStateOf(false) }
     // The message whose menu is open and where its bubble was.
     var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
@@ -232,7 +232,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     cancelFileAlreadyAcceptedNotice(message)?.let { model.message = it }
                     model.submit(Command.CancelFile(screen.id, message.id))
                 },
-                onDelete = { delete = message.id },
+                onDelete = { delete = message },
             ),
             { held = null },
         ) {
@@ -250,21 +250,21 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 onReply = { viewing = null; model.edit(screen.id, composer.text, message.id) },
                 onSave = { save(message) },
                 onInfo = { info = messageKey(message) },
-                onDelete = { delete = message.id },
+                onDelete = { delete = message },
             ),
         ) { viewing = null }
     }
-    delete?.let { id ->
+    delete?.let { chosen ->
         Confirm(
             "Delete message?", "This deletes only your copy on this device. It is not recalled from the other person.",
-            "Delete", { model.submit(Command.ConfirmDelete(screen.id, id)) }, { delete = null },
+            "Delete", { model.submit(Command.ConfirmDelete(screen.id, chosen.id, chosen.order)) }, { delete = null },
         )
     }
 }
 
 @Composable
 private fun quotedPhoto(model: AppViewModel, conversation: ConversationId, messages: List<Message>, message: Message): Quoted? {
-    val target = message.reply?.let { reply -> messages.find { it.id == reply.target } } ?: return null
+    val target = message.reply?.let { reply -> messages.singleOrNull { it.id == reply.target } } ?: return null
     return rememberPhoto(model, conversation, target)?.let { Quoted(it) }
 }
 

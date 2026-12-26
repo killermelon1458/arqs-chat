@@ -29,7 +29,13 @@ sealed interface Command<T> {
     data class ResumeFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
     /** Asks the sender of an offered file for its content. */
     data class DownloadFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
-    data class ConfirmDelete(val conversation: ConversationId, val message: MessageId?) : Command<Unit>
+    /**
+     * Deletes one message, or with neither [message] nor [order] the whole history. An ID alone does
+     * not name a message: the other side chooses its own and may reuse ours, so [order] (the
+     * [Message.order] of the one chosen) is required with it.
+     */
+    data class ConfirmDelete(val conversation: ConversationId, val message: MessageId?, val order: Long? = null) :
+        Command<Unit>
     data class StartPairing(val mode: PairingMode, val contact: ContactId?) : Command<SessionId>
     data class ResumePairing(val session: SessionId) : Command<Unit>
     data class ClosePairing(val session: SessionId) : Command<Unit>

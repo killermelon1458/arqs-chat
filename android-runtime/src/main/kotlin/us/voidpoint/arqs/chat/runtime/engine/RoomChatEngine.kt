@@ -520,7 +520,9 @@ class RoomChatEngine(
             is Command.DownloadFile -> runtime.transfers.download(command.conversation.value, command.message.value)
                 .also { runtime.onLocalChange() }
             is Command.ConfirmDelete -> runtime.lifecycle
-                .deleteHistory(command.conversation.value.toString(), command.message?.value?.toString())
+                .deleteHistory(
+                    command.conversation.value.toString(), command.message?.value?.toString(), command.order,
+                )
                 .also {
                     runtime.notifications.cancel(command.conversation.value.toString())
                     runtime.onLocalChange()

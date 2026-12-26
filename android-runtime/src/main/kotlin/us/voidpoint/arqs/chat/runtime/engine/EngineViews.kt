@@ -147,6 +147,7 @@ internal class EngineViews(private val chat: ChatStore) {
             else -> null
         }
         val record = chat.transferDao().transfer(file.relationshipId, file.messageId)
+            ?.takeIf { it.sending == (row.direction == StoredDirection.Outgoing) }
         val transfer = record?.let {
             val phase = when (FileState.valueOf(it.state)) {
                 FileState.Offered -> TransferPhase.Offered
@@ -177,18 +178,22 @@ internal class EngineViews(private val chat: ChatStore) {
         return ChatError(code, true, NextAction.Retry)
     }
 
+    /** The quoted message, unless the ID names none or more than one (the peer chooses its own IDs). */
     private fun reply(conversation: String, target: String): Reply? {
         val id = uuidOrNull(target) ?: return null
-        val text = chat.supportDatabase().query(
-            "SELECT content FROM message WHERE conversationId = ? AND id = ? LIMIT 1",
+        val database = chat.supportDatabase()
+        val texts = database.query(
+            "SELECT content FROM message WHERE conversationId = ? AND id = ? LIMIT 2",
             arrayOf<Any>(conversation, target),
-        ).use { if (it.moveToFirst()) it.getString(0) else null }
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+        val deleted = database.query(
+            "SELECT 1 FROM message_tombstone WHERE conversationId = ? AND messageId = ? LIMIT 2",
+            arrayOf<Any>(conversation, target),
+        ).use { it.count }
+        val text = texts.singleOrNull().takeIf { deleted == 0 }
         val availability = when {
             text != null -> ReplyAvailability.Available
-            chat.supportDatabase().query(
-                "SELECT 1 FROM message_tombstone WHERE conversationId = ? AND messageId = ? LIMIT 1",
-                arrayOf<Any>(conversation, target),
-            ).use { it.moveToFirst() } -> ReplyAvailability.Deleted
+            texts.isEmpty() && deleted == 1 -> ReplyAvailability.Deleted
             else -> ReplyAvailability.Missing
         }
         return Reply(MessageId(id), text?.take(PREVIEW_CHARS), availability)

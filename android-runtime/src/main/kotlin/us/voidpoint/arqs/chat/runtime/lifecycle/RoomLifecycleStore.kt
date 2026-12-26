@@ -130,7 +130,9 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     }
 
     override fun history(conversationId: String): List<HistoryEntry> = messages.history(conversationId).map {
-        HistoryEntry(it.recipientIdentityId, it.senderIdentityId, it.messageId, it.direction == Direction.Outgoing)
+        HistoryEntry(
+            it.recipientIdentityId, it.senderIdentityId, it.messageId, it.direction == Direction.Outgoing, it.localOrder,
+        )
     }
 
     override fun erase(conversationId: String, entry: HistoryEntry, nowMs: Long) {

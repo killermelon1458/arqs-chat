@@ -18,7 +18,10 @@ data class LifecycleContact(
 data class LifecycleRoute(val id: String, val linkId: String, val serverId: Int, val active: Boolean)
 
 /** A history row, keyed as storage keys it. */
-data class HistoryEntry(val recipient: String, val sender: String, val messageId: String, val outgoing: Boolean)
+/** [order] is the row's own key, which no peer can choose. */
+data class HistoryEntry(
+    val recipient: String, val sender: String, val messageId: String, val outgoing: Boolean, val order: Long = 0,
+)
 
 data class OwnName(val name: String?, val revision: Long)
 
