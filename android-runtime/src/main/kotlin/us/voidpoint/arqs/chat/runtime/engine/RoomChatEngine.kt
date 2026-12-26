@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
+import java.io.IOException
+import android.database.sqlite.SQLiteException
 import kotlinx.coroutines.Job
 import us.voidpoint.arqs.chat.core.limits.LimitValues
 import us.voidpoint.arqs.chat.contract.LimitSettings
@@ -286,7 +288,7 @@ class RoomChatEngine(
 
     private fun <S, T> observe(source: Flow<S>, read: (S) -> Load<T>): Flow<Load<T>> =
         source.map(read).distinctUntilChanged()
-            .catch { emit(Load.Failed(ChatError(ErrorCode.StorageUnavailable, true, NextAction.Retry))) }
+            .catch { emit(Load.Failed(failure(it))) }
             .flowOn(io)
 
     // Actions
@@ -540,7 +542,7 @@ class RoomChatEngine(
             }
             is Command.SetAsidePairing -> setAside(command)
             is Command.SetAsideLostKeyPairings -> setAsideLostKeys(command)
-        }.let { it as Admission<Any> }
+        }
     }
 
     // Setup
@@ -1081,8 +1083,8 @@ class RoomChatEngine(
             block()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            Admission.Rejected(ChatError(ErrorCode.StorageUnavailable, true, NextAction.Retry))
+        } catch (e: Exception) {
+            Admission.Rejected(failure(e))
         }
     }
 
@@ -1104,6 +1106,23 @@ class RoomChatEngine(
     private fun operation(): Admission<OperationId> = Admission.Accepted(OperationId(UUID.randomUUID()))
 
     private fun done(): Admission<Unit> = Admission.Accepted(Unit)
+}
+
+/**
+ * Storage trouble is reported as such. Anything else is unexpected and carries what a report needs:
+ * the kinds of error and where they arose, never their messages, which may quote stored content.
+ */
+internal fun failure(error: Throwable): ChatError {
+    val chain = generateSequence(error) { it.cause }.take(4).toList()
+    if (chain.any { it is SQLiteException || it is IOException }) {
+        return ChatError(ErrorCode.StorageUnavailable, true, NextAction.Retry)
+    }
+    val details = chain.joinToString("\ncaused by ") { cause ->
+        cause.javaClass.name + cause.stackTrace.take(6).joinToString("") {
+            "\n  at ${it.className}.${it.methodName}:${it.lineNumber}"
+        }
+    }
+    return ChatError(ErrorCode.Unexpected, true, NextAction.Retry, details)
 }
 
 /** A bare HTTPS origin in canonical form, or null. */

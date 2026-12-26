@@ -22,12 +22,20 @@ enum class ErrorCode {
     SetupRequired, KeyUnavailable, IdentityLost, Invalid, Oversize, Unsupported,
     Expired, Cancelled, PairingMismatch, VerificationRequired, ReplacementRequired,
     WrongOrigin, NicknameConflict, Blocked, RouteUnavailable, CleanupPending,
-    Temporary, RateLimited, Uncertain, TerminalSend, StorageUnavailable, Permission
+    Temporary, RateLimited, Uncertain, TerminalSend, StorageUnavailable, Permission,
+    /** A fault in the app itself; [ChatError.details] says where. */
+    Unexpected
 }
 
 enum class NextAction { None, Retry, Review, OpenSettings, RestoreRoute, ConfirmReset }
 
-data class ChatError(val code: ErrorCode, val retryable: Boolean, val nextAction: NextAction)
+data class ChatError(
+    val code: ErrorCode,
+    val retryable: Boolean,
+    val nextAction: NextAction,
+    /** Text that can be copied into a report; holds no private data. */
+    val details: String? = null,
+)
 
 sealed interface Admission<out T> {
     data class Accepted<T>(val value: T, val operation: OperationId? = null) : Admission<T>

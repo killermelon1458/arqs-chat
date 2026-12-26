@@ -87,6 +87,7 @@ fun errorText(error: ChatError): String = when (error.code) {
     ErrorCode.Uncertain -> "The outcome is unknown. It may or may not have succeeded."
     ErrorCode.TerminalSend -> "The message was rejected and could not be sent."
     ErrorCode.StorageUnavailable -> "Local storage is unavailable."
+    ErrorCode.Unexpected -> "Something unexpected went wrong. Details you can copy:\n${error.details}"
     ErrorCode.Permission -> "A permission is needed."
 }
 

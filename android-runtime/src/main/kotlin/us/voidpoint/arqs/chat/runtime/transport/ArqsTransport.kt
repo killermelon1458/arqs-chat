@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.transport
 
+import us.voidpoint.arqs.chat.core.limits.PollPace
 import us.voidpoint.arqs.chat.core.connect.causes
 import java.io.InterruptedIOException
 import us.voidpoint.arqs.ARQSClient
@@ -97,6 +98,7 @@ class ArqsTransport private constructor(
     /** Clients for packets too large for the usual time limit, by that limit. */
     private val uploads = HashMap<Double, ARQSClient>()
     private var droppedAt = 0L
+    private val pollPace = PollPace()
 
     /** A large packet on a slow link gets the time it needs instead of failing over and over. */
     @Synchronized
@@ -148,7 +150,20 @@ class ArqsTransport private constructor(
     }
 
     override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = attempt(onConnection, ::dropIfStalled) {
-        client.pollInbox(waitSeconds, limit, maxResponseBytes = responseCapBytes).map { d ->
+        val asked = minOf(limit, pollPace.most)
+        val started = System.nanoTime()
+        val got = try {
+            // The wait for something to arrive does not eat into the time to download it.
+            client.pollInbox(waitSeconds, asked, requestTimeout = waitSeconds + BASE_TIMEOUT, maxResponseBytes = responseCapBytes)
+        } catch (e: ARQSError) {
+            if (causes(e).any { it is InterruptedIOException }) pollPace.timedOut(asked)
+            throw e
+        }
+        pollPace.received(
+            asked, got.size, got.sumOf { it.packet.body?.length?.toLong() ?: 0L },
+            (System.nanoTime() - started) / 1_000_000,
+        )
+        got.map { d ->
             val p = d.packet
             Delivery(
                 id = d.deliveryId,

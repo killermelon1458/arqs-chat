@@ -2,7 +2,13 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.11.1 (2026-12-25)
+## 0.11.2 (2026-12-25)
+
+- Saving the server limits shows "Saved."
+- "Local storage is unavailable" is shown only for storage failures; other faults have their own message with details to copy.
+- Slow downloads: fewer packets are asked for at once, so that a response arrives in time, and a waiting request keeps its full time to download.
+
+## 0.11.1 (2026-12-25, `444864e`)
 
 - Saving or resetting the limits in Settings > Advanced no longer reports "Local storage is unavailable" (the values were saved; since 0.10.0).
 

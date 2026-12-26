@@ -305,6 +305,15 @@ class RoomChatEngineTest {
         assertEquals(ErrorCode.Invalid, alice.engine.submit(Command.SetLimits(1, null)).code())
     }
 
+    @Test fun onlyStorageFailuresSaySoAndOthersCarryDetailsWithoutMessages() {
+        assertEquals(ErrorCode.StorageUnavailable, failure(android.database.sqlite.SQLiteFullException("x")).code)
+        assertEquals(ErrorCode.StorageUnavailable, failure(RuntimeException(java.io.IOException("x"))).code)
+        val error = failure(IllegalStateException("secret name", ClassCastException("secret text")))
+        assertEquals(ErrorCode.Unexpected, error.code)
+        val details = error.details.orEmpty()
+        assertTrue(details, "ClassCastException" in details && "secret" !in details)
+    }
+
     @Test fun failedEnrollmentIsRetryableAndAnUncertainOneWaitsForTheUser() = runBlocking<Unit> {
         val alice = device()
         alice.ready()

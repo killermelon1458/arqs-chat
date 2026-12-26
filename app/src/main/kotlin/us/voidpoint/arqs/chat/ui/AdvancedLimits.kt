@@ -32,12 +32,12 @@ fun AdvancedLimits(model: AppViewModel, limits: LimitSettings) {
     )
     limits.refusedPacketKib?.let { Text(refusedPacketText(it), color = MaterialTheme.colorScheme.error) }
     WideOutlinedButton("Save limits", enabled = packetOk && sendsOk) {
-        model.submit(Command.SetLimits(packetValue, sendsValue))
+        model.submit(Command.SetLimits(packetValue, sendsValue)) { model.message = "Saved." }
     }
     WideOutlinedButton("Reset to default", enabled = limits.packetKib != null || limits.sendsPerMinute != null) {
         packet = ""
         sends = ""
-        model.submit(Command.SetLimits(null, null))
+        model.submit(Command.SetLimits(null, null)) { model.message = "Saved." }
     }
 }
 
