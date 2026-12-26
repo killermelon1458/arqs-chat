@@ -155,12 +155,16 @@ class TransferCoordinator(
         val key = TransferKey(context, transferId)
         val record = store.get(key)?.takeIf { it.state.open } ?: return
         if (seq <= record.peerFlowSeq) return
-        val next = record.copy(peerHold = state, peerFlowSeq = seq, updatedAt = now())
+        // After a long pause the expiry starts over; other messages from a peer extend nothing.
+        val next = record.copy(
+            peerHold = state, peerFlowSeq = seq,
+            updatedAt = if (record.peerHold == FlowState.Paused) now() else record.updatedAt,
+        )
         store.put(next)
         requested.remove(key)
         nudges.remove(key)
+        // The resend budget stays: a peer must not be able to refill it by saying that it goes on.
         if (!next.held) {
-            freshBudget(key)
             goOn(next)
             tick()
         }

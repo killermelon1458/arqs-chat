@@ -326,6 +326,20 @@ class TransferCoordinatorTest {
     }
 
     @Test
+    fun aPeerCannotRefillTheResendBudgetBySayingThatItGoesOn() {
+        val key = start(chunks = 2)
+        partly(key, frames = 1)
+        val request = "Request|${key.transferId}||0".toByteArray()
+        repeat(30) {
+            a.coordinator.onFlow(CTX, key.transferId, it + 1L, FlowState.Running)
+            a.coordinator.onFrame(CTX, request)
+            while (a.coordinator.poll(CTX) != null) a.chunksOut++
+        }
+        assertTrue(a.records[key]!!.stalledUntil > clock)
+        assertTrue(a.chunksOut < 15)
+    }
+
+    @Test
     fun aTransferThatKeepsMakingProgressNeverStalls() {
         for (keepOneIn in listOf(2, 4, 8)) {
             val random = kotlin.random.Random(keepOneIn)

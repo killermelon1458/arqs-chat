@@ -213,6 +213,22 @@ class TransferDeviceTest {
                         .let { it as? Admission.Accepted }?.value?.takeIf { it.maxBytes > 1_000_000 }
                 }.also { report("limit ${it.maxBytes} ${it.cause}") }
             }
+            // Startup, one text out and one in, at whatever app memory this device now gives.
+            "exchange" -> {
+                report("maxMemoryMb=${Runtime.getRuntime().maxMemory() shr 20}")
+                val theirs = arguments.getString("theirs")!!
+                val id = engine.send(
+                    SendText(UUID.randomUUID(), conversation().id, arguments.getString("mine")!!, null),
+                ).ok()
+                await("my text delivered", 240) {
+                    messages().singleOrNull { it.id == id }
+                        ?.takeIf { it.evidence == Evidence.PeerAccepted || it.evidence == Evidence.Read }
+                }
+                await("their text", 240) {
+                    messages().firstOrNull { it.direction == Direction.Incoming && it.text == theirs }
+                }
+                report("failing now: ${engine.diagnostics.value.problem?.what ?: "nothing"}")
+            }
             "send" -> {
                 // Prepared by the host; cleaned as the app cleans a picked photo.
                 val original = File(files, arguments.getString("file")!!)
