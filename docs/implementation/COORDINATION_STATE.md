@@ -94,3 +94,6 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 - 0.12.0 (`fb78b1b`): pause and resume of chunked transfers, and the resend limit pauses with retries. Database version 5.
 - Open: the S7 is not visible over ADB; a paused incoming transfer has no receiver-side cancel; file acceptance, mobile data settings, sharing into the app and the rest of C1b are not started.
 - Next, queued by the owner: the security review corrections job in Agent Exchange (`followups/2026-12-26-security-review-corrections.md` at `d231965`).
+
+- 0.13.0 (`c3ce25b`, branch `task/SECFIX`): security corrections stage 1 (findings 1-4), reported in Agent Exchange. SEC stays open.
+- Next, owner request 2026-12-26, before stage 2: either side can cancel a file transfer at any point (and the receiver can decline); only the pauser resumes; cancelling is final, frees the receiver's partial file even with the other side offline, shows who cancelled, survives late packets and works against older versions; buttons confirmed by tapping on a real device.
