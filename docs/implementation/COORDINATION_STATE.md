@@ -97,3 +97,4 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 
 - 0.13.0 (`c3ce25b`, branch `task/SECFIX`): security corrections stage 1 (findings 1-4), reported in Agent Exchange. SEC stays open.
 - Next, owner request 2026-12-26, before stage 2: either side can cancel a file transfer at any point (and the receiver can decline); only the pauser resumes; cancelling is final, frees the receiver's partial file even with the other side offline, shows who cancelled, survives late packets and works against older versions; buttons confirmed by tapping on a real device.
+- 0.14.0 (`6b77859`, branch `task/SECFIX`): that request is done, 740 tests (1 skipped), buttons tapped on the S21 (sender and receiver). Not yet on the tablet. Next: security corrections stage 2.
