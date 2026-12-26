@@ -364,8 +364,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     suspend fun <T> exclusively(block: suspend () -> T): T = maintaining.withLock { block() }
 
     /** Clears the user's reported losses; see [deferredStatus]. */
-    fun acknowledgeDeferredLosses() {
-        binding().acceptor?.acknowledgeDeferredLosses()
+    fun acknowledgeDeferredLosses(shown: Int) {
+        binding().acceptor?.acknowledgeDeferredLosses(shown)
     }
 
     /** Call after an identity reset: everything cached for the old identity is rebuilt. */

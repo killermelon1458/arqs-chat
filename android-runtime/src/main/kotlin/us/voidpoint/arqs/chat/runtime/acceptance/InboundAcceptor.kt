@@ -326,10 +326,10 @@ class InboundAcceptor(
         return status.copy(pending = status.pending + held.digests().count { !held.isAccepted(it) })
     }
 
-    /** Clears reported losses, once the user has seen them. */
+    /** Clears the [shown] oldest losses, once the user has seen that many. Later ones stay reported. */
     @Synchronized
-    fun acknowledgeDeferredLosses() {
-        ledger.acknowledgeLosses()
+    fun acknowledgeDeferredLosses(shown: Int = Int.MAX_VALUE) {
+        ledger.acknowledgeLosses(shown)
         reconcileQuietly()
     }
 

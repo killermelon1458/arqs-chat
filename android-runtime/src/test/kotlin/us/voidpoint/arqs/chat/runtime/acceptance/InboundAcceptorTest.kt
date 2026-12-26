@@ -955,6 +955,29 @@ class InboundAcceptorTest {
         assertTrue(alice.store.transportDao().quarantineStats().count <= StorageLimits.MAX_QUARANTINE_ENTRIES)
     }
 
+    @Test
+    fun dismissingClearsOnlyTheLossesThatWereShown() {
+        val clock = TestClock()
+        val alice = Party(clock = clock)
+        val bob = Party()
+        val (rel, _) = respond(alice, bob)
+        assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
+        clock.elapsedMs = day
+        assertEquals(DeferredStatus(expired = 1), alice.acceptor.deferredStatus())
+        // A second is lost after the first was shown and before Dismiss is handled.
+        val carol = Party()
+        val (other, _) = respond(alice, carol)
+        assertEquals(held, alice.accept(carol.seal(other, text(UUID.randomUUID()))))
+        clock.elapsedMs = 2 * day
+        assertEquals(DeferredStatus(expired = 2), alice.acceptor.deferredStatus())
+
+        alice.acceptor.acknowledgeDeferredLosses(1)
+
+        assertEquals(DeferredStatus(expired = 1), alice.acceptor.deferredStatus())
+        alice.acceptor.acknowledgeDeferredLosses(1)
+        assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+    }
+
     private val day = 24L * 3600 * 1000
 
     @Test

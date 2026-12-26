@@ -569,8 +569,8 @@ class RoomChatEngine(
                 kick()
                 result
             }
-            Command.AcknowledgeLostMessages -> {
-                runtime.acknowledgeDeferredLosses()
+            is Command.AcknowledgeLostMessages -> {
+                runtime.acknowledgeDeferredLosses(command.shown)
                 refreshLosses()
                 done()
             }

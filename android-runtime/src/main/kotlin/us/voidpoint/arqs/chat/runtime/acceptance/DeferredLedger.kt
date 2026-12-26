@@ -191,10 +191,25 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
     }
 
     /** Rows are kept as settled; [reconcile] drops those whose entry has left custody. */
-    fun acknowledgeLosses() = store.inTransaction {
-        for (row in rows().filter { it.state in LOSSES }) update(row, QuarantineState.Consumed)
-        store.removeReleasedQuarantine(listOfNotNull(store.transportDao().quarantine(OVERFLOW)?.id))
-        Unit
+    fun acknowledgeLosses(shown: Int) = store.inTransaction {
+        var left = maxOf(0, shown)
+        // Folded losses are the oldest, then rows by when they were lost.
+        store.transportDao().quarantine(OVERFLOW)?.let { counter ->
+            var (expired, refused) = folded()
+            val fromExpired = minOf(left, expired)
+            val fromRefused = minOf(left - fromExpired, refused)
+            expired -= fromExpired
+            refused -= fromRefused
+            left -= fromExpired + fromRefused
+            if (expired + refused == 0) {
+                store.removeReleasedQuarantine(listOf(counter.id))
+            } else {
+                store.transportDao().updateQuarantine(counter.copy(lastError = "$expired,$refused"))
+            }
+        }
+        for (row in rows().filter { it.state in LOSSES }.sortedBy { it.processedAtMs }.take(left)) {
+            update(row, QuarantineState.Consumed)
+        }
     }
 
     private fun rows(): List<QuarantineEntity> =
