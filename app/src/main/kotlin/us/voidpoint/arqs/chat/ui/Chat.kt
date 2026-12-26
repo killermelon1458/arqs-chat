@@ -53,6 +53,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val contact by remember(screen.contact) { model.engine.contact(screen.contact) }
         .collectAsStateWithLifecycle(Load.Loading)
     val conversations by model.engine.conversations.collectAsStateWithLifecycle()
+    val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
     val installation by model.engine.installation.collectAsStateWithLifecycle()
     val summary = conversations.find { it.id == screen.id }
     val view = (contact as? Load.Data)?.value
@@ -193,6 +194,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
                                     onOpenPhoto = { viewing = key },
                                     onDownload = { model.submit(Command.DownloadFile(screen.id, message.id)) },
+                                    reconnecting = diagnostics.reconnecting || diagnostics.connection != null,
                                 )
                             }
                         }

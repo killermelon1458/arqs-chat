@@ -3,7 +3,6 @@ package us.voidpoint.arqs.chat.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -72,7 +71,7 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
         Trust.Revoked -> "Revoked"
     })
     Text("Identity fingerprint")
-    SelectionContainer { Text(contact.fingerprint ?: "Unavailable") }
+    Text(contact.fingerprint ?: "Unavailable")
 
     OutlinedTextField(
         nickname, { nickname = it; nicknameError = null }, Modifier.fillMaxWidth(), singleLine = true,

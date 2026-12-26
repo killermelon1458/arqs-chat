@@ -207,6 +207,8 @@ data class Diagnostics(
     /** Exception types behind an unexplained connection problem, for the user to copy. */
     val connectionDetails: String? = null,
     val limits: LimitSettings = LimitSettings(),
+    /** The network just changed and no request has finished on the new one yet. */
+    val reconnecting: Boolean = false,
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
 )

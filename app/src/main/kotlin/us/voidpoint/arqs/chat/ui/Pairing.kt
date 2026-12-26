@@ -9,7 +9,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -249,7 +248,7 @@ fun PairingReview(view: PairingView, busy: Boolean, onApprove: () -> Unit, onDec
         shownName(view.displayHint)?.let { Text("Name (not verified): $it") }
         Text("Received by: " + sourceDescription(view.source))
         Text("Full identity fingerprint")
-        SelectionContainer {
+        Column {
             Text(
                 fingerprint ?: "Unavailable",
                 Modifier.testTag("fingerprint").semantics {

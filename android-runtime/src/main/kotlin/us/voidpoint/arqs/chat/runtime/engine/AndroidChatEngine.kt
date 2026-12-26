@@ -26,13 +26,17 @@ object AndroidChatEngine {
             app.getSharedPreferences(CREDENTIALS, Context.MODE_PRIVATE), AndroidCredentialKey::obtain,
         )
         val connection = MutableStateFlow<ConnectionFault?>(null)
+        var engine: RoomChatEngine? = null
         val dependencies = AndroidChatRuntime.dependencies(app, vault) { config ->
             ArqsTransport.fromConfig(config).also {
-                it.onConnection = { fault -> connection.value = fault }
+                it.onConnection = { fault ->
+                    if (fault == null) engine?.reached()
+                    if (fault == null || engine?.settlingAfterNetworkChange() != true) connection.value = fault
+                }
                 it.responseCapBytes = FileLimits.responseCap(Runtime.getRuntime().maxMemory())
             }
         }
-        return RoomChatEngine(
+        val created = RoomChatEngine(
             dependencies,
             ChatRuntime(dependencies),
             vault,
@@ -40,5 +44,8 @@ object AndroidChatEngine {
             CoroutineScope(SupervisorJob() + Dispatchers.IO),
             connection,
         ).also { it.start() }
+        engine = created
+        watchDefaultNetwork(app) { created.networkChanged() }
+        return created
     }
 }

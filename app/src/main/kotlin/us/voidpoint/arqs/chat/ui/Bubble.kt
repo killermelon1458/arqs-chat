@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.ui
 
+import us.voidpoint.arqs.chat.ui.logic.TransferRate
+import kotlinx.coroutines.delay
+import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.ui.text.style.TextDecoration
@@ -12,7 +15,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -88,6 +90,8 @@ fun MessageBubble(
     quoted: Quoted? = null,
     onOpenPhoto: () -> Unit = {},
     onDownload: () -> Unit = {},
+    /** The network changed or the server cannot be reached just now. */
+    reconnecting: Boolean = false,
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -125,6 +129,7 @@ fun MessageBubble(
             val transfer = message.attachment?.transfer
             if (transfer?.phase == TransferPhase.Active) {
                 LinearProgressIndicator({ transfer.fraction }, Modifier.width(160.dp))
+                TransferLine(message.id, message.attachment?.size ?: 0, transfer.fraction, reconnecting)
             } else if (transfer == null && sendingInProgress(message)) {
                 LinearProgressIndicator(Modifier.width(160.dp))
             }
@@ -299,7 +304,7 @@ private fun MessageText(message: Message, selectable: Boolean) {
         Label(shown, described)
         return
     }
-    SelectionContainer(
+    OwnSelection(
         Modifier.onFocusChanged {
             if (it.hasFocus) selected.value = message.id
             else if (selected.value == message.id) selected.value = null
@@ -338,4 +343,17 @@ private fun Quote(reply: Reply, quoted: Quoted?, onJump: (MessageId) -> Unit, ac
         }
         Label(label, style = MaterialTheme.typography.bodySmall)
     }
+}
+
+@Composable
+private fun TransferLine(id: MessageId, size: Long, fraction: Float, reconnecting: Boolean) {
+    val rate = remember(id, reconnecting) { TransferRate(size) }
+    val latest by rememberUpdatedState(fraction)
+    val line by produceState("", rate) {
+        while (true) {
+            value = rate.line(SystemClock.elapsedRealtime(), latest)
+            delay(1_000)
+        }
+    }
+    Text(if (reconnecting) "Reconnecting" else line, style = MaterialTheme.typography.bodySmall)
 }

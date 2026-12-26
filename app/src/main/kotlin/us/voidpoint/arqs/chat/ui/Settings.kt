@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -73,7 +72,7 @@ fun SettingsScreen(model: AppViewModel) {
                 WideOutlinedButton("Share picture with contacts") { share = true }
             }
             Text("Your identity fingerprint")
-            SelectionContainer { Text(installation.fingerprint ?: "Unavailable") }
+            Text(installation.fingerprint ?: "Unavailable")
             installation.fingerprint?.let { value ->
                 TextButton(onClick = { copyText(context, "Fingerprint", value) }) { Label("Copy fingerprint") }
             }

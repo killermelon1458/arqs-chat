@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
+import kotlinx.coroutines.Job
 import us.voidpoint.arqs.chat.core.limits.LimitValues
 import us.voidpoint.arqs.chat.contract.LimitSettings
 import java.net.URI
@@ -78,6 +79,7 @@ private val SNAPSHOT_TABLES = arrayOf(
 /** State that is not in the database. */
 private data class Local(
         val limitsChanged: Int = 0,
+        val reconnecting: Boolean = false,
     val loaded: Boolean = false,
     val fingerprint: String? = null,
     /** Why a stored identity cannot be used right now. */
@@ -94,6 +96,8 @@ private data class Local(
  * The production [ChatEngine] over [ChatRuntime] and its database. Construct one per process and
  * call [start] once. Construction does no I/O. Nothing here logs.
  */
+private const val SETTLE_MS = 15_000L
+
 class RoomChatEngine(
     private val deps: RuntimeDependencies,
     val runtime: ChatRuntime,
@@ -157,6 +161,33 @@ class RoomChatEngine(
             launch { retryEnrollmentWhileUnconnected() }
             isolated { enrollIfNeeded(explicit = false) }
         }
+    }
+
+    private var settling: Job? = null
+
+    /**
+     * The default network changed, a VPN included. Errors are not shown while the app reconnects;
+     * one that persists appears when [SETTLE_MS] has passed.
+     */
+    @Synchronized
+    fun networkChanged() {
+        settling?.cancel()
+        local.update { it.copy(reconnecting = true) }
+        connection.value = null
+        settling = scope.launch {
+            isolated { runtime.networkChanged() }
+            isolated { enrollIfNeeded(explicit = false) }
+            delay(SETTLE_MS)
+            local.update { it.copy(reconnecting = false) }
+        }
+    }
+
+    /** True while a failure is still expected from the change of network. */
+    fun settlingAfterNetworkChange(): Boolean = local.value.reconnecting
+
+    /** A request finished, so the new network works. */
+    fun reached() {
+        if (local.value.reconnecting) local.update { it.copy(reconnecting = false) }
     }
 
     /** Setup has no poll loop, so it is repeated here until the server can be talked to. */
@@ -1028,6 +1059,7 @@ class RoomChatEngine(
             linksLeftBehind = state.recovery?.let { it.retainedLinkIds.size + it.linkMayRemain.size } ?: 0,
             connection = connection.value?.problem,
             connectionDetails = connection.value?.details,
+            reconnecting = state.reconnecting,
             limits = deps.limitStore.load().let { set ->
                 LimitSettings(
                     set.packetBytes?.div(1024)?.toInt(), set.sendsPerWindow,

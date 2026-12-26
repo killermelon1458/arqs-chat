@@ -272,6 +272,17 @@ class TransferCoordinator(
 
     // Local progress.
 
+    /** After the network changed: repeat now what is outstanding instead of waiting out a backoff. */
+    @Synchronized
+    fun nudgeNow() {
+        for (pace in nudges.values) {
+            pace.at = now() - MAX_BACKOFF_MS
+            pace.attempts = 1
+        }
+        requested.clear()
+        tick()
+    }
+
     /** Call after work, frames and on a timer. */
     @Synchronized
     fun tick() {

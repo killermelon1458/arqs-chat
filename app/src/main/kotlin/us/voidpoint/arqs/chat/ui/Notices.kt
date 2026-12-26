@@ -65,7 +65,9 @@ fun ConnectionNotice(model: AppViewModel) {
     val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
     val context = LocalContext.current.applicationContext
     val details = diagnostics.connectionDetails
-    diagnostics.connection?.let {
+    if (diagnostics.reconnecting) {
+        Text("Reconnecting", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
+    } else diagnostics.connection?.let {
         Notice(connectionText(it), details?.let { "Copy details" }) {
             copyText(context, "Connection details", connectionDetailsReport(details.orEmpty()))
         }

@@ -383,6 +383,19 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         if (foreground?.isActive != true) deps.scheduler.scheduleIn(0)
     }
 
+    /**
+     * The device's network changed, a VPN included. Old connections are dropped, waits caused by
+     * the old network end, and transfers ask again for what they lack. Blocking.
+     */
+    fun networkChanged() {
+        transports.reconnect()
+        if (ready()) {
+            engine.retryNow()
+            transfers.networkChanged()
+        }
+        onLocalChange()
+    }
+
     /** Submits what is due. Without a usable enrollment nothing is attempted or counted. */
     suspend fun drain() = withContext(deps.io) {
         if (ready() && binding().transport != null) engine.drain()
@@ -566,7 +579,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             val hinted = (report as? PollReport.PollFailed)?.retryAfterSeconds?.coerceIn(0, 31_536_000)
             if (hinted != null) pause = maxOf(pause, hinted * 1_000)
             // A server's hint is not cut short by local changes.
-            if (hinted != null && !failed) delay(pause) else withTimeoutOrNull(pause) { pollWake.receive() }
+            if (hinted != null && !failed) delay(pause)
+            // A local change or a new network starts the backoff afresh.
+            else if (withTimeoutOrNull(pause) { pollWake.receive() } != null) backoff = 0
         }
     }
 

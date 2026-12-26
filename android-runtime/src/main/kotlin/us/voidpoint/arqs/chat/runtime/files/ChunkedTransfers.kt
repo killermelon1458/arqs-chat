@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.files
 
-import kotlinx.coroutines.sync.Semaphore
+import us.voidpoint.arqs.chat.core.limits.UploadPace
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import us.voidpoint.arqs.chat.core.limits.Limits
 import java.io.File
@@ -70,6 +71,7 @@ class ChunkedTransfers(
     /** Packets whose submission did not finish, repeated unchanged. */
     private val unsent = ArrayDeque<CarrierPacket>()
     @Volatile private var pausedUntil = 0L
+    private val pace = UploadPace()
     private var tickedAt = 0L
     /** Follows the settings; a transfer already running keeps its chunk size. */
     private val budget get() = maxOf(112L, limits.frameBudget())
@@ -97,6 +99,11 @@ class ChunkedTransfers(
         }
 
     private val coordinator get() = parts.second
+
+    fun networkChanged() {
+        pausedUntil = 0
+        if (used()) synchronized(this) { coordinator.nudgeNow() }
+    }
 
     /** The largest file that may be offered now. */
     fun plan(): ChunkPlan? = limits.chunkPlan(
@@ -244,25 +251,27 @@ class ChunkedTransfers(
      * still uploading, with no more in memory than the device allows.
      */
     private suspend fun send(contexts: List<String>): Boolean = coroutineScope {
-        val parallel = (limits.memoryPayloadBytes / server.current().packetBytes).coerceIn(1L, MAX_PARALLEL).toInt()
-        val uploading = Semaphore(parallel)
+        val most = (limits.memoryPayloadBytes / server.current().packetBytes).coerceIn(1L, MAX_PARALLEL).toInt()
+        val finished = Channel<Unit>(Channel.UNLIMITED)
+        var uploading = 0
         val started = clock()
         var sent = false
         while (clock() >= pausedUntil && clock() - started in 0 until TICK_MS) {
-            uploading.acquire()
+            while (uploading >= minOf(most, pace.parallel)) {
+                finished.receive()
+                uploading--
+            }
             val packet = synchronized(this@ChunkedTransfers) {
                 if (clock() < pausedUntil) null else unsent.removeFirstOrNull() ?: next(contexts)
-            }
-            if (packet == null) {
-                uploading.release()
-                break
-            }
+            } ?: break
             sent = true
+            uploading++
             launch {
                 try {
-                    submit(packet)
+                    val from = clock()
+                    if (submit(packet)) pace.succeeded(clock() - from, most)
                 } finally {
-                    uploading.release()
+                    finished.trySend(Unit)
                 }
             }
         }
@@ -284,13 +293,14 @@ class ChunkedTransfers(
         return null
     }
 
-    private suspend fun submit(packet: CarrierPacket) {
-        val result = transport.submit(packet) as? TransportResult.Failed ?: return
+    /** True when the server took the packet. */
+    private suspend fun submit(packet: CarrierPacket): Boolean {
+        val result = transport.submit(packet) as? TransportResult.Failed ?: return true
         when (result.kind) {
             TransportFailure.RateLimited, TransportFailure.Temporary, TransportFailure.Uncertain,
             TransportFailure.Unauthorized,
             -> {
-                if (result.kind == TransportFailure.RateLimited) outbound.slowDown()
+                if (result.kind == TransportFailure.RateLimited) outbound.slowDown() else pace.failed()
                 synchronized(this) { if (unsent.size < MAX_PARALLEL) unsent.addLast(packet) }
                 pausedUntil = clock() + (result.retryAfterSeconds?.coerceIn(1, 3600)?.times(1000) ?: RETRY_MS)
             }
@@ -298,6 +308,7 @@ class ChunkedTransfers(
             // Dropped: the receiver asks again for what it lacks.
             else -> Unit
         }
+        return false
     }
 
     /**

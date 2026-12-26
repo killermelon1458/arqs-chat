@@ -20,11 +20,13 @@ fun ChatApp(model: AppViewModel) {
             val avatars = remember(model) { avatarCache { model.engine.avatar(it) } }
             CompositionLocalProvider(LocalAvatars provides avatars) {
               Box(Modifier.fillMaxSize()) {
-                when {
+                Selectable(Modifier.fillMaxSize()) {
+                  when {
                     installation.identity == IdentityStatus.Lost -> IdentityLostScreen(model)
                     installation.identity != IdentityStatus.Available || installation.displayName == null ->
                         OnboardingScreen(model, installation)
                     else -> Screens(model)
+                  }
                 }
                 model.message?.let {
                     NoticeBar(

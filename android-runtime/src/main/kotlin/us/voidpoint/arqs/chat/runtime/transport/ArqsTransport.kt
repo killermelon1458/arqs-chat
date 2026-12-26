@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.transport
 
+import us.voidpoint.arqs.chat.core.connect.causes
+import java.io.InterruptedIOException
 import us.voidpoint.arqs.ARQSClient
 import us.voidpoint.arqs.ARQSConnectionError
 import us.voidpoint.arqs.ARQSError
@@ -74,7 +76,7 @@ data class EnrollmentOutcome(
  * construction and [enrollTestOnly] fixture paths.
  */
 class ArqsTransport private constructor(
-    private val client: ARQSClient,
+    @Volatile private var client: ARQSClient,
     val defaultEndpointId: UUID,
 ) : TransportPort, Closeable {
 
@@ -85,22 +87,50 @@ class ArqsTransport private constructor(
     var responseCapBytes: Long = 64L * 1024 * 1024
 
     /** Production construction: binds a canonical HTTPS origin and credential. */
-    constructor(config: TransportConfig) : this(
-        ARQSClient(
-            requireCanonicalHttpsOrigin(config.origin),
-            config.apiKey.also { require(it.isNotBlank()) { "Credential required" } },
-            transportPolicy = TransportPolicy.REQUIRE_HTTPS,
-            allowLocalHttpAuth = false,
-        ),
-        config.defaultEndpointId,
-    )
+    constructor(config: TransportConfig) : this(secureClient(config, BASE_TIMEOUT), config.defaultEndpointId) {
+        make = { seconds -> secureClient(config, seconds) }
+    }
+
+    /** Null for a client handed in, which is never replaced. */
+    private var make: ((Double) -> ARQSClient)? = null
+
+    /** Clients for packets too large for the usual time limit, by that limit. */
+    private val uploads = HashMap<Double, ARQSClient>()
+    private var droppedAt = 0L
+
+    /** A large packet on a slow link gets the time it needs instead of failing over and over. */
+    @Synchronized
+    private fun uploader(bytes: Int): ARQSClient {
+        val make = make ?: return client
+        val seconds = uploadTimeoutSeconds(bytes)
+        return if (seconds <= BASE_TIMEOUT) client else uploads.getOrPut(seconds) { make(seconds) }
+    }
+
+    @Synchronized
+    override fun reconnect() {
+        val make = make ?: return
+        val old = uploads.values + client
+        client = make(BASE_TIMEOUT)
+        uploads.clear()
+        old.forEach { runCatching { it.close() } }
+    }
+
+    /** A request that timed out may have left a dead connection in the pool. */
+    @Synchronized
+    private fun dropIfStalled(error: ARQSError) {
+        if (causes(error).none { it is InterruptedIOException }) return
+        val now = System.nanoTime() / 1_000_000
+        if (droppedAt != 0L && now - droppedAt < 10_000) return
+        droppedAt = now
+        reconnect()
+    }
 
     override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
         if (packet.from != defaultEndpointId || packet.to == packet.from || packet.base64Body.isEmpty()) {
             return TransportResult.Failed(TransportFailure.Invalid)
         }
-        return attemptMutating(onConnection) {
-            val result = client.sendPacket(
+        return attemptMutating(onConnection, ::dropIfStalled) {
+            val result = uploader(packet.base64Body.length).sendPacket(
                 fromEndpointId = packet.from,
                 toEndpointId = packet.to,
                 body = packet.base64Body.takeIf { it.isNotEmpty() },
@@ -117,7 +147,7 @@ class ArqsTransport private constructor(
         }
     }
 
-    override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = attempt(onConnection) {
+    override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = attempt(onConnection, ::dropIfStalled) {
         client.pollInbox(waitSeconds, limit, maxResponseBytes = responseCapBytes).map { d ->
             val p = d.packet
             Delivery(
@@ -135,14 +165,14 @@ class ArqsTransport private constructor(
         }
     }
 
-    override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> = attemptMutating(onConnection) {
+    override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> = attemptMutating(onConnection, ::dropIfStalled) {
         client.ackDelivery(deliveryId, AckStatus.RECEIVED)
         Unit
     }
 
     override suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer> {
         if (endpoint != defaultEndpointId) return TransportResult.Failed(TransportFailure.Invalid)
-        return attemptMutating(onConnection) {
+        return attemptMutating(onConnection, ::dropIfStalled) {
             val code = client.requestLinkCode(endpoint, LinkMode.BIDIRECTIONAL)
             validatedOffer(code, endpoint) ?: throw ARQSProtocolError("Link offer failed validation")
         }
@@ -150,17 +180,17 @@ class ArqsTransport private constructor(
 
     override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
         if (endpoint != defaultEndpointId || code.isBlank()) return TransportResult.Failed(TransportFailure.Invalid)
-        return attemptMutating(onConnection) {
+        return attemptMutating(onConnection, ::dropIfStalled) {
             val link = client.redeemLinkCode(code, endpoint)
             validatedLink(link, endpoint) ?: throw ARQSProtocolError("Redeemed link failed validation")
         }
     }
 
-    override suspend fun listLinks(): TransportResult<List<RouteLink>> = attempt(onConnection) {
+    override suspend fun listLinks(): TransportResult<List<RouteLink>> = attempt(onConnection, ::dropIfStalled) {
         client.listLinks().mapNotNull { validatedLink(it, defaultEndpointId) }
     }
 
-    override suspend fun revokeLink(id: UUID): TransportResult<Unit> = attemptMutating(onConnection) {
+    override suspend fun revokeLink(id: UUID): TransportResult<Unit> = attemptMutating(onConnection, ::dropIfStalled) {
         client.revokeLink(id)
         Unit
     }
@@ -248,19 +278,9 @@ private fun sanitizeDetail(e: ARQSError): String? = when (e) {
     else -> connectionFault(e)?.let { listOfNotNull(it.problem.name, it.details).joinToString("\n") }
 }
 
-private suspend fun <T> attempt(report: (ConnectionFault?) -> Unit, block: suspend () -> T): TransportResult<T> =
-    try {
-        TransportResult.Ok(block()).also { report(null) }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: ARQSError) {
-        report(connectionFault(e))
-        TransportResult.Failed(e.toTransportFailure())
-    }
-
-/** Mutating operations: a lost/unreadable response is uncertain (acceptance unknown). */
-private suspend fun <T> attemptMutating(
+private suspend fun <T> attempt(
     report: (ConnectionFault?) -> Unit,
+    failed: (ARQSError) -> Unit = {},
     block: suspend () -> T,
 ): TransportResult<T> =
     try {
@@ -269,7 +289,29 @@ private suspend fun <T> attemptMutating(
         throw e
     } catch (e: ARQSError) {
         report(connectionFault(e))
+        failed(e)
+        TransportResult.Failed(e.toTransportFailure())
+    } catch (_: IllegalStateException) {
+        // The client was replaced between being picked and being used; nothing left the device.
+        TransportResult.Failed(TransportFailure.Temporary, neverSent = true)
+    }
+
+/** Mutating operations: a lost/unreadable response is uncertain (acceptance unknown). */
+private suspend fun <T> attemptMutating(
+    report: (ConnectionFault?) -> Unit,
+    failed: (ARQSError) -> Unit = {},
+    block: suspend () -> T,
+): TransportResult<T> =
+    try {
+        TransportResult.Ok(block()).also { report(null) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: ARQSError) {
+        report(connectionFault(e))
+        failed(e)
         TransportResult.Failed(e.toMutatingFailure(), neverSent = neverSent(e))
+    } catch (_: IllegalStateException) {
+        TransportResult.Failed(TransportFailure.Uncertain)
     }
 
 private const val OVERSIZE_DETAIL = "packet exceeds max packet bytes"
@@ -379,3 +421,20 @@ private fun requireCanonicalHttpsOrigin(origin: String): String {
     }
     return origin
 }
+
+internal const val BASE_TIMEOUT = 30.0
+
+/** Enough for [bytes] at about 160 kilobits a second, in steps so that few clients are made. */
+internal fun uploadTimeoutSeconds(bytes: Int): Double {
+    var seconds = BASE_TIMEOUT
+    while (seconds < bytes / 20_000.0) seconds *= 2
+    return seconds
+}
+
+private fun secureClient(config: TransportConfig, seconds: Double) = ARQSClient(
+    requireCanonicalHttpsOrigin(config.origin),
+    config.apiKey.also { require(it.isNotBlank()) { "Credential required" } },
+    timeout = seconds,
+    transportPolicy = TransportPolicy.REQUIRE_HTTPS,
+    allowLocalHttpAuth = false,
+)

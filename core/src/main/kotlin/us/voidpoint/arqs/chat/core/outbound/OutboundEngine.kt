@@ -210,6 +210,21 @@ class OutboundEngine(
     fun refundFileSend() = fileShare.refund()
 
     /**
+     * The network changed: work waiting out a connection failure is due now. An attempt whose outcome
+     * is unknown still keeps the minimum gap before it is repeated.
+     */
+    fun retryNow() = store.transaction {
+        val now = clock()
+        for (id in store.runnable(Long.MAX_VALUE, 500)) {
+            val item = store.item(id) ?: continue
+            val unknown = item.lastError == TransportFailure.Uncertain.name
+            if (item.state != OutboundState.Waiting || !unknown && item.lastError != TransportFailure.Temporary.name) continue
+            val due = if (unknown) maxOf(now, item.updatedAtMs + 60_000) else now
+            if ((item.nextAttemptAtMs ?: due) > due) store.updateItem(item.copy(nextAttemptAtMs = due))
+        }
+    }
+
+    /**
      * The recipient refused a file. Automatic work stops and the file is kept; only a manual retry
      * sends it again, sealed anew under a new packet ID. Safe inside the acceptance transaction.
      */

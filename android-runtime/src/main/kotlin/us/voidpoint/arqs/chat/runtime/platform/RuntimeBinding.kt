@@ -58,6 +58,9 @@ internal class TransportCache(
     }
 
     @Synchronized
+    fun reconnect() = clients.values.forEach { it.reconnect() }
+
+    @Synchronized
     fun close() {
         for (client in clients.values) {
             try {

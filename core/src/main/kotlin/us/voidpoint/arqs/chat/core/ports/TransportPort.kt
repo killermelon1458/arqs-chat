@@ -39,6 +39,9 @@ sealed interface TransportResult<out T> {
 
 /** One client for an enrolled node, with authenticated origin bound at construction. */
 interface TransportPort {
+    /** Drops every open connection, so that the next request makes a new one. */
+    fun reconnect() {}
+
     suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt>
     suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>>
     suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit>
