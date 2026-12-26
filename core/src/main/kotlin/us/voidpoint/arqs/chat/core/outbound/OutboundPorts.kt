@@ -11,6 +11,9 @@ interface OutboundStore {
 
     fun path(conversationId: UUID): PathResult
 
+    /** False once the user turned read receipts off. */
+    fun sendsReadReceipts(): Boolean = true
+
     /** The outgoing message to [recipient], or null when absent or deleted. */
     fun message(recipient: String, id: UUID): OutboundMessage?
 

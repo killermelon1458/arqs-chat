@@ -534,6 +534,11 @@ class OutboundEngine(
         var reseal = false
         store.transaction {
             val now = clock()
+            // A duplicate delivery can arm a read receipt again after the user turned them off.
+            if (request.intent == ReplyIntent.Read && !store.sendsReadReceipts()) {
+                store.setReceipt(request.id, ReceiptProgress.Failed, null, "disabled")
+                return@transaction
+            }
             val path = when (val found = store.path(request.conversationId)) {
                 is PathResult.Ready -> found.path
                 is PathResult.Unavailable -> {

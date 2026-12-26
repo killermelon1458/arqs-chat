@@ -50,6 +50,8 @@ class RoomOutboundStore(
     private val outbox get() = chat.outboxDao()
     private val transport get() = chat.transportDao()
 
+    override fun sendsReadReceipts(): Boolean = chat.installation()?.sendReadReceipts != false
+
     override fun <T> transaction(block: () -> T): T = chat.inTransaction(block)
 
     override fun path(conversationId: UUID): PathResult {

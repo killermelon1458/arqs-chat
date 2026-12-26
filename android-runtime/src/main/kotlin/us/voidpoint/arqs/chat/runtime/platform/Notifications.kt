@@ -11,7 +11,14 @@ import android.content.Intent
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 
 /** One conversation's notification. [title] and [text] are null when previews are off. */
-data class ConversationNotice(val conversationId: String, val title: String?, val text: String?, val unread: Int) {
+data class ConversationNotice(
+    val conversationId: String,
+    val title: String?,
+    val text: String?,
+    val unread: Int,
+    /** Replaces a shown notification without sound or vibration. */
+    val quiet: Boolean = false,
+) {
     override fun toString(): String = "ConversationNotice(unread=$unread)"
 }
 
@@ -96,6 +103,15 @@ class MessageNotifications(
         if (highest != after) marks.lastOrder = highest
     }
 
+    /** Takes sender and message out of notifications already shown, without alerting again. */
+    @Synchronized
+    fun redact() {
+        for (id in sink.shown()) {
+            val unread = chat.installationDao().conversation(id)?.unreadCount ?: continue
+            sink.post(ConversationNotice(id, title = null, text = null, unread = unread, quiet = true))
+        }
+    }
+
     /** Call after history of a conversation was deleted, so no deleted preview stays visible. */
     fun cancel(conversationId: String) = sink.cancel(conversationId)
 
@@ -132,6 +148,7 @@ class AndroidNotificationSink(context: Context) : NotificationSink {
             .setContentTitle(notice.title ?: GENERIC)
             .setContentText(notice.text)
             .setNumber(notice.unread)
+            .setOnlyAlertOnce(notice.quiet)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(generic)
             .setContentIntent(open(notice.conversationId))

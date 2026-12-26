@@ -261,6 +261,19 @@ interface OutboxDao {
     )
     fun pendingReceipts(nowMs: Long, limit: Int): List<ReceiptIntentEntity>
 
+    @Query(
+        "UPDATE receipt_intent SET state = 'Failed', nextAttemptAtMs = NULL, terminalReason = 'disabled', " +
+            "updatedAtMs = :nowMs WHERE kind = 'Read' AND state IN ('Pending', 'Sending')",
+    )
+    fun dropReadIntents(nowMs: Long)
+
+    @Query(
+        "UPDATE outbox SET state = 'Terminal', nextAttemptAtMs = NULL, terminalReason = 'disabled', " +
+            "updatedAtMs = :nowMs WHERE kind = 'Receipt' AND dedupeKey LIKE 'Read:%' " +
+            "AND state NOT IN ('Sent', 'Terminal')",
+    )
+    fun dropReadItems(nowMs: Long)
+
     @Query("SELECT * FROM receipt_intent WHERE id = :id")
     fun receiptIntent(id: String): ReceiptIntentEntity?
 

@@ -91,6 +91,7 @@ private class Device(private val network: Network) : AutoCloseable {
     var enrollFailure: TransportFailure? = null
     /** The server keeps a packet this long instead of what was asked. */
     var keptFor: Long? = null
+    var offline = false
     /** How far the phone's clock is set ahead, as the E2EE library sees it. */
     var clockAhead = 0L
     private val wallClock = object : E2eeClock {
@@ -108,6 +109,7 @@ private class Device(private val network: Network) : AutoCloseable {
 
     private val transport: TransportPort = object : TransportPort by client {
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
+            if (offline) return TransportResult.Failed(TransportFailure.Temporary)
             synchronized(network) {
                 network.inboxes.getOrPut(packet.to) { mutableListOf() } += Delivery(UUID.randomUUID(), packet)
             }
@@ -183,6 +185,14 @@ private class Device(private val network: Network) : AutoCloseable {
 
     /** What the runtime's deferred ledger records when received data is dropped. */
     fun dropReceivedData() = DeferredLedger(chatStore, System::currentTimeMillis).refused("0".repeat(64))
+
+    /** Read receipts that could still be sent. */
+    fun unsentReadReceipts(): Int = chatStore.supportDatabase().query(
+        "SELECT (SELECT COUNT(*) FROM receipt_intent WHERE kind = 'Read' AND state IN ('Pending', 'Sending')) + " +
+            "(SELECT COUNT(*) FROM outbox WHERE kind = 'Receipt' AND dedupeKey LIKE 'Read:%' " +
+            "AND state NOT IN ('Sent', 'Terminal'))",
+        emptyArray<Any>(),
+    ).use { it.moveToFirst(); it.getInt(0) }
 
     /** What a process that died during enrollment leaves behind. */
     fun recordPendingEnrollment() {
@@ -297,6 +307,28 @@ class RoomChatEngineTest {
         alice.engine.setForeground(true)
         bob.engine.setForeground(true)
         return alice to bob
+    }
+
+    @Test fun turningPrivacySwitchesOffAlsoCoversWhatIsAlreadyWaiting() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        alice.send("private words")
+        bob.received("private words")
+        await { bob.sink.posted.any { it.text == "private words" } }
+        val conversation = bob.engine.conversations.value.single().id
+        val preferences = bob.engine.preferences.value
+        bob.engine.submit(Command.UpdatePreferences(preferences.copy(notificationPreviews = false))).ok()
+        assertEquals(null, bob.sink.posted.last().text)
+        assertEquals(null, bob.sink.posted.last().title)
+
+        await { alice.messages().first().evidence == Evidence.PeerAccepted }
+        bob.offline = true
+        val incoming = bob.messages().first()
+        bob.engine.submit(Command.MarkShown(conversation, setOf(incoming.id), ForegroundToken(UUID.randomUUID()))).ok()
+        await { bob.unsentReadReceipts() > 0 }
+        bob.engine.submit(
+            Command.UpdatePreferences(preferences.copy(notificationPreviews = false, sendReadReceipts = false)),
+        ).ok()
+        assertEquals(0, bob.unsentReadReceipts())
     }
 
     @Test fun aTextThatExpiredUnconfirmedCanBeSentAgainUnderTheSameId() = runBlocking<Unit> {

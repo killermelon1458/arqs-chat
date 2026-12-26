@@ -858,13 +858,21 @@ class RoomChatEngine(
     // Conversations and preferences
 
     private fun updatePreferences(preferences: Preferences): Admission<Unit> {
-        updateInstallation {
-            it.copy(
-                appearance = StoredAppearance.valueOf(preferences.appearance.name), accent = preferences.accent,
-                sendReadReceipts = preferences.sendReadReceipts,
-                notificationPreviews = preferences.notificationPreviews,
-            )
+        chat.inTransaction {
+            updateInstallation {
+                it.copy(
+                    appearance = StoredAppearance.valueOf(preferences.appearance.name), accent = preferences.accent,
+                    sendReadReceipts = preferences.sendReadReceipts,
+                    notificationPreviews = preferences.notificationPreviews,
+                )
+            }
+            // Read receipts not yet accepted by the server are dropped; delivery receipts continue.
+            if (!preferences.sendReadReceipts) {
+                chat.outboxDao().dropReadIntents(clock())
+                chat.outboxDao().dropReadItems(clock())
+            }
         }
+        if (!preferences.notificationPreviews) runtime.notifications.redact()
         refresh()
         return Admission.Accepted(Unit)
     }
@@ -885,9 +893,9 @@ class RoomChatEngine(
      */
     private fun markShown(command: Command.MarkShown): Admission<Unit> {
         val conversationId = command.conversation.value.toString()
-        val send = chat.installation()?.sendReadReceipts == true
         var armed = false
         chat.inTransaction {
+            val send = chat.installation()?.sendReadReceipts == true
             val dao = chat.installationDao()
             val conversation = dao.conversation(conversationId) ?: return@inTransaction
             val shown = command.messages.mapTo(HashSet()) { it.value.toString() }
