@@ -2,6 +2,15 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.14.0 (2026-12-26)
+
+Cancelling file transfers.
+
+- Either person can cancel a transfer at any stage, and the receiver can decline one. Cancelling is final and both chats say who did it.
+- The receiver's partial file is deleted, also while the other person is offline; they are told when they reconnect.
+- The sender can send a cancelled or failed file again, without a second stored copy.
+- Pause, Resume and Cancel are buttons under the file. When both paused, both must resume.
+
 ## 0.13.0 (2026-12-26, `c3ce25b`)
 
 Fixes from the security review, stage 1.

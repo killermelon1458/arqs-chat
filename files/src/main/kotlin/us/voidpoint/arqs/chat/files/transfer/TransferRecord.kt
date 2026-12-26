@@ -15,7 +15,11 @@ enum class TransferState {
     val open: Boolean get() = this == Offered || this == Accepted || this == Active
 }
 
-enum class TransferReason { ByUser, ByPeer, Blocked, Declined, TooLarge, Limit, Expired, ResendLimit, Engine, Paused, PacketSize }
+enum class TransferReason {
+    ByUser, ByPeer, Blocked, Declined, TooLarge, Limit, Expired, ResendLimit, Engine, Paused, PacketSize,
+    /** This user cancelled a send, and the other side turned out to have the whole file already. */
+    ArrivedFirst,
+}
 
 data class TransferRecord(
     val key: TransferKey,
@@ -43,9 +47,12 @@ data class TransferRecord(
     /** Numbers of the last pause or resume said and heard, so that a late one changes nothing. */
     val flowSeq: Long = 0,
     val peerFlowSeq: Long = 0,
-    /** Pauses at the resend limit since the last progress; each waits longer. */
+    /**
+     * Pauses at the resend limit since the last progress; each waits longer. Once this user has
+     * cancelled, the times the peer was told.
+     */
     val stalls: Int = 0,
-    /** When a transfer paused at the resend limit tries again, or 0. */
+    /** When a transfer paused at the resend limit tries again, or a cancel is said again; or 0. */
     val stalledUntil: Long = 0,
 ) {
     /** No file data is asked for or sent. */
@@ -71,6 +78,8 @@ interface TransferControls {
     fun accept(key: TransferKey, maxFrame: Long)
     fun cancel(key: TransferKey)
     fun flow(key: TransferKey, state: FlowState, seq: Long) = Unit
+    /** The chat still shows this transfer, so how it ended is kept. */
+    fun shown(key: TransferKey): Boolean = false
 }
 
 fun interface TransferFiles {

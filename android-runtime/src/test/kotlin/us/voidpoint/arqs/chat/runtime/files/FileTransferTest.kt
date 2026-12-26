@@ -175,6 +175,98 @@ class FileTransferTest {
         }
     }
 
+    private fun Node.part(id: UUID) =
+        record(id).ref?.let { runtime.files.file("chunked/obj/$it") }?.takeIf { it.isFile }
+
+    /** A download that stopped part way: thirty packets arrived and the link then failed. */
+    private suspend fun partly(alice: Node, bob: Node, bytes: ByteArray): UUID {
+        alice.setPacketKib(64)
+        bob.setPacketKib(64)
+        repeat(4) {
+            alice.runtime.maintain()
+            exchange(alice, bob)
+            bob.runtime.maintain()
+            exchange(bob, alice)
+        }
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        var taken = 0
+        alice.whileSubmitting = { if (++taken == 30) alice.submitFailure = TransportFailure.Temporary }
+        assertTrue(run(alice, bob, 20) { alice.now += 2_000; bob.now += 2_000; bob.moved(id) > 0 })
+        alice.whileSubmitting = null
+        alice.submitFailure = null
+        return id
+    }
+
+    @Test
+    fun eitherSideCancelsWhileTheOtherIsOfflineAndTheSenderCanSendAgain() = runBlocking {
+        for (features in listOf(CHAT_FEATURES, emptyList())) {
+            for (receiverCancels in listOf(true, false)) {
+                val alice = node(features)
+                val bob = node(features)
+                connect(alice, bob)
+                val bytes = content(20_000_000)
+                val id = partly(alice, bob, bytes)
+                val part = bob.part(id)!!
+                val who = if (receiverCancels) bob else alice
+                val other = if (receiverCancels) alice else bob
+                assertTrue(who.runtime.transfers.cancel(who.conversationId(other), id))
+                assertEquals("Cancelled", who.state(id))
+                if (receiverCancels) assertTrue("deleted at once", !part.exists())
+                // The other side is away, and this one restarts before it ever hears.
+                who.restart()
+                repeat(3) { who.now += 2_000; who.runtime.sync() }
+                assertEquals("Cancelled", who.state(id))
+                other.restart()
+                run(alice, bob, 40) { alice.now += 2_000; bob.now += 2_000; false }
+                assertEquals("Cancelled", alice.state(id))
+                assertEquals("Cancelled", bob.state(id))
+                assertEquals("ByUser", who.record(id).reason)
+                assertEquals("ByPeer", other.record(id).reason)
+                assertTrue("the part is deleted", !part.exists())
+                assertNull(bob.received(alice, id)!!.localName)
+                val kept = alice.chat.fileDao().byMessageId(id.toString()).single().localName!!
+                assertArrayEquals("the sender's file stays", bytes, alice.runtime.files.file(kept)!!.readBytes())
+                assertEquals(SendStatus.Failed, alice.sent(bob, id).sendStatus)
+                assertEquals(
+                    if (receiverCancels) "TRANSFER_ByPeer" else "TRANSFER_ByUser",
+                    alice.sent(bob, id).failureReason,
+                )
+                // Neither a cancel nor a resume does anything now.
+                assertTrue(!who.runtime.transfers.cancel(who.conversationId(other), id))
+                assertTrue(!other.runtime.transfers.pause(other.conversationId(who), id, false))
+                assertNull("only the sender sends again", bob.runtime.transfers.sendAgain(bob.conversationId(alice), id))
+                assertTrue(alice.runtime.transfers.sendAgain(alice.conversationId(bob), id) is Admission.Accepted)
+                val again = alice.history(bob).map { UUID.fromString(it.messageId) }.single { it != id }
+                assertEquals("one stored copy", kept, alice.chat.fileDao().byMessageId(again.toString()).single().localName)
+                assertTrue(run(alice, bob) { bob.state(again) == "Offered" })
+                assertTrue(bob.runtime.transfers.download(bob.conversationId(alice), again) is Admission.Accepted)
+                assertTrue(run(alice, bob, 300) { alice.now += 2_000; bob.now += 2_000; bob.state(again) == "Done" })
+                assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, again)!!.localName!!)!!.readBytes())
+                assertEquals("Cancelled", bob.state(id))
+            }
+        }
+    }
+
+    @Test
+    fun aWaitingFileIsCancelledOrDeclinedFromEitherSide() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        for (receiverDeclines in listOf(true, false)) {
+            val id = alice.sendLarge(bob, content(500_000))
+            assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+            val who = if (receiverDeclines) bob else alice
+            val other = if (receiverDeclines) alice else bob
+            assertTrue(who.runtime.transfers.cancel(who.conversationId(other), id))
+            who.restart()
+            assertTrue(run(alice, bob) { alice.state(id) == "Cancelled" && bob.state(id) == "Cancelled" })
+            assertEquals(if (receiverDeclines) "Declined" else "ByUser", who.record(id).reason)
+            assertEquals("ByPeer", other.record(id).reason)
+            assertTrue(bob.runtime.transfers.download(bob.conversationId(alice), id) is Admission.Rejected)
+        }
+    }
+
     @Test
     fun aLargeFileContinuesAfterBothSidesRestartMidway() = runBlocking {
         val (alice, bob) = connected()

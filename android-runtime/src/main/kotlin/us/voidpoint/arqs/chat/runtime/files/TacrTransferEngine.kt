@@ -83,16 +83,23 @@ class TacrTransferEngine(state: File, sources: File, objects: File, maxFrame: Lo
         return uuid(decoded.transferId) to asked.stream().toArray()
     }
 
+    override fun frameOf(frame: ByteArray): Pair<UUID, FrameKind>? {
+        val decoded = (Wire.decode(frame, Wire.MAX_WIRE_FRAME) as? Wire.Result.Ok)?.frame ?: return null
+        return uuid(decoded.transferId) to kindOf(decoded.type)
+    }
+
+    private fun kindOf(type: MessageType) = when (type) {
+        MessageType.MANIFEST -> FrameKind.Manifest
+        MessageType.DATA -> FrameKind.Chunk
+        MessageType.REQUEST_DATA -> FrameKind.Request
+        MessageType.COMPLETE -> FrameKind.Complete
+        MessageType.COMPLETE_ACK -> FrameKind.CompleteAck
+        else -> FrameKind.Other
+    }
+
     override fun poll(context: String): OutgoingFrame? {
         val out = engine.poll(context) ?: return null
-        val kind = when (out.type) {
-            MessageType.MANIFEST -> FrameKind.Manifest
-            MessageType.DATA -> FrameKind.Chunk
-            MessageType.REQUEST_DATA -> FrameKind.Request
-            MessageType.COMPLETE -> FrameKind.Complete
-            MessageType.COMPLETE_ACK -> FrameKind.CompleteAck
-            else -> FrameKind.Other
-        }
+        val kind = kindOf(out.type)
         val index = if (kind == FrameKind.Chunk) ByteBuffer.wrap(out.frame, DATA_INDEX_OFFSET, 4).int else null
         return OutgoingFrame(uuid(out.key.transferId), kind, index, out.frame)
     }

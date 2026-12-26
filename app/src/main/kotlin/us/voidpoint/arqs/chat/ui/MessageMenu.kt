@@ -44,7 +44,7 @@ fun messageActions(
     if (message.attachment?.available == true) add(MessageAction("Save", run = onSave))
     add(MessageAction("Info", run = onInfo))
     if (message.direction == Direction.Outgoing && message.retryable) add(MessageAction("Retry", sendAllowed, onRetry))
-    if (canCancelFile(message)) add(MessageAction("Cancel sending", run = onCancelSending))
+    if (canCancelFile(message)) add(MessageAction(cancelLabel(message), run = onCancelSending))
     add(MessageAction("Delete from this device", run = onDelete))
 }
 

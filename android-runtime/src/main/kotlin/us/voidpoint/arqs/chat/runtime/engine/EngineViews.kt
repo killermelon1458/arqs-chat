@@ -2,7 +2,9 @@ package us.voidpoint.arqs.chat.runtime.engine
 
 import java.time.Instant
 import java.util.UUID
+import us.voidpoint.arqs.chat.contract.Cancelled
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.files.transfer.TransferReason
 import us.voidpoint.arqs.chat.files.transfer.FlowState
 import us.voidpoint.arqs.chat.files.transfer.TransferState as FileState
 import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
@@ -161,6 +163,7 @@ internal class EngineViews(private val chat: ChatStore) {
                 if (it.chunkCount > 0) (moved.toFloat() / it.chunkCount).coerceIn(0f, 1f) else 0f
             val hold = when {
                 phase != TransferPhase.Active -> null
+                it.pausedByUser && it.peerHold == FlowState.Paused.name -> TransferHold.ByBoth
                 it.pausedByUser -> TransferHold.ByYou
                 it.stalledUntil != 0L -> TransferHold.Stalled
                 it.peerHold == FlowState.Paused.name -> TransferHold.ByThem
@@ -168,7 +171,13 @@ internal class EngineViews(private val chat: ChatStore) {
                 else -> null
             }
             val retryAt = it.stalledUntil.takeIf { _ -> hold == TransferHold.Stalled }?.let(Instant::ofEpochMilli)
-            TransferState(phase, fraction, hold, retryAt)
+            val cancelled = when (it.reason.takeIf { _ -> phase == TransferPhase.Cancelled }) {
+                TransferReason.ByUser.name, TransferReason.Declined.name -> Cancelled.ByYou
+                TransferReason.ByPeer.name -> Cancelled.ByThem
+                TransferReason.ArrivedFirst.name -> Cancelled.ByYouTooLate
+                else -> null
+            }
+            TransferState(phase, fraction, hold, retryAt, cancelled)
         }
         return Attachment(file.name, file.mediaType, file.size, file.localName != null, refusal, transfer)
     }

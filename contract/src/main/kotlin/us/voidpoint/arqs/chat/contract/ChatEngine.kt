@@ -149,6 +149,8 @@ enum class TransferPhase { Offered, Active, Done, Failed, Cancelled }
 enum class TransferHold {
     /** This user paused it; it waits for [Command.ResumeFile]. */
     ByYou,
+    /** Both paused it; it goes on once each has resumed. */
+    ByBoth,
     ByThem,
     /** This device waits at its resend limit and tries again at [TransferState.retryAt]. */
     Stalled,
@@ -162,7 +164,11 @@ data class TransferState(
     val fraction: Float,
     val hold: TransferHold? = null,
     val retryAt: Instant? = null,
+    /** Who cancelled or declined it; null when it was not cancelled by either user. */
+    val cancelled: Cancelled? = null,
 )
+
+enum class Cancelled { ByYou, ByThem, ByYouTooLate }
 
 /** Which input set the largest file that can be sent. */
 enum class FileLimitCause { PacketLimit, Memory, Storage }

@@ -43,6 +43,7 @@ class TransferCoordinator(
     fun start() {
         while (engine.work() && engine.transfers().any { engine.status(it)?.restoring == true }) Unit
         dropOrphans()
+        tellCancelled()
         for (record in store.all()) {
             if (record.cleanup) clean(record)
             if (!record.state.open || !controls.peerAllowed(record.key.context)) continue
@@ -100,13 +101,55 @@ class TransferCoordinator(
         return true
     }
 
-    /** Also used to decline an offer. */
+    /**
+     * Also used to decline an offer. Final: this side stops and drops what it was receiving at once,
+     * whether or not the peer can be told now.
+     */
     @Synchronized
     fun cancel(key: TransferKey) {
         val record = store.get(key)?.takeIf { it.state.open } ?: return
         val declined = !record.sending && record.state == TransferState.Offered
-        finish(record, TransferState.Cancelled, if (declined) TransferReason.Declined else TransferReason.ByUser)
-        if (controls.peerAllowed(key.context)) controls.cancel(key)
+        finish(
+            record.copy(stalls = 0, stalledUntil = 0), TransferState.Cancelled,
+            if (declined) TransferReason.Declined else TransferReason.ByUser,
+        )
+        tellCancelled()
+    }
+
+    /**
+     * Tells the peer of this user's cancels, once something can be sent to it. Nothing confirms that
+     * it heard, and the server drops what waits for a week, so it is said a few times, a week apart.
+     */
+    private fun tellCancelled() {
+        for (record in store.all()) {
+            if (record.state != TransferState.Cancelled || record.stalls >= CANCEL_TELLS) continue
+            if (record.reason != TransferReason.ByUser && record.reason != TransferReason.Declined) continue
+            if (now() < record.stalledUntil || !controls.peerAllowed(record.key.context)) continue
+            controls.cancel(record.key)
+            store.put(record.copy(stalls = record.stalls + 1, stalledUntil = now() + TELL_AGAIN_MS))
+        }
+    }
+
+    /**
+     * The peer still sends about a transfer that ended here without its saying so: it has not heard.
+     * A receiver reporting a complete file had it before the cancel reached it.
+     */
+    private fun answerEnded(context: String, frame: ByteArray) {
+        val (id, kind) = engine.frameOf(frame) ?: return
+        val key = TransferKey(context, id)
+        val record = store.get(key) ?: return
+        if (record.state == TransferState.Cancelled && record.sending && kind == FrameKind.Complete) {
+            if (record.reason == TransferReason.ByUser) {
+                store.put(record.copy(reason = TransferReason.ArrivedFirst, updatedAt = now()))
+            }
+        } else {
+            answerEnded(record)
+        }
+    }
+
+    private fun answerEnded(record: TransferRecord) {
+        if (record.state != TransferState.Cancelled && record.state != TransferState.Failed) return
+        if (record.reason != TransferReason.ByPeer && record.reason != TransferReason.ArrivedFirst) refuse(record.key)
     }
 
     /** Stops asking for and sending file data until [resume]; what arrived is kept. */
@@ -153,7 +196,8 @@ class TransferCoordinator(
     fun onFlow(context: String, transferId: UUID, seq: Long, state: FlowState) {
         if (!controls.peerAllowed(context)) return
         val key = TransferKey(context, transferId)
-        val record = store.get(key)?.takeIf { it.state.open } ?: return
+        val record = store.get(key) ?: return
+        if (!record.state.open) return answerEnded(record)
         if (seq <= record.peerFlowSeq) return
         // After a long pause the expiry starts over; other messages from a peer extend nothing.
         val next = record.copy(
@@ -304,7 +348,8 @@ class TransferCoordinator(
             if (record.state.open) finish(record, TransferState.Cancelled, TransferReason.ByPeer)
             // Offering and cancelling in a loop must not grow the store.
             val unaccepted = store.all().filter {
-                !it.sending && it.ref == null && it.reason == TransferReason.ByPeer && it.key.context == context
+                !it.sending && it.ref == null && it.reason == TransferReason.ByPeer && it.key.context == context &&
+                    !controls.shown(it.key)
             }
             if (unaccepted.size > MAX_TOMBSTONES) forget(unaccepted.minBy { it.updatedAt }.key)
             return
@@ -324,6 +369,7 @@ class TransferCoordinator(
     fun onFrame(context: String, frame: ByteArray): Boolean {
         if (!controls.peerAllowed(context)) return false
         if (engine.carriesData(frame)) heardAt = now()
+        answerEnded(context, frame)
         noteArrivals(context, frame)
         var changed = false
         for (event in engine.receive(context, frame)) {
@@ -433,9 +479,16 @@ class TransferCoordinator(
     @Synchronized
     fun tick() {
         dropOrphans()
+        tellCancelled()
         for (record in store.all()) {
             if (record.state == TransferState.Tombstone || (!record.state.open && !record.cleanup)) {
-                if (now() - record.updatedAt >= RETENTION_MS) forget(record.key)
+                // Why a shown transfer stopped is kept, so that nothing late can start it again.
+                val kept = record.state != TransferState.Done && record.state != TransferState.Tombstone &&
+                    controls.shown(record.key)
+                if (now() - record.updatedAt >= RETENTION_MS) {
+                    if (!kept) forget(record.key)
+                    else if (engine.status(record.key) != null) engine.purge(record.key)
+                }
                 continue
             }
             if (!record.state.open) continue
@@ -614,6 +667,8 @@ class TransferCoordinator(
         const val MAX_ACTIVE_PER_CONTACT = 4
         const val MAX_ACTIVE = 8
         const val MAX_TOMBSTONES = 100
+        const val CANCEL_TELLS = 5
+        const val TELL_AGAIN_MS = 7L * 24 * 3600 * 1000
         const val MAX_SENDS_PER_CHUNK = 8
         /** Repeats without progress: at most twice the chunk count. */
         const val WASTED_SENDS_FACTOR = 2

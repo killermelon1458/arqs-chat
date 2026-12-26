@@ -145,13 +145,14 @@ fun Confirm(
     confirm: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    dismiss: String = "Cancel",
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(text) },
         confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Label(confirm) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Label("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Label(dismiss) } },
     )
 }
 

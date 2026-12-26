@@ -81,6 +81,11 @@ class FakeEngine(private val disk: Disk, private val sourceLength: (String) -> L
         return listOf(EngineEvent.Changed(key))
     }
 
+    override fun frameOf(frame: ByteArray): Pair<UUID, FrameKind> {
+        val parts = String(frame).split('|')
+        return UUID.fromString(parts[1]) to FrameKind.valueOf(parts[0])
+    }
+
     override fun poll(context: String): OutgoingFrame? = queues[context]?.removeFirstOrNull()
 
     override fun requestMissing(key: TransferKey, from: Int, limit: Int): IntArray {

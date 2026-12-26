@@ -17,6 +17,8 @@ class TransferCoordinatorTest {
         val records = LinkedHashMap<TransferKey, TransferRecord>()
         val disk = Disk()
         var allowed = true
+        /** Transfers whose chat entry still exists. */
+        val kept = HashSet<TransferKey>()
         val outbox = ArrayDeque<(Side) -> Unit>()
         val discarded = mutableListOf<String>()
         var cancels = 0
@@ -50,6 +52,7 @@ class TransferCoordinatorTest {
         }
         override fun delete(key: TransferKey) { records.remove(key) }
         override fun peerAllowed(context: String) = allowed
+        override fun shown(key: TransferKey) = key in kept
         override fun offer(key: TransferKey, size: Long) { outbox += { it.coordinator.onOffer(key.context, key.transferId, size) } }
         override fun accept(key: TransferKey, maxFrame: Long) { outbox += { it.coordinator.onAccept(key.context, key.transferId, maxFrame) } }
         override fun cancel(key: TransferKey) { cancels++; outbox += { it.coordinator.onCancel(key.context, key.transferId) } }
@@ -291,6 +294,264 @@ class TransferCoordinatorTest {
     }
 
     /** The peer asks for the same chunk over and over, thirty times in all. */
+    /** The stages a transfer can be cancelled in; each leaves it there. */
+    private val stages: List<Pair<String, () -> TransferKey>> = listOf(
+        "waiting" to { start(accept = false) },
+        "accepted" to { start() },
+        "transferring" to { start().also { partly(it) } },
+        "paused by the sender" to { start().also { partly(it); a.coordinator.pause(it); later() } },
+        "paused by the receiver" to { start().also { partly(it); b.coordinator.pause(it); later() } },
+        "paused by both" to { start().also { partly(it); a.coordinator.pause(it); b.coordinator.pause(it); later() } },
+        "at the resend limit" to {
+            start(chunks = 2).also { key ->
+                partly(key, frames = 1)
+                askAgain(key)
+                assertTrue(a.records[key]!!.stalledUntil > clock)
+            }
+        },
+    )
+
+    private fun assertEnded(key: TransferKey, by: Side, stage: String) {
+        val other = if (by === a) b else a
+        val own = by.records[key]!!
+        assertEquals(stage, TransferState.Cancelled, own.state)
+        assertTrue(stage, own.reason == TransferReason.ByUser || own.reason == TransferReason.Declined)
+        assertEquals(stage, TransferState.Cancelled, other.state(key))
+        assertEquals(stage, TransferReason.ByPeer, other.records[key]!!.reason)
+        assertTrue("$stage: the peer was told", own.stalls > 0)
+        assertTrue("$stage: nothing left to clean", a.records[key]?.cleanup != true && b.records[key]?.cleanup != true)
+        if (b.records[key]!!.ref != null) assertTrue(stage, "dst-${key.transferId}" in b.discarded)
+    }
+
+    /** Nothing late or repeated brings it back, and no file data moves. */
+    private fun assertStaysEnded(key: TransferKey, late: List<Pair<Side, ByteArray>>, stage: String) {
+        val chunks = a.chunksOut
+        repeat(2) {
+            a.coordinator.onFlow(CTX, key.transferId, 100L + it, FlowState.Running)
+            b.coordinator.onFlow(CTX, key.transferId, 100L + it, FlowState.Running)
+            b.coordinator.onOffer(CTX, key.transferId, 40 * CHUNK)
+            a.coordinator.onAccept(CTX, key.transferId, CHUNK + TransferCoordinator.CHUNK_OVERHEAD)
+            late.forEach { (to, frame) -> to.coordinator.onFrame(CTX, frame) }
+            assertFalse(stage, b.coordinator.accept(key, "again"))
+            assertFalse(stage, a.coordinator.resume(key))
+            assertFalse(stage, b.coordinator.resume(key))
+            later(times = 2)
+        }
+        assertEquals(stage, TransferState.Cancelled, a.state(key))
+        assertEquals(stage, TransferState.Cancelled, b.state(key))
+        assertEquals("$stage: no file data", chunks, a.chunksOut)
+    }
+
+    @Test
+    fun eitherSideCancelsAtAnyStage() {
+        for ((stage, begin) in stages) {
+            for (bySender in listOf(true, false)) {
+                val key = begin()
+                val by = if (bySender) a else b
+                by.coordinator.cancel(key)
+                assertEquals("$stage: final at once", TransferState.Cancelled, by.state(key))
+                later()
+                assertEnded(key, by, "$stage, ${if (bySender) "sender" else "receiver"}")
+                assertStaysEnded(key, emptyList(), stage)
+            }
+        }
+    }
+
+    @Test
+    fun aPeerThatIsOfflineIsToldWhenItReconnects() {
+        for ((stage, begin) in stages) {
+            for (bySender in listOf(true, false)) {
+                val key = begin()
+                val by = if (bySender) a else b
+                val other = if (bySender) b else a
+                // The peer is away: what is sent to it waits, also across a restart of this side.
+                by.kept += key
+                by.coordinator.cancel(key)
+                if (!bySender) assertTrue(stage, b.records[key]!!.ref == null || "dst-${key.transferId}" in b.discarded)
+                by.restart()
+                // Unpaused transfers expire after a week without progress anyway.
+                clock += if (stage.startsWith("paused")) 3 * TransferCoordinator.EXPIRY_MS else TransferCoordinator.EXPIRY_MS / 2
+                by.coordinator.tick()
+                other.restart()
+                later()
+                assertEnded(key, by, "$stage, offline, ${if (bySender) "sender" else "receiver"}")
+                assertStaysEnded(key, emptyList(), stage)
+            }
+        }
+    }
+
+    @Test
+    fun aCancelWithoutARouteIsSaidOnceThereIsOne() {
+        for (bySender in listOf(true, false)) {
+            val key = start()
+            partly(key)
+            val by = if (bySender) a else b
+            by.allowed = false
+            by.coordinator.cancel(key)
+            later()
+            assertEquals(TransferState.Cancelled, by.state(key))
+            assertEquals(0, by.records[key]!!.stalls)
+            assertEquals(0, by.outbox.size)
+            by.restart()
+            by.allowed = true
+            later()
+            assertEnded(key, by, "no route")
+        }
+    }
+
+    @Test
+    fun lateAndRepeatedFramesDoNotRestartACancelledTransfer() {
+        for (bySender in listOf(true, false)) {
+            val key = start()
+            val seen = mutableListOf<Pair<Side, ByteArray>>()
+            // Keep every frame of a partial run, delivering only the first few.
+            var count = 0
+            repeat(20) {
+                for ((from, to) in listOf(a to b, b to a)) {
+                    while (from.outbox.isNotEmpty()) from.outbox.removeFirst()(to)
+                    from.coordinator.tick()
+                    while (true) {
+                        val frame = from.coordinator.poll(CTX) ?: break
+                        seen += to to frame
+                        if (count++ < 12) to.coordinator.onFrame(CTX, frame)
+                    }
+                }
+            }
+            (if (bySender) a else b).coordinator.cancel(key)
+            later()
+            assertStaysEnded(key, seen, "late frames")
+        }
+    }
+
+    @Test
+    fun bothCancellingEndsItForBoth() {
+        val key = start()
+        partly(key)
+        a.coordinator.cancel(key)
+        b.coordinator.cancel(key)
+        later()
+        assertEquals(TransferReason.ByUser, a.records[key]!!.reason)
+        assertEquals(TransferReason.ByUser, b.records[key]!!.reason)
+    }
+
+    /** An older app pauses nothing and may not act on a cancel; this side is still finished. */
+    @Test
+    fun aPeerThatIgnoresTheCancelGetsNothingAndGivesNothing() {
+        for (bySender in listOf(true, false)) {
+            val key = start()
+            partly(key)
+            val by = if (bySender) a else b
+            val other = if (bySender) b else a
+            val chunks = a.chunksOut
+            by.coordinator.cancel(key)
+            by.outbox.clear()
+            repeat(8) {
+                clock += TransferCoordinator.MAX_BACKOFF_MS
+                other.coordinator.tick()
+                while (other.outbox.isNotEmpty()) other.outbox.removeFirst()(by)
+                while (true) { by.coordinator.onFrame(CTX, other.coordinator.poll(CTX) ?: break) }
+                by.coordinator.tick()
+                assertNull("no file data or requests", by.coordinator.poll(CTX))
+            }
+            assertEquals(TransferState.Cancelled, by.state(key))
+            assertTrue("at most what was already asked for", a.chunksOut - chunks <= 40)
+            // What it went on sending made this side say again that it had cancelled.
+            assertTrue(by.cancels > 1)
+        }
+    }
+
+    @Test
+    fun aSendCancelledAfterTheFileArrivedSaysSo() {
+        val key = start()
+        // Everything but the receiver's confirmation arrives.
+        val confirmations = mutableListOf<ByteArray>()
+        repeat(40) {
+            for ((from, to) in listOf(a to b, b to a)) {
+                while (from.outbox.isNotEmpty()) from.outbox.removeFirst()(to)
+                from.coordinator.tick()
+                while (true) {
+                    val frame = from.coordinator.poll(CTX) ?: break
+                    if (String(frame).startsWith("Complete|")) confirmations += frame else to.coordinator.onFrame(CTX, frame)
+                }
+            }
+        }
+        assertEquals(TransferState.Done, b.state(key))
+        a.coordinator.cancel(key)
+        a.coordinator.onFrame(CTX, confirmations.first())
+        assertEquals(TransferReason.ArrivedFirst, a.records[key]!!.reason)
+        later()
+        assertEquals("the received file stays", TransferState.Done, b.state(key))
+        assertFalse("dst-${key.transferId}" in b.discarded)
+    }
+
+    @Test
+    fun howAShownTransferEndedIsKept() {
+        for (bySender in listOf(true, false)) {
+            val key = start()
+            partly(key)
+            a.kept += key
+            b.kept += key
+            val by = if (bySender) a else b
+            by.coordinator.cancel(key)
+            later()
+            clock += 4 * TransferCoordinator.RETENTION_MS
+            a.restart()
+            b.restart()
+            later()
+            assertEnded(key, by, "kept")
+            assertNull("engine state is dropped", a.engine.status(key))
+            assertNull(b.engine.status(key))
+        }
+    }
+
+    /**
+     * The server drops what waits for a week. An unpaused transfer has expired by then; a paused one
+     * must still hear of the cancel.
+     */
+    @Test
+    fun aPeerAwayLongerThanTheServerKeepsPacketsStillHears() {
+        for (bySender in listOf(true, false)) {
+            val key = start()
+            partly(key)
+            val by = if (bySender) a else b
+            val other = if (bySender) b else a
+            other.coordinator.pause(key)
+            later()
+            by.kept += key
+            by.coordinator.cancel(key)
+            by.outbox.clear()
+            clock += TransferCoordinator.TELL_AGAIN_MS
+            by.coordinator.tick()
+            later()
+            assertEquals("said again", TransferState.Cancelled, other.state(key))
+        }
+    }
+
+    /** Also when every repeat was missed, what the peer does next is answered. */
+    @Test
+    fun aPausedPeerThatHeardNothingLearnsWhenItResumes() {
+        for (bySender in listOf(true, false)) {
+            val key = start()
+            partly(key)
+            val by = if (bySender) a else b
+            val other = if (bySender) b else a
+            other.coordinator.pause(key)
+            later()
+            by.kept += key
+            by.coordinator.cancel(key)
+            repeat(TransferCoordinator.CANCEL_TELLS + 1) {
+                by.outbox.clear()
+                clock += TransferCoordinator.TELL_AGAIN_MS
+                by.coordinator.tick()
+            }
+            by.outbox.clear()
+            assertEquals(TransferState.Active, other.state(key))
+            assertTrue(other.coordinator.resume(key))
+            later()
+            assertEquals(TransferState.Cancelled, other.state(key))
+        }
+    }
+
     private fun askAgain(key: TransferKey) {
         val request = "Request|${key.transferId}||0".toByteArray()
         repeat(30) {

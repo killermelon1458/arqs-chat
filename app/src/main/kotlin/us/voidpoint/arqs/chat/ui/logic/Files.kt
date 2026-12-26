@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat.ui.logic
 
 import java.util.Locale
+import us.voidpoint.arqs.chat.contract.Cancelled
 import us.voidpoint.arqs.chat.contract.Attachment
 import us.voidpoint.arqs.chat.contract.Direction
 import us.voidpoint.arqs.chat.contract.ErrorCode
@@ -82,6 +83,7 @@ fun attachmentNote(message: Message): String? {
                 null ->
                     if (outgoing) "Sending, $percent%. Keep the app open." else "Receiving, $percent%. Keep the app open."
                 TransferHold.ByYou -> "Paused, $percent%."
+                TransferHold.ByBoth -> "Paused by both of you, $percent%. Each of you has to resume."
                 TransferHold.ByThem -> "Paused by the other person, $percent%."
                 TransferHold.Stalled ->
                     "Paused, $percent%. The other device keeps asking for the same parts." +
@@ -90,7 +92,12 @@ fun attachmentNote(message: Message): String? {
             }
             TransferPhase.Done -> null
             TransferPhase.Failed -> if (outgoing) "Not delivered." else "The download failed."
-            TransferPhase.Cancelled -> "Cancelled."
+            TransferPhase.Cancelled -> when (transfer.cancelled) {
+                Cancelled.ByYou -> if (outgoing) "Cancelled by you." else "You cancelled this download."
+                Cancelled.ByThem -> "Cancelled by the other person."
+                Cancelled.ByYouTooLate -> "You cancelled, but they already had the whole file."
+                null -> "Cancelled."
+            }
         }
     }
     return when (attachment.refusal) {
@@ -117,21 +124,37 @@ fun sendingInProgress(message: Message): Boolean = message.attachment != null &&
     message.direction == Direction.Outgoing &&
     (message.sendStatus == SendStatus.Queued || message.sendStatus == SendStatus.Sending)
 
-/** Sending can be stopped until the file is delivered or has already stopped. */
-fun canCancelFile(message: Message): Boolean = message.attachment != null &&
-    message.direction == Direction.Outgoing && message.sendStatus != SendStatus.Failed &&
-    message.evidence != Evidence.PeerAccepted && message.evidence != Evidence.Read
+/**
+ * Either side can stop a transfer until it has ended. A file sent in one packet can only be stopped
+ * by its sender, until it is delivered.
+ */
+fun canCancelFile(message: Message): Boolean {
+    val attachment = message.attachment ?: return false
+    attachment.transfer?.let { return it.phase == TransferPhase.Offered || it.phase == TransferPhase.Active }
+    return message.direction == Direction.Outgoing && message.sendStatus != SendStatus.Failed &&
+        message.evidence != Evidence.PeerAccepted && message.evidence != Evidence.Read
+}
+
+fun cancelLabel(message: Message): String = when {
+    message.attachment?.transfer == null -> "Cancel sending"
+    message.direction == Direction.Incoming && message.attachment?.transfer?.phase == TransferPhase.Offered -> "Decline"
+    else -> "Cancel"
+}
+
+/** A send that was cancelled or failed can be offered again, as a new transfer. */
+fun canSendAgain(message: Message): Boolean = message.direction == Direction.Outgoing &&
+    message.attachment?.transfer?.phase.let { it == TransferPhase.Cancelled || it == TransferPhase.Failed }
 
 fun canPauseFile(message: Message): Boolean = message.attachment?.transfer
-    ?.let { it.phase == TransferPhase.Active && it.hold != TransferHold.ByYou } == true
+    ?.let { it.phase == TransferPhase.Active && it.hold != TransferHold.ByYou && it.hold != TransferHold.ByBoth } == true
 
 fun canResumeFile(message: Message): Boolean = message.attachment?.transfer
-    ?.let { it.hold == TransferHold.ByYou || it.hold == TransferHold.Stalled } == true
+    ?.let { it.hold == TransferHold.ByYou || it.hold == TransferHold.ByBoth || it.hold == TransferHold.Stalled } == true
 
 /** Cancelling cannot recall a file the server has already accepted; it may still arrive. */
 fun cancelFileAlreadyAcceptedNotice(message: Message): String? =
-    if (message.attachment != null && message.direction == Direction.Outgoing &&
-        message.evidence == Evidence.ServerAccepted)
+    if (message.attachment != null && message.attachment?.transfer == null &&
+        message.direction == Direction.Outgoing && message.evidence == Evidence.ServerAccepted)
         "The server already has this file, so it may still arrive."
     else null
 

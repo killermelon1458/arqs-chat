@@ -434,6 +434,17 @@ class RoomChatEngine(
         return Admission.Accepted(Unit)
     }
 
+    private suspend fun retryMessage(command: Command.RetryMessage): Admission<OperationId> {
+        val again = runtime.transfers.sendAgain(command.conversation.value, command.message.value)
+        val result = when (again) {
+            null -> runtime.outbound.retry(command.conversation.value, command.message.value)
+            is Admission.Accepted -> operation()
+            is Admission.Rejected -> again
+        }
+        runtime.onLocalChange()
+        return result
+    }
+
     private fun cancelFile(command: Command.CancelFile): Admission<Unit> {
         if (runtime.transfers.cancel(command.conversation.value, command.message.value)) {
             runtime.onLocalChange()
@@ -514,8 +525,7 @@ class RoomChatEngine(
             }
             is Command.SaveDraft -> saveDraft(command)
             is Command.MarkShown -> markShown(command)
-            is Command.RetryMessage -> runtime.outbound
-                .retry(command.conversation.value, command.message.value).also { runtime.onLocalChange() }
+            is Command.RetryMessage -> retryMessage(command)
             is Command.CancelFile -> cancelFile(command)
             is Command.PauseFile -> pauseFile(command.conversation.value, command.message.value, true)
             is Command.ResumeFile -> pauseFile(command.conversation.value, command.message.value, false)

@@ -6,6 +6,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import us.voidpoint.arqs.chat.contract.TransferPhase
 import us.voidpoint.arqs.chat.contract.*
 
 enum class DeliveryMark { Pending, Sent, Delivered, Read, Failed, Unconfirmed }
@@ -24,7 +25,10 @@ fun delivery(direction: Direction, evidence: Evidence?, status: SendStatus?): De
     else -> Delivery(DeliveryMark.Pending, "Sending")
 }
 
-fun delivery(message: Message) = delivery(message.direction, message.evidence, message.sendStatus)
+/** A cancelled transfer says so in words; it is not a delivery failure. */
+fun delivery(message: Message) =
+    if (message.attachment?.transfer?.phase == TransferPhase.Cancelled) null
+    else delivery(message.direction, message.evidence, message.sendStatus)
 
 enum class RouteHelp { None, Repair, Unblock, ReviewTrust }
 

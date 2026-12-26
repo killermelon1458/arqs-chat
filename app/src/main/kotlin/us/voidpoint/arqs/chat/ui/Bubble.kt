@@ -95,6 +95,8 @@ fun MessageBubble(
     onDownload: () -> Unit = {},
     onPause: () -> Unit = {},
     onResume: () -> Unit = {},
+    onCancel: () -> Unit = {},
+    onSendAgain: () -> Unit = {},
     /** The network changed or the server cannot be reached just now. */
     reconnecting: Boolean = false,
 ) {
@@ -140,13 +142,18 @@ fun MessageBubble(
                 Row {
                     if (canPauseFile(message)) TextButton(onClick = onPause) { Label("Pause") }
                     if (canResumeFile(message)) TextButton(onClick = onResume) { Label("Resume") }
+                    TextButton(onClick = onCancel) { Label(cancelLabel(message)) }
                 }
             } else if (transfer == null && sendingInProgress(message)) {
                 LinearProgressIndicator(Modifier.width(160.dp))
             }
-            if (!outgoing && transfer?.phase == TransferPhase.Offered) {
-                TextButton(onClick = onDownload) { Label("Download") }
+            if (transfer?.phase == TransferPhase.Offered) {
+                Row {
+                    if (!outgoing) TextButton(onClick = onDownload) { Label("Download") }
+                    TextButton(onClick = onCancel) { Label(cancelLabel(message)) }
+                }
             }
+            if (canSendAgain(message)) TextButton(onClick = onSendAgain) { Label("Send again") }
             attachmentNote(message)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(

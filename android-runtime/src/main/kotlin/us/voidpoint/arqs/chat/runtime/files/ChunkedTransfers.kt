@@ -141,12 +141,16 @@ class ChunkedTransfers(
         val size = source.length()
         val plan = plan() ?: return rejected(ErrorCode.Oversize)
         if (size <= 0 || size > plan.limit.bytes) return rejected(ErrorCode.Oversize)
-        val ref = "s-" + UUID.randomUUID()
+        // A file sent again is already stored: the new entry shares that copy, which stays as long as
+        // either entry refers to it.
+        val stored = source.parentFile == sources
+        val ref = if (stored) source.name else "s-" + UUID.randomUUID()
         val copy = File(sources, ref)
+        fun drop() { if (!stored) copy.delete() }
         val sha256 = try {
-            copyDurably(source, copy)
+            if (stored) digest(source) else copyDurably(source, copy)
         } catch (e: IOException) {
-            copy.delete()
+            drop()
             return rejected(ErrorCode.StorageUnavailable)
         }
         var refused: Admission<MessageId>? = null
@@ -163,7 +167,7 @@ class ChunkedTransfers(
                 )
             }
         } catch (_: Rollback) {
-            copy.delete()
+            drop()
             return refused!!
         }
         coordinator.send(path.relationshipId, id, ref, copy.length())
@@ -201,7 +205,10 @@ class ChunkedTransfers(
 
     // Peer events. The acceptor has authenticated and admitted the sender.
 
-    fun offered(context: String, id: UUID, size: Long) = event { coordinator.onOffer(context, id, size) }
+    // The history entry is committed with the offer, so without one the message was deleted since.
+    fun offered(context: String, id: UUID, size: Long) = event {
+        if (row(TransferKey(context, id)) != null) coordinator.onOffer(context, id, size)
+    }
 
     fun accepted(context: String, id: UUID, maxFrame: Long) = event { coordinator.onAccept(context, id, maxFrame) }
 
@@ -212,6 +219,23 @@ class ChunkedTransfers(
 
     fun flow(context: String, id: UUID, seq: Long, state: ChatContent.FileFlow.State) =
         event { coordinator.onFlow(context, id, seq, FlowState.valueOf(state.name)) }
+
+    /**
+     * Offers the file of a send that was cancelled or failed again, as a new transfer. Null when
+     * this message is not such a send.
+     */
+    @Synchronized
+    fun sendAgain(conversationId: UUID, id: UUID): Admission<MessageId>? {
+        val row = chat.fileDao().byMessageId(id.toString()).firstOrNull {
+            it.conversationId == conversationId.toString() && it.senderIdentityId == localIdentity()
+        } ?: return null
+        val record = store.get(TransferKey(row.relationshipId, id))
+            ?.takeIf { it.sending && !it.state.open && it.state != TransferState.Done } ?: return null
+        val source = File(files.directory, row.localName ?: return rejected(ErrorCode.Invalid))
+        if (!source.isFile) return rejected(ErrorCode.StorageUnavailable)
+        check(record.key.transferId == id)
+        return send(conversationId, UUID.randomUUID(), row.name, row.mediaType, source) { null }
+    }
 
     /** False when this message is not a transfer that can be paused or resumed. */
     @Synchronized
@@ -427,6 +451,8 @@ class ChunkedTransfers(
     private val controls = object : TransferControls {
         override fun peerAllowed(context: String) = path(context) != null
 
+        override fun shown(key: TransferKey) = row(key) != null
+
         override fun offer(key: TransferKey, size: Long) {
             val row = row(key) ?: return
             control(key, "offer", ChatContent.FileOffer(key.transferId, row.name, row.mediaType, size))
@@ -482,6 +508,21 @@ class ChunkedTransfers(
         row.pausedByUser, FlowState.valueOf(row.peerHold), row.flowSeq, row.peerFlowSeq, row.stalls, row.stalledUntil,
     )
 
+    private fun digest(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return hex(digest)
+    }
+
+    private fun hex(digest: MessageDigest) = digest.digest().joinToString("") { "%02x".format(it) }
+
     private fun copyDurably(from: File, to: File): String {
         sources.mkdirs()
         val digest = MessageDigest.getInstance("SHA-256")
@@ -497,7 +538,7 @@ class ChunkedTransfers(
                 out.fd.sync()
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return hex(digest)
     }
 
     private fun rejected(code: ErrorCode) = Admission.Rejected(ChatError(code, false, NextAction.None))

@@ -63,6 +63,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<Message?>(null) }
+    var cancelling by remember { mutableStateOf<Message?>(null) }
     var menu by remember { mutableStateOf(false) }
     // The message whose menu is open and where its bubble was.
     var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
@@ -197,6 +198,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     onDownload = { model.submit(Command.DownloadFile(screen.id, message.id)) },
                                     onPause = { model.submit(Command.PauseFile(screen.id, message.id)) },
                                     onResume = { model.submit(Command.ResumeFile(screen.id, message.id)) },
+                                    onCancel = { cancelling = message },
+                                    onSendAgain = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                                     reconnecting = diagnostics.reconnecting || diagnostics.connection != null,
                                 )
                             }
@@ -228,10 +231,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 onSave = { save(message) },
                 onInfo = { info = key },
                 onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
-                onCancelSending = {
-                    cancelFileAlreadyAcceptedNotice(message)?.let { model.message = it }
-                    model.submit(Command.CancelFile(screen.id, message.id))
-                },
+                onCancelSending = { cancelling = message },
                 onDelete = { delete = message },
             ),
             { held = null },
@@ -253,6 +253,25 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 onDelete = { delete = message },
             ),
         ) { viewing = null }
+    }
+    cancelling?.let { chosen ->
+        Confirm(
+            if (cancelLabel(chosen) == "Decline") "Decline this file?" else "Cancel this transfer?",
+            "This ends the transfer for both of you and cannot be undone. A partly received file is deleted.",
+            if (cancelLabel(chosen) == "Decline") "Decline" else "Cancel transfer",
+            {
+                // It may have finished while the question was open.
+                val now = shown.messages.find { messageKey(it) == messageKey(chosen) } ?: chosen
+                if (!canCancelFile(now)) {
+                    model.message = "The transfer had already ended."
+                } else {
+                    cancelFileAlreadyAcceptedNotice(now)?.let { model.message = it }
+                    model.submit(Command.CancelFile(screen.id, chosen.id))
+                }
+            },
+            { cancelling = null },
+            dismiss = "Keep",
+        )
     }
     delete?.let { chosen ->
         Confirm(
