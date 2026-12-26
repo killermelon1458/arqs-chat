@@ -86,3 +86,11 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 - The owner took the tablet. The S21 is restart-confirmed (2026-12-25). An emulator is being set up by another session; use it only once the owner says it is ready (`~/arqs-chat-builds/EMULATOR.md`). Do not run `adb kill-server`.
 - 0.8.0 (`81f30e7`, tag `v0.8.0`, on `task/C1a`): copyable text; 679 offline tests passed with 1 skipped; installed and launched on the S21. Copied to the tablet Downloads and SHA-256 confirmed. APK `/home/malachi/arqs-chat-builds/arqs-chat-0.8.0.apk`. C1a work has stopped at its budget.
 - 0.8.1 (`01c06cf`, tag `v0.8.1`, on `task/C1a`): acknowledgements overlap the next delivery; 679 offline tests, 1 skipped. S21 sending to the Android 11 emulator over the live server: 500 MB and 1.2 GB with matching SHA-256. S7 (Android 8.0, offline): installs, selection, menus, photo view and HEIC-as-file checked; it still cannot reach the server (TLS 1.3). Test identities deleted, emulator stopped. The S7 is not restart-confirmed. C1b and C2 remain unapproved.
+
+## 2026-12-26: 0.9.0 to 0.12.0
+
+- All on branch `task/FIXES`, pushed and tagged, not merged into main and not independently reviewed. See `CHANGELOG.md` on that branch.
+- 0.11.4 (`312dc38`) fixed devices with a 512 MB app limit (the owner's Tab S6) being unable to send or receive since 0.10.0.
+- 0.12.0 (`fb78b1b`): pause and resume of chunked transfers, and the resend limit pauses with retries. Database version 5.
+- Open: the S7 is not visible over ADB; a paused incoming transfer has no receiver-side cancel; file acceptance, mobile data settings, sharing into the app and the rest of C1b are not started.
+- Next, queued by the owner: the security review corrections job in Agent Exchange (`followups/2026-12-26-security-review-corrections.md` at `d231965`).
