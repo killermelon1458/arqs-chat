@@ -90,7 +90,12 @@ class TransferDeviceTest {
         engine.submit(Command.ApprovePairing(session, view.review!!, null)).ok()
     }
 
-    private suspend fun conversation() = await("conversation") { engine.conversations.value.singleOrNull() }
+    /** The one conversation, or with more than one the contact named by the "with" argument. */
+    private fun chosen() = arguments.getString("with")?.let { name ->
+        engine.conversations.value.singleOrNull { it.title == name }
+    } ?: engine.conversations.value.singleOrNull().takeIf { arguments.getString("with") == null }
+
+    private suspend fun conversation() = await("conversation") { chosen() }
 
     private suspend fun messages(): List<Message> =
         (engine.history(conversation().id, HistoryWindow(null, 50)).first { it !is Load.Loading } as Load.Data).value.messages
@@ -229,7 +234,7 @@ class TransferDeviceTest {
                     }
                 }
                 engine.submit(Command.RetryPairingRoute(session))
-                await("active route") { engine.conversations.value.singleOrNull()?.takeIf { it.route == Route.Active } }
+                await("active route") { chosen()?.takeIf { it.route == Route.Active } }
                 await("file transfer support") {
                     engine.fileAllowance(conversation().id, "a.bin", "application/octet-stream")
                         .let { it as? Admission.Accepted }?.value?.takeIf { it.maxBytes > 1_000_000 }
@@ -250,6 +255,30 @@ class TransferDeviceTest {
                     messages().firstOrNull { it.direction == Direction.Incoming && it.text == theirs }
                 }
                 report("failing now: ${engine.diagnostics.value.problem?.what ?: "nothing"}")
+            }
+            // Sends texts without waiting for the other side, which may not be able to accept them yet.
+            "say" -> {
+                val ids = (1..arguments.getString("count")!!.toInt()).map { n ->
+                    engine.send(
+                        SendText(UUID.randomUUID(), conversation().id, arguments.getString("mine") + " " + n, null),
+                    ).ok()
+                }
+                await("all texts with the server", 240) {
+                    messages().filter { it.id in ids }.takeIf { sent -> sent.all { it.evidence != Evidence.Queued } }
+                }
+                delay(3_000)
+            }
+            "hear" -> {
+                val text = arguments.getString("theirs")!!
+                await("their text", 240) {
+                    messages().firstOrNull { it.direction == Direction.Incoming && it.text == text }
+                }
+                delay(5_000)
+                val state = engine.diagnostics.value
+                report(
+                    "incoming=${messages().count { it.direction == Direction.Incoming }} " +
+                        "waiting=${state.waitingMessages} lost=${state.lostMessages} route=${chosen()?.route}",
+                )
             }
             "send" -> {
                 // Prepared by the host; cleaned as the app cleans a picked photo.
