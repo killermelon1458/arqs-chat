@@ -26,6 +26,9 @@ interface AppDao {
     @Query("SELECT * FROM contact WHERE relationshipId = :relationshipId LIMIT 1")
     fun contactByRelationship(relationshipId: String): ContactEntity?
 
+    @Query("SELECT * FROM contact WHERE blocked = 1 OR retiredAtMs IS NOT NULL ORDER BY updatedAtMs DESC, id ASC")
+    fun blockedOrRemoved(): List<ContactEntity>
+
     @Query("SELECT * FROM contact WHERE retiredAtMs IS NULL ORDER BY updatedAtMs DESC, id ASC")
     fun activeContacts(): List<ContactEntity>
 

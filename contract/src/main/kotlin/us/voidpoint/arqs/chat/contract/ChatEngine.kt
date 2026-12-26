@@ -109,6 +109,17 @@ data class ContactView(
     val routeOrigin: String?,
     val blocked: Boolean,
     val muted: Boolean,
+    /** What to call this contact everywhere: the same label as the list and notifications. */
+    val label: String = nickname ?: peerName ?: "Unnamed contact",
+)
+
+/** Someone blocked, or removed with cleanup still unfinished. */
+data class HeldContact(
+    val id: ContactId,
+    val label: String,
+    val fingerprint: String,
+    val blocked: Boolean,
+    val cleanupPending: Boolean,
 )
 
 data class Reply(val target: MessageId, val preview: String?, val availability: ReplyAvailability)
@@ -242,6 +253,8 @@ data class Diagnostics(
     val unreadablePairings: List<UnreadablePairing> = emptyList(),
     /** Trust the user approved that no contact shows. */
     val incompletePairings: List<IncompletePairing> = emptyList(),
+    /** Blocked people, and removed ones with unfinished cleanup, who are in no other list. */
+    val held: List<HeldContact> = emptyList(),
     /** Server links that could not or must not be removed and may remain. */
     val linksLeftBehind: Int = 0,
     val connection: ConnectionProblem? = null,

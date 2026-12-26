@@ -59,6 +59,26 @@ class ChatRuntimeTest {
     }
 
     @Test
+    fun aNotificationCannotPassForSomeoneYouNicknamed() = runBlocking {
+        val alice = node()
+        val bob = node()
+        val carol = node()
+        connect(alice, bob)
+        connect(alice, carol)
+        // Alice calls Bob by the name that Carol shares for herself.
+        val dao = alice.chat.installationDao()
+        val named = dao.contact(alice.contactId(bob))!!
+        dao.updateContact(named.copy(nickname = dao.contact(alice.contactId(carol))!!.peerName))
+
+        carol.send(alice, "it is me")
+        carol.runtime.sync()
+        alice.runtime.sync()
+
+        val title = alice.sink.posted.single { it.text == "it is me" }.title!!
+        assertTrue(title, title != named.peerName && carol.identity.take(8) in title)
+    }
+
+    @Test
     fun backgroundSyncDeliversNotifiesAndSettlesTheReceipt() = runBlocking {
         val (alice, bob) = connected()
         alice.send(bob, "hello")

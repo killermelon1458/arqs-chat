@@ -76,6 +76,7 @@ internal class EngineViews(
                 conversation = ConversationId(conversation),
                 peerName = contact.peerName,
                 nickname = contact.nickname,
+                label = labels(chat.installationDao().activeContacts()).getValue(contact.id),
                 avatar = (contact.avatarRef ?: contact.receivedAvatarRef)?.let(::AvatarRef),
                 fingerprint = contact.identityId,
                 trust = Trust.valueOf(contact.trust.name),
@@ -216,6 +217,22 @@ internal class EngineViews(
     private fun draft(text: String?, replyTo: String?): Draft? {
         val reply = uuidOrNull(replyTo)?.let(::MessageId)
         return if (text == null && reply == null) null else Draft(text.orEmpty(), reply)
+    }
+
+    /** One entry per identity: blocked, or removed and not yet cleaned up. */
+    fun held(): List<HeldContact> {
+        val cleanup = cleanupContacts()
+        val dao = chat.installationDao()
+        val listed = dao.blockedOrRemoved().filter { it.blocked || it.id in cleanup }
+        val labels = labels((dao.activeContacts() + listed).distinctBy { it.id })
+        return listed.groupBy { it.identityId }.values.mapNotNull { rows ->
+            val pending = rows.firstOrNull { it.id in cleanup }
+            val shown = pending ?: rows.first()
+            val id = uuidOrNull(shown.id) ?: return@mapNotNull null
+            HeldContact(
+                ContactId(id), labels.getValue(shown.id), shown.identityId, rows.any { it.blocked }, pending != null,
+            )
+        }
     }
 
     private fun labels(contacts: List<ContactEntity>) =

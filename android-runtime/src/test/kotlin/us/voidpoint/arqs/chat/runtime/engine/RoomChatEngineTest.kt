@@ -338,6 +338,20 @@ class RoomChatEngineTest {
         pair(alice, bob)
     }
 
+    @Test fun aBlockedContactCanStillBeFoundAndUnblockedAfterRemoval() = runBlocking<Unit> {
+        val (alice, _) = connected()
+        val contact = alice.engine.conversations.value.single().contact
+        alice.engine.submit(Command.SetBlocked(contact, true)).ok()
+        alice.engine.submit(Command.ConfirmRemove(contact, false)).ok()
+        await { alice.engine.conversations.value.isEmpty() }
+        await { alice.engine.diagnostics.value.held.singleOrNull()?.blocked == true }
+
+        alice.engine.submit(Command.SetBlocked(contact, false)).ok()
+
+        await { alice.engine.diagnostics.value.held.none { it.blocked } }
+        assertEquals("unblocking brings nothing back", 0, alice.engine.conversations.value.size)
+    }
+
     private fun Device.conversationId() = engine.conversations.value.single().id
 
     @Test fun setupCreatesIdentityAndEnrollsWithoutStoringTheKeyInClearText() = runBlocking<Unit> {

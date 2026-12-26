@@ -8,6 +8,18 @@ const val MAX_NAME_BYTES = 256
 
 private const val FINGERPRINT_PREFIX = 8
 
+/** A shared name is cut to this when a fingerprint follows it, so that the fingerprint stays on screen. */
+private const val SHOWN_NAME = 24
+
+/** Characters that reorder or hide text, which could make one label look like another. */
+private val HIDDEN = Regex("[\\u061C\\u200B\\u200E\\u200F\\u2028-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]")
+
+private fun shortened(name: String): String {
+    if (name.length <= SHOWN_NAME) return name
+    val end = if (Character.isHighSurrogate(name[SHOWN_NAME - 2])) SHOWN_NAME - 2 else SHOWN_NAME - 1
+    return name.substring(0, end).trimEnd() + "\u2026"
+}
+
 /** Case-insensitive, trimmed, normalized comparison key. The chosen spelling is what is displayed. */
 fun nameKey(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFKC)
     .uppercase(Locale.ROOT).lowercase(Locale.ROOT).trim()
@@ -27,7 +39,7 @@ fun effectiveLabels(contacts: List<NamedContact>): Map<String, String> {
         if (nickname != null) labels[contact.id] = nickname else automatic += contact
     }
     val nicknames = labels.values.mapTo(HashSet()) { nameKey(it) }
-    val base = automatic.associate { it.id to it.peerName?.trim()?.ifEmpty { null } }
+    val base = automatic.associate { it.id to it.peerName?.replace(HIDDEN, "")?.trim()?.ifEmpty { null } }
     val shared = base.values.filterNotNull().groupingBy { nameKey(it) }.eachCount()
     val length = HashMap<String, Int>()
     for (contact in automatic) {
@@ -40,7 +52,7 @@ fun effectiveLabels(contacts: List<NamedContact>): Map<String, String> {
     fun label(contact: NamedContact): String {
         val name = base[contact.id]
         val prefix = length[contact.id]?.let { contact.identity.take(it) } ?: return checkNotNull(name)
-        return if (name == null) prefix else "$name ($prefix)"
+        return if (name == null) prefix else "${shortened(name)} ($prefix)"
     }
     while (true) {
         automatic.forEach { labels[it.id] = label(it) }

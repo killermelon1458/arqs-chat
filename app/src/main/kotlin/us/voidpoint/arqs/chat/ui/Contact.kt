@@ -56,7 +56,7 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
     var deleteHistory by remember { mutableStateOf(false) }
     var nickname by remember(contact.nickname) { mutableStateOf(contact.nickname.orEmpty()) }
     var nicknameError by remember { mutableStateOf<String?>(null) }
-    val name = contact.nickname ?: contact.peerName ?: "Unnamed contact"
+    val name = contact.label
     val pick = rememberPicturePicker(
         { input, _ -> model.submit(Command.SetContactAvatar(contact.id, input)) { model.message = "Picture saved." } },
         { model.message = it },

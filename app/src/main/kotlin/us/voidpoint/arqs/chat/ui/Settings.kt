@@ -107,6 +107,23 @@ fun SettingsScreen(model: AppViewModel) {
             }
             DeliverySettings()
 
+            if (diagnostics.held.isNotEmpty()) {
+                HorizontalDivider()
+                Heading("Blocked and removed")
+                Note("Unblocking does not restore trust or a connection. Pair again to talk.")
+                diagnostics.held.forEach { held ->
+                    Text(held.label)
+                    Note(held.fingerprint.chunked(4).joinToString(" "))
+                    if (held.blocked) {
+                        TextButton(onClick = { model.submit(Command.SetBlocked(held.id, false)) }) { Label("Unblock") }
+                    }
+                    if (held.cleanupPending) {
+                        Note("Removing its server link or saved keys is not finished.")
+                        TextButton(onClick = { model.submit(Command.RetryCleanup(held.id)) }) { Label("Retry cleanup") }
+                    }
+                }
+            }
+
             HorizontalDivider()
             Heading("Theme")
             Choices(Appearance.entries.map { it.name to (preferences.appearance == it) }) {

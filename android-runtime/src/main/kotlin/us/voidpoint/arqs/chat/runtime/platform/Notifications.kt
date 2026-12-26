@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
+import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -72,6 +74,10 @@ class MessageNotifications(
             }
         }
         val previews = chat.installation()?.notificationPreviews == true
+        // The same labels as in the app, so that a shared name cannot pass for someone else.
+        val labels = effectiveLabels(
+            chat.installationDao().activeContacts().map { NamedContact(it.id, it.identityId, it.peerName, it.nickname) },
+        )
         for ((conversationId, content) in latest) {
             if (conversationId == visibleConversationId || !eligible(conversationId)) continue
             val dao = chat.installationDao()
@@ -80,7 +86,7 @@ class MessageNotifications(
             sink.post(
                 ConversationNotice(
                     conversationId,
-                    title = if (previews) contact.nickname ?: contact.peerName else null,
+                    title = if (previews) labels[contact.id] else null,
                     text = if (previews) content.take(MAX_PREVIEW_CHARS) else null,
                     unread = conversation.unreadCount,
                 ),

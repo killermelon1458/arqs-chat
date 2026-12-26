@@ -45,4 +45,24 @@ class NamesTest {
         assertEquals(Attribution.Contact, attribute(fp("2"), fp("1"), fp("2")))
         assertEquals(Attribution.PreviousIdentity("30000000"), attribute(fp("3"), fp("1"), fp("2")))
     }
+
+    @Test
+    fun directionControlsDoNotMakeANameDifferent() {
+        val labels = effectiveLabels(
+            listOf(
+                NamedContact("a", "aaaaaaaa11111111", "x", "Sam"),
+                NamedContact("b", "bbbbbbbb22222222", "\u200eSa\u200bm\u202c", null),
+            ),
+        )
+        assertEquals("Sam (bbbbbbbb)", labels["b"])
+    }
+
+    @Test
+    fun aLongSharedNameStillShowsWhatTellsItApart() {
+        val long = "Alexandra ".repeat(10).trim()
+        val labels = effectiveLabels(
+            listOf(NamedContact("a", "aaaaaaaa11111111", long, null), NamedContact("b", "bbbbbbbb22222222", long, null)),
+        )
+        assertTrue(labels.getValue("b"), labels.getValue("b").length <= 36 && labels.getValue("b").endsWith("(bbbbbbbb)"))
+    }
 }

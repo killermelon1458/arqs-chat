@@ -1106,6 +1106,7 @@ class RoomChatEngine(
         } ?: defaultPreferences()
         conversationState.value = summaries
         diagnosticsState.value = Diagnostics(
+            held = views.held(),
             enrollment = enrollment,
             lastActivity = summaries.mapNotNull { it.updatedAt }.maxOrNull(),
             error = state.enrollmentError,
