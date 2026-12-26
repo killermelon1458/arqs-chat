@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
+import us.voidpoint.arqs.chat.contract.Command
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -27,6 +28,17 @@ fun ChatApp(model: AppViewModel) {
                         OnboardingScreen(model, installation)
                     else -> Screens(model)
                   }
+                }
+                if (model.askClock) {
+                    Confirm(
+                        "Is the date and time right?",
+                        "The phone's clock went backwards since it was last used, so invitations are turned off. " +
+                            "If the date and time are correct now, confirm them. Invitations still waiting are cancelled.",
+                        "The time is right",
+                        { model.submit(Command.ConfirmClock) { model.message = "Thank you. Try again." } },
+                        { model.askClock = false },
+                        dismiss = "Not now",
+                    )
                 }
                 model.message?.let {
                     NoticeBar(

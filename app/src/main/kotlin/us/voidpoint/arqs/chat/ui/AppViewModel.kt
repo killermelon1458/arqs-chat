@@ -81,7 +81,14 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     private fun forget(session: SessionId) = setOpen(openPairings - session)
 
+    /** The clock went backwards and the user is asked to confirm the time. */
+    var askClock by mutableStateOf(false)
+
     fun report(error: ChatError, invalid: String? = null) {
+        if (error.code == ErrorCode.ClockChanged) {
+            askClock = true
+            return
+        }
         message = invalid.takeIf { error.code == ErrorCode.Invalid } ?: errorText(error)
     }
 

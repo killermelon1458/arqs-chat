@@ -80,6 +80,11 @@ class ChatE2ee(
 
     fun listInvitations() = engine().listInvitations()
 
+    /** The user says the clock is right again. Invitations still pending are retired. */
+    fun acknowledgeClockCorrection() {
+        engine().acknowledgeClockCorrection()
+    }
+
     /** Read-only strict inspection of an `e2ee1:` artifact; never establishes trust or mutates state. */
     fun inspectArtifact(text: String): us.voidpoint.arqs.e2ee.InspectedArtifact = engine().inspect(text)
 

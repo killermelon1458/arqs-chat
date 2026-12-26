@@ -2307,7 +2307,7 @@ class PairingCoordinator(
                     wrong(ErrorCode.Unsupported, "unsupported artifact")
                 ErrorCategory.STORAGE_FAILURE -> wrong(ErrorCode.StorageUnavailable, "storage failure")
                 ErrorCategory.IDENTITY_NOT_INITIALIZED -> wrong(ErrorCode.SetupRequired, "identity not initialized")
-                ErrorCategory.CLOCK_UNRELIABLE -> wrong(ErrorCode.Temporary, "clock unreliable")
+                ErrorCategory.CLOCK_UNRELIABLE -> wrong(ErrorCode.ClockChanged, "clock unreliable")
                 ErrorCategory.LIMIT_EXCEEDED -> wrong(ErrorCode.Invalid, "limit exceeded")
                 ErrorCategory.UNKNOWN_PEER, ErrorCategory.PEER_REVOKED ->
                     wrong(ErrorCode.ReplacementRequired, "peer unknown or revoked")

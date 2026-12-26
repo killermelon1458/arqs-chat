@@ -540,6 +540,11 @@ class RoomChatEngine(
                     runtime.onLocalChange()
                 }
             is Command.StartPairing -> startPairing(command)
+            Command.ConfirmClock -> {
+                runtime.confirmClock()
+                refreshPairings()
+                Admission.Accepted(Unit)
+            }
             is Command.ResumePairing ->
                 if (runtime.pairing().session(command.session) == null) rejected(ErrorCode.Invalid) else done()
             is Command.ClosePairing -> done()

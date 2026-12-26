@@ -91,6 +91,14 @@ private class Device(private val network: Network) : AutoCloseable {
     var enrollFailure: TransportFailure? = null
     /** The server keeps a packet this long instead of what was asked. */
     var keptFor: Long? = null
+    /** How far the phone's clock is set ahead, as the E2EE library sees it. */
+    var clockAhead = 0L
+    private val wallClock = object : E2eeClock {
+        private val system = E2eeClock.system()
+        override fun wallMillis() = system.wallMillis() + clockAhead
+        override fun monotonic() = system.monotonic()
+        override fun isWallClockReliable() = true
+    }
     var enrollments = 0
     var polls = 0
     /** Makes enrollment hang until completed. */
@@ -138,7 +146,7 @@ private class Device(private val network: Network) : AutoCloseable {
         val vault = CredentialVault(preferences) { vaultKey }
         val e2ee = ChatE2ee(
             ChatE2eeSecurityStore(chat), protector,
-            ApplicationContext.of("us.voidpoint.arqs.chat.test"), CHAT_E2EE_CONFIG, E2eeClock.system(),
+            ApplicationContext.of("us.voidpoint.arqs.chat.test"), CHAT_E2EE_CONFIG, wallClock,
         )
         val dependencies = RuntimeDependencies(
             chat = chat, e2ee = e2ee, keyProtector = protector, sessionKeyProtector = protector, credentials = vault, notifications = sink,
@@ -311,6 +319,23 @@ class RoomChatEngineTest {
         await { alice.messages().single().evidence.let { it == Evidence.PeerAccepted || it == Evidence.Read } }
         assertEquals(id, bob.messages().single().id)
         assertEquals(false, alice.messages().single().unconfirmed)
+    }
+
+    @Test fun aCorrectedClockCanBeConfirmedSoThatInvitationsWorkAgain() = runBlocking<Unit> {
+        val alice = device()
+        val bob = device()
+        alice.setUp("Alice")
+        bob.setUp("Bob")
+        alice.clockAhead = 86_400_000
+        val early = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        alice.engine.submit(Command.CancelPairing(early)).ok()
+        alice.clockAhead = 0
+        val refused = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null))
+        assertEquals(ErrorCode.ClockChanged, refused.code())
+
+        alice.engine.submit(Command.ConfirmClock).ok()
+
+        pair(alice, bob)
     }
 
     private fun Device.conversationId() = engine.conversations.value.single().id

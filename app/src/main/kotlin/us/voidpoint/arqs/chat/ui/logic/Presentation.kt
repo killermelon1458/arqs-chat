@@ -79,6 +79,7 @@ fun errorText(error: ChatError): String = when (error.code) {
         else "Your identity key is temporarily unavailable. Try again."
     ErrorCode.IdentityLost -> "Your identity was permanently lost. Only an explicit reset can continue."
     ErrorCode.Invalid -> "That is not valid here."
+    ErrorCode.ClockChanged -> "The phone's clock went backwards. Check the date and time, then try again."
     ErrorCode.Oversize -> "That is too large."
     ErrorCode.Unsupported -> "Not supported by this version."
     ErrorCode.Expired -> "This pairing expired. Start a new one."

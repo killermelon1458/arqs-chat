@@ -220,6 +220,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     /** The one pairing coordinator of the current enrollment; do not keep it across enrollment. */
     fun pairing(): PairingCoordinator = binding().coordinator
 
+    /** The user has checked the clock; invitations work again, and ones still pending are retired. */
+    fun confirmClock() = deps.e2ee.acknowledgeClockCorrection()
+
     /** Deferred custody held and losses the user has not acknowledged, or null without enrollment. */
     fun deferredStatus(): DeferredStatus? = binding().acceptor?.deferredStatus()
 

@@ -57,6 +57,8 @@ sealed interface Command<T> {
     data class SetBlocked(val contact: ContactId, val blocked: Boolean) : Command<Unit>
     data class ConfirmRemove(val contact: ContactId, val deleteHistory: Boolean) : Command<OperationId>
     data class RetryCleanup(val contact: ContactId) : Command<OperationId>
+    /** The user has checked the phone's date and time after [ErrorCode.ClockChanged]. */
+    data object ConfirmClock : Command<Unit>
     /** The user has seen [shown] of [Diagnostics.lostMessages]; any lost since stay reported. */
     data class AcknowledgeLostMessages(val shown: Int) : Command<Unit>
     /** Tries again to complete an incomplete pairing from its recorded approval. */

@@ -20,6 +20,8 @@ const val APPLICATION_CONTEXT = "us.voidpoint.arqs.chat"
 
 enum class ErrorCode {
     SetupRequired, KeyUnavailable, IdentityLost, Invalid, Oversize, Unsupported,
+    /** The clock went backwards; invitations wait for [Command.ConfirmClock]. */
+    ClockChanged,
     Expired, Cancelled, PairingMismatch, VerificationRequired, ReplacementRequired,
     WrongOrigin, NicknameConflict, Blocked, RouteUnavailable, CleanupPending,
     Temporary, RateLimited, Uncertain, TerminalSend, StorageUnavailable, Permission,
