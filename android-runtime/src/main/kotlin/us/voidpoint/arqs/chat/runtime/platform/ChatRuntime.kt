@@ -412,6 +412,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         } finally {
             polling.unlock()
         }
+        if (report != null && report !is PollReport.Processed) transfers.linkFailed()
         when {
             report == PollReport.IdentityLost -> deps.scheduler.cancel()
             report is PollReport.Processed && report.deliveries.any { it.acknowledged } -> {

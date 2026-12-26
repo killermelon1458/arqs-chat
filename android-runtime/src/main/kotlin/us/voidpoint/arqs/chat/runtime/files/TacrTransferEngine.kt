@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.files
 
+import tacr.v1.Wire
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
@@ -70,6 +71,9 @@ class TacrTransferEngine(state: File, sources: File, objects: File, maxFrame: Lo
                 EngineEvent.Changed(own(event.key))
             }
         }
+
+    override fun carriesData(frame: ByteArray): Boolean =
+        (Wire.decode(frame, Wire.MAX_WIRE_FRAME) as? Wire.Result.Ok)?.frame?.type == MessageType.DATA
 
     override fun poll(context: String): OutgoingFrame? {
         val out = engine.poll(context) ?: return null

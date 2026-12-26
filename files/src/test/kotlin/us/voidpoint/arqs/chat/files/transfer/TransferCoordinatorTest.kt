@@ -128,6 +128,37 @@ class TransferCoordinatorTest {
     }
 
     @Test
+    fun aSlowReceiverDoesNotAskAgainForWhatIsStillOnItsWay() {
+        val key = start()
+        // Everything the sender uploads waits at the server.
+        val queued = mutableListOf<ByteArray>()
+        fun upload() = repeat(20) {
+            while (b.outbox.isNotEmpty()) b.outbox.removeFirst()(a)
+            while (a.outbox.isNotEmpty()) a.outbox.removeFirst()(b)
+            a.coordinator.tick()
+            b.coordinator.tick()
+            while (true) { b.coordinator.poll(CTX)?.let { a.coordinator.onFrame(CTX, it) } ?: break }
+            while (true) { queued += a.coordinator.poll(CTX) ?: break }
+        }
+        upload()
+        val first = queued.size
+        assertTrue(first > 0)
+        // It trickles in for many minutes, and the network changes on the way.
+        repeat(6) {
+            clock += 20_000
+            b.coordinator.onFrame(CTX, queued.removeAt(0))
+            b.coordinator.nudgeNow()
+            upload()
+        }
+        val sent = queued.size + 6
+        assertTrue("$sent of $first and new requests", sent <= 40)
+        // Once nothing has arrived for a while, the lost ones are asked for again.
+        queued.clear()
+        later()
+        assertDelivered(key)
+    }
+
+    @Test
     fun lostAndDuplicatedFrames() {
         val key = start()
         var sent = 0

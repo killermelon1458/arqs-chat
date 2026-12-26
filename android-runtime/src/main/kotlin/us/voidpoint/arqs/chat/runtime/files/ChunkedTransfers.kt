@@ -100,6 +100,10 @@ class ChunkedTransfers(
 
     private val coordinator get() = parts.second
 
+    fun linkFailed() {
+        if (used()) synchronized(this) { coordinator.linkFailed() }
+    }
+
     fun networkChanged() {
         pausedUntil = 0
         if (used()) synchronized(this) { coordinator.nudgeNow() }

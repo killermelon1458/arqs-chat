@@ -29,6 +29,11 @@ class TransferCoordinator(
     private val requested = HashMap<TransferKey, Asked>()
     private val refusals = HashMap<String, ArrayDeque<Long>>()
 
+    /** When file data last arrived or a request to the server last failed. */
+    private var heardAt = 0L
+    /** How long nothing must be heard before chunks count as lost. */
+    private var quiet = FIRST_BACKOFF_MS
+
     /** Runs restore work, removes leftovers and re-sends what a crash may have lost. */
     @Synchronized
     fun start() {
@@ -201,6 +206,7 @@ class TransferCoordinator(
     @Synchronized
     fun onFrame(context: String, frame: ByteArray): Boolean {
         if (!controls.peerAllowed(context)) return false
+        if (engine.carriesData(frame)) heardAt = now()
         var changed = false
         for (event in engine.receive(context, frame)) {
             val key = when (event) {
@@ -272,14 +278,25 @@ class TransferCoordinator(
 
     // Local progress.
 
-    /** After the network changed: repeat now what is outstanding instead of waiting out a backoff. */
+    /** Nothing can arrive while the server is unreachable, so silence then says nothing about loss. */
+    @Synchronized
+    fun linkFailed() {
+        heardAt = now()
+    }
+
+    /**
+     * After the network changed: repeat now what is outstanding instead of waiting out a backoff.
+     * Chunks still queued at the server arrive by themselves, so a receiver asks again only if
+     * nothing does for [AFTER_CHANGE_MS].
+     */
     @Synchronized
     fun nudgeNow() {
         for (pace in nudges.values) {
             pace.at = now() - MAX_BACKOFF_MS
             pace.attempts = 1
         }
-        requested.clear()
+        heardAt = now()
+        quiet = AFTER_CHANGE_MS
         tick()
     }
 
@@ -364,6 +381,12 @@ class TransferCoordinator(
             if (!record.state.open || record.state == TransferState.Offered || !controls.peerAllowed(record.key.context)) continue
             val pace = nudges.getOrPut(record.key) { Pace(now(), 1) }
             if (now() - pace.at < backoff(pace.attempts)) continue
+            // Asking again for chunks the server still holds only queues them twice, and the sender
+            // gives up after too many repeats. So silence, not slowness, calls for it.
+            if (!record.sending && record.state == TransferState.Active) {
+                if (now() - heardAt < quiet) continue
+                quiet = FIRST_BACKOFF_MS
+            }
             pace.at = now()
             pace.attempts++
             when {
@@ -454,6 +477,7 @@ class TransferCoordinator(
         const val MAX_SENDS_PER_TRANSFER_FACTOR = 3L
         const val REFUSALS_PER_MINUTE = 10
         const val FIRST_BACKOFF_MS = 30_000L
+        const val AFTER_CHANGE_MS = 10_000L
         const val MAX_BACKOFF_MS = 3_600_000L
         const val EXPIRY_MS = 7L * 24 * 3600 * 1000
         const val RETENTION_MS = EXPIRY_MS

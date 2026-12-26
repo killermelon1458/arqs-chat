@@ -44,6 +44,8 @@ class FakeEngine(private val disk: Disk, private val sourceLength: (String) -> L
 
     override fun reject(offer: Offer) = Unit
 
+    override fun carriesData(frame: ByteArray) = String(frame).startsWith("Chunk")
+
     override fun receive(context: String, frame: ByteArray): List<EngineEvent> {
         val (kindName, id, index, extra) = String(frame).split('|')
         val key = TransferKey(context, UUID.fromString(id))
