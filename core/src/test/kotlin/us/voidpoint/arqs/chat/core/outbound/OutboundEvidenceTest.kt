@@ -214,6 +214,17 @@ class OutboundEvidenceTest {
         assertEquals(before + 1, h.transport.submitted.size)
     }
 
+    @Test fun aReadReceiptTurnedOffWhileBeingSealedIsNotSent() {
+        h.receipt(read = true)
+        h.beforeSeal = {
+            h.store.items.values.toList().forEach {
+                h.store.items = h.store.items + (it.id to it.copy(state = OutboundState.Terminal, terminalReason = "disabled"))
+            }
+        }
+        drain()
+        assertTrue(h.transport.submitted.isEmpty())
+    }
+
     @Test fun abandonmentIsExplicitFinalAndKeepsHistory() {
         h.transport.failure = TransportFailure.Temporary
         val id = h.send()

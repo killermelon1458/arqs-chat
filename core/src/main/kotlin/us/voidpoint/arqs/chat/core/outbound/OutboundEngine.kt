@@ -644,6 +644,8 @@ class OutboundEngine(
             val packets = store.packets(itemId)
             // State may have changed while sealing.
             if (packets.size != count || item.payload == null) return@transaction false
+            // Turned off by the user meanwhile: sealing must not bring it back.
+            if (item.terminalReason == "disabled") return@transaction false
             if ((store.path(item.conversationId) as? PathResult.Ready)?.path != path) return@transaction false
             val now = clock()
             val number = (packets.lastOrNull()?.number ?: 0) + 1
