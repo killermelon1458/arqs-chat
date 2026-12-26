@@ -81,7 +81,7 @@ data class RuntimeTiming(
     val backgroundPollRounds: Int = 16,
     /** Pauses between automatic route or pairing-cleanup attempts of one session; the last repeats. */
     val retryDelaysMs: List<Long> = listOf(30_000, 120_000, 600_000, 3_600_000, 21_600_000),
-    /** How long a link must stay missing from listings before its route is given up. */
+    /** How long a link must stay missing from listings before sending over its route pauses. */
     val linkConfirmMs: Long = 60_000,
 )
 
@@ -131,7 +131,7 @@ data class MaintenanceReport(
     /** False while committed disables still have pending routes to give up. */
     val routeRetriesAllowed: Boolean,
     val routesEstablished: Int,
-    val linksRevoked: Int,
+    val linksPaused: Int,
     val deferredAccepted: Int,
     /** Approved identities that could not be published, and session rows that cannot be read. */
     val publicationProblems: Int,
@@ -341,7 +341,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             val recovery = step(null) { current.coordinator.publishRecovered() }
             recovery?.let { publication = it }
             val problems = recovery?.let { it.failed.size + it.unreadable.size } ?: 0
-            val revoked = step(0) { detectRevokedLinks(current) }
+            val missing = step(0) { detectMissingLinks(current) }
             step(Unit) { retryPairingCleanup(current) }
             val established = if (allowed) step(0) { retryRoutes(current) } else 0
             // A promotion schedules revocation of the link it replaced.
@@ -356,7 +356,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(Unit) { files.sweep() }
             step(Unit) { transfers.sweep() }
             if (failed == 0) health.worked(RuntimeHealth.Area.Maintenance)
-            MaintenanceReport(allowed, established, revoked, deferred, problems, failed)
+            MaintenanceReport(allowed, established, missing, deferred, problems, failed)
         }
     }
 
@@ -677,37 +677,43 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     }
 
     /**
-     * Gives up active routes of this server whose link stayed missing from two listings at least
-     * [RuntimeTiming.linkConfirmMs] apart. A failed listing says nothing either way.
+     * Pauses current routes of this server whose link stayed missing from two listings at least
+     * [RuntimeTiming.linkConfirmMs] apart, and resumes them when the same link is listed again. A
+     * failed listing says nothing either way. Returns how many routes were newly paused.
      */
-    private suspend fun detectRevokedLinks(current: Binding): Int {
+    private suspend fun detectMissingLinks(current: Binding): Int {
         val transport = current.transport ?: return 0
         // Read before listing, so a route published meanwhile is not judged by an older list.
         val routes = chat.installationDao().activeContacts()
             .mapNotNull { chat.transportDao().activeRoute(it.id) }
             .filter {
-                it.status == RouteState.Active && it.serverId == current.serverId &&
-                    it.localEndpoint == current.endpoint.toString()
+                (it.status == RouteState.Active || it.status == RouteState.Unavailable) &&
+                    it.serverId == current.serverId && it.localEndpoint == current.endpoint.toString()
             }
         if (routes.isEmpty()) return 0
         val listed = (transport.listLinks() as? TransportResult.Ok)?.value ?: return 0
-        val live = listed.mapTo(HashSet()) { it.id.toString() }
-        var revoked = 0
+        var paused = 0
         for (route in routes) {
             val key = MISSING_KEY + route.linkId
-            if (route.linkId in live) {
+            val live = listed.any {
+                it.id.toString() == route.linkId &&
+                    setOf(it.from.toString(), it.to.toString()) == setOf(route.localEndpoint, route.remoteEndpoint)
+            }
+            if (live) {
                 deps.retries.remove(key)
+                if (route.status == RouteState.Unavailable) lifecycleEngine.linkReturned(route.linkId)
                 continue
             }
+            if (route.status == RouteState.Unavailable) continue
             val first = deps.retries.get(key)
             if (first == null) {
                 deps.retries.put(key, Deferral(1, deps.clock()))
             } else if (deps.clock() - first.timeMs >= timing.linkConfirmMs) {
-                if (lifecycleEngine.linkRevoked(route.linkId)) revoked++
+                if (lifecycleEngine.linkMissing(route.linkId)) paused++
                 deps.retries.remove(key)
             }
         }
-        return revoked
+        return paused
     }
 
     /** Finishes what cancelled or abandoned pairing sessions of this origin still own. */

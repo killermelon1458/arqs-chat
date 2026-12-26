@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import java.util.UUID
 import us.voidpoint.arqs.chat.contract.SessionId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -462,20 +463,34 @@ class ChatRuntimeTest {
         val (alice, bob) = connected()
         val links = network.links.links.toList()
         network.links.links.clear()
-        assertEquals(0, alice.runtime.maintain()!!.linksRevoked)
-        assertEquals("too soon to confirm", 0, alice.runtime.maintain()!!.linksRevoked)
+        assertEquals(0, alice.runtime.maintain()!!.linksPaused)
+        assertEquals("too soon to confirm", 0, alice.runtime.maintain()!!.linksPaused)
 
         network.links.links += links
         alice.now += 61_000
-        assertEquals(0, alice.runtime.maintain()!!.linksRevoked)
+        assertEquals(0, alice.runtime.maintain()!!.linksPaused)
         network.links.links.clear()
-        assertEquals("a link seen again starts over", 0, alice.runtime.maintain()!!.linksRevoked)
+        assertEquals("a link seen again starts over", 0, alice.runtime.maintain()!!.linksPaused)
 
         alice.now += 61_000
         alice.restart()
-        assertEquals(1, alice.runtime.maintain()!!.linksRevoked)
-        assertNull(alice.chat.transportDao().activeRoute(alice.contactId(bob)))
+        assertEquals(1, alice.runtime.maintain()!!.linksPaused)
+        fun route() = alice.chat.transportDao().activeRoute(alice.contactId(bob))!!.status
+        assertEquals(RouteState.Unavailable, route())
         assertNotNull(alice.chat.installationDao().contact(alice.contactId(bob))!!.activeIdentityId)
+
+        // Text that was waiting goes out once the same link is listed again, also after a restart.
+        alice.now += DAY_MS
+        alice.restart()
+        assertEquals(0, alice.runtime.maintain()!!.linksPaused)
+        assertEquals("still missing", RouteState.Unavailable, route())
+        network.links.links += links.map { it.copy(id = UUID.randomUUID()) }
+        alice.runtime.maintain()
+        assertEquals("another link restores nothing", RouteState.Unavailable, route())
+        network.links.links.clear()
+        network.links.links += links
+        alice.runtime.maintain()
+        assertEquals(RouteState.Active, route())
     }
 
     @Test
@@ -484,7 +499,7 @@ class ChatRuntimeTest {
         network.links.links.clear()
         alice.listFailure = TransportFailure.Temporary
         repeat(3) {
-            assertEquals(0, alice.runtime.maintain()!!.linksRevoked)
+            assertEquals(0, alice.runtime.maintain()!!.linksPaused)
             alice.now += DAY_MS
         }
         assertNotNull(alice.chat.transportDao().activeRoute(alice.contactId(bob)))

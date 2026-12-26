@@ -216,6 +216,7 @@ internal class EngineViews(private val chat: ChatStore) {
             return when (it.status) {
                 RouteState.Active -> Route.Active
                 RouteState.Missing, RouteState.Pending -> Route.Pending
+                RouteState.Unavailable -> Route.Unavailable
                 else -> Route.Disconnected
             }
         }

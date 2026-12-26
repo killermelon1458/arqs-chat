@@ -48,6 +48,8 @@ enum class RouteState {
     Disconnected,
     CleanupPending,
     Revoked,
+    /** The server stopped listing the link. The route is kept, and resumes if the same link returns. */
+    Unavailable,
 }
 
 enum class Direction {

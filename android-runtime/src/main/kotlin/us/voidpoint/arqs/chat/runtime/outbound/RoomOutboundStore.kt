@@ -62,7 +62,9 @@ class RoomOutboundStore(
         if (contact.trust != Trust.Verified) return permanent(ErrorCode.VerificationRequired)
         val relationship = contact.relationshipId ?: return permanent(ErrorCode.VerificationRequired)
         val route = transport.activeRoute(contact.id) ?: return permanent(ErrorCode.RouteUnavailable)
-        if (route.status == RouteState.Pending) return PathResult.Unavailable(ErrorCode.RouteUnavailable, false)
+        if (route.status == RouteState.Pending || route.status == RouteState.Unavailable) {
+            return PathResult.Unavailable(ErrorCode.RouteUnavailable, false)
+        }
         if (route.status != RouteState.Active) return permanent(ErrorCode.RouteUnavailable)
         val server = transport.server(route.serverId)
         if (server?.activeKey == null) return permanent(ErrorCode.RouteUnavailable)

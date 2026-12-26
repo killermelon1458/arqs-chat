@@ -736,6 +736,7 @@ class ChatStorePairingSessionStore(
         Route.Disconnected -> "disconnected"
         Route.CleanupPending -> "cleanup_pending"
         Route.Revoked -> "revoked"
+        Route.Unavailable -> "unavailable"
     }
     private fun routeFromString(s: String): Route = when (s) {
         "missing" -> Route.Missing
@@ -744,6 +745,7 @@ class ChatStorePairingSessionStore(
         "disconnected" -> Route.Disconnected
         "cleanup_pending" -> Route.CleanupPending
         "revoked" -> Route.Revoked
+        "unavailable" -> Route.Unavailable
         else -> throw IllegalArgumentException("Invalid route: $s")
     }
 }

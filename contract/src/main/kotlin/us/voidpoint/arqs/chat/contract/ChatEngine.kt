@@ -52,7 +52,8 @@ enum class IdentityStatus { Uninitialized, Available, TemporarilyUnavailable, Lo
 enum class EnrollmentStatus { Unconfigured, Pending, Active, Unreachable, Uncertain }
 enum class Appearance { System, Light, Dark }
 enum class Trust { Unverified, Verified, ReplacementRequired, Revoked }
-enum class Route { Missing, Pending, Active, Disconnected, CleanupPending, Revoked }
+/** [Unavailable]: the server stopped listing the link; messages wait in case the same link returns. */
+enum class Route { Missing, Pending, Active, Disconnected, CleanupPending, Revoked, Unavailable }
 enum class Direction { Incoming, Outgoing }
 enum class Evidence { Queued, ServerAccepted, PeerAccepted, Read }
 enum class SendStatus { Queued, Sending, Waiting, Failed, ConfirmationUnknown, Settled }

@@ -93,12 +93,22 @@ class LifecycleEngine(
             Admission.Accepted(Unit)
         }
 
-    /** The relay no longer has this link: the route is unavailable; trust is not affected. */
-    fun linkRevoked(linkId: String): Boolean = store.transaction {
+    /**
+     * The server no longer lists this link. That is not proof anyone revoked it, so the route is
+     * kept and only sending pauses; trust is not affected.
+     */
+    fun linkMissing(linkId: String): Boolean = store.transaction {
         val now = clock()
-        val contactId = store.routeRevoked(linkId, now) ?: return@transaction false
+        val contactId = store.routeMissing(linkId, now) ?: return@transaction false
         store.advanceContact(contactId, now)
-        store.contact(contactId)?.let { store.haltMessages(it.identity, ErrorCode.RouteUnavailable, now) }
+        true
+    }
+
+    /** The same link, between the same endpoints, is listed again. A route the user retired stays so. */
+    fun linkReturned(linkId: String): Boolean = store.transaction {
+        val now = clock()
+        val contactId = store.routeReturned(linkId, now) ?: return@transaction false
+        store.advanceContact(contactId, now)
         true
     }
 

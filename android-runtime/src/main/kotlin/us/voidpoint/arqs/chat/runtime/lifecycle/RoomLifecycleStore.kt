@@ -84,11 +84,19 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         schedule(CleanupJob(CleanupKind.Link, row.contactId, routeId), nowMs)
     }
 
-    override fun routeRevoked(linkId: String, nowMs: Long): String? {
+    override fun routeMissing(linkId: String, nowMs: Long): String? =
+        moveCurrent(linkId, RouteState.Active, RouteState.Unavailable, nowMs)
+
+    override fun routeReturned(linkId: String, nowMs: Long): String? =
+        moveCurrent(linkId, RouteState.Unavailable, RouteState.Active, nowMs)
+
+    /** Changes a route that is still the contact's current one, and nothing else about it. */
+    private fun moveCurrent(linkId: String, from: RouteState, to: RouteState, nowMs: Long): String? {
         val id = ids("SELECT id FROM route WHERE linkId = ? AND activeKey IS NOT NULL", linkId).firstOrNull()
             ?: return null
-        setRoute(id, RouteState.Revoked, nowMs)
-        return transport.route(id)?.contactId
+        val row = transport.route(id)?.takeIf { it.status == from } ?: return null
+        transport.updateRoute(row.copy(status = to, updatedAtMs = nowMs))
+        return row.contactId
     }
 
     override fun route(routeId: String): LifecycleRoute? = transport.route(routeId)?.let {

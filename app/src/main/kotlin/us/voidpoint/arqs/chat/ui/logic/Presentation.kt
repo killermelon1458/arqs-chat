@@ -38,6 +38,9 @@ fun sendGate(trust: Trust, route: Route, blocked: Boolean): SendGate = when {
     trust != Trust.Verified -> SendGate(false, "This contact is not verified. Pair again to send.", RouteHelp.ReviewTrust)
     route == Route.Active -> SendGate(true, null)
     route == Route.Pending -> SendGate(false, "The link is pending. Messages cannot be sent yet.", RouteHelp.Repair)
+    route == Route.Unavailable -> SendGate(
+        false, "The server no longer lists this link. Waiting messages send if it returns.", RouteHelp.Repair,
+    )
     route == Route.CleanupPending ->
         SendGate(false, "Disconnected. Server cleanup is still pending.", RouteHelp.Repair)
     else -> SendGate(false, "Disconnected. Restore the connection to send.", RouteHelp.Repair)
@@ -51,6 +54,7 @@ fun routeContext(trust: Trust, route: Route): String? = when {
     route == Route.Active -> null
     route == Route.Pending -> "Link pending"
     route == Route.CleanupPending -> "Cleanup pending"
+    route == Route.Unavailable -> "Link unavailable"
     else -> "Disconnected"
 }
 
@@ -61,6 +65,7 @@ fun routeDescription(route: Route) = when (route) {
     Route.Disconnected -> "Disconnected"
     Route.CleanupPending -> "Disconnected locally. Server cleanup pending; remote state unknown"
     Route.Revoked -> "Link revoked"
+    Route.Unavailable -> "Link unavailable, waiting for it to return"
 }
 
 fun errorText(error: ChatError): String = when (error.code) {

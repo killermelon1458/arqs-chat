@@ -140,7 +140,7 @@ private class Device(private val network: Network) : AutoCloseable {
             notificationMarks = marks, retries = retries, scheduler = scheduler,
             picturesDirectory = pictures, transports = { transport }, pairingClock = pairingClock,
             io = Dispatchers.Default,
-            timing = RuntimeTiming(pollFloorMs = 20, pollBackoffMaxMs = 100, drainFloorMs = 20),
+            timing = RuntimeTiming(pollFloorMs = 20, pollBackoffMaxMs = 100, drainFloorMs = 20, linkConfirmMs = 50),
         )
         engine = RoomChatEngine(
             dependencies, ChatRuntime(dependencies), vault,
@@ -183,6 +183,13 @@ private class Device(private val network: Network) : AutoCloseable {
     }
 
     fun scheduled() = scheduler.periodic
+
+    /** Two listings far enough apart to confirm that a link is missing. */
+    suspend fun checkLinks() {
+        engine.runtime.maintain()
+        delay(100)
+        engine.runtime.maintain()
+    }
 
     fun visibleConversation() = engine.runtime.notifications.visibleConversationId
 
@@ -650,6 +657,17 @@ class RoomChatEngineTest {
         fun quote(messages: List<Message>) = messages.single { it.text == "the reply" }.reply!!
         assertEquals(ReplyAvailability.Missing, quote(alice.messages()).availability)
         assertNull(quote(alice.messages()).preview)
+    }
+
+    @Test fun aLinkTheServerOmitsForAWhileComesBack() = runBlocking<Unit> {
+        val (alice, _) = connected()
+        val listed = network.links.links.toList()
+        network.links.links.clear()
+        alice.checkLinks()
+        assertTrue(alice.engine.conversations.value.single().route != Route.Active)
+        network.links.links += listed
+        alice.checkLinks()
+        await { alice.engine.conversations.value.single().route == Route.Active }
     }
 
     @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {

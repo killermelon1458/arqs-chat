@@ -409,16 +409,32 @@ class RoomLifecycleTest {
         assertEquals(1, relay.submitted.size)
     }
 
-    @Test fun aLinkRevokedByThePeerMakesTheRouteUnavailableWithoutTouchingTrust() = runBlocking {
+    @Test fun aMissingLinkPausesItsRouteWithoutFailingAnythingOrTouchingTrust() = runBlocking {
         val id = send(peer)
-        assertTrue(engine().linkRevoked(peer.link.toString()))
-        assertEquals(RouteState.Revoked, route(peer.route).status)
-        assertNull(chat.transportDao().activeRoute(peer.contact))
+        assertTrue(engine().linkMissing(peer.link.toString()))
+        assertEquals(RouteState.Unavailable, route(peer.route).status)
+        assertNotNull(chat.transportDao().activeRoute(peer.contact))
         assertEquals(Trust.Verified, contact(peer).trust)
-        assertEquals(OutboxState.Failed, item(peer, id).state)
-        assertEquals(false, engine().linkRevoked(peer.link.toString()))
+        assertTrue(item(peer, id).state != OutboxState.Failed)
+        assertEquals(false, engine().linkMissing(peer.link.toString()))
+        outbound().drain()
+        assertTrue(relay.submitted.isEmpty())
         assertEquals(0, engine().runCleanup())
         assertTrue(relay.revoked.isEmpty())
+        assertTrue(engine().linkReturned(peer.link.toString()))
+        assertEquals(RouteState.Active, route(peer.route).status)
+    }
+
+    @Test fun aReturnedLinkRestoresNoRouteTheUserRetired() = runBlocking<Unit> {
+        assertTrue(engine().linkMissing(peer.link.toString()))
+        engine().disconnect(peer.contact).ok()
+        assertEquals(false, engine().linkReturned(peer.link.toString()))
+        assertNull(chat.transportDao().activeRoute(peer.contact))
+
+        assertTrue(engine().linkMissing(other.link.toString()))
+        engine().setBlocked(other.contact, true).ok()
+        assertEquals(false, engine().linkReturned(other.link.toString()))
+        assertNull(chat.transportDao().activeRoute(other.contact))
     }
 
     @Test fun nicknamesAreUniqueAndLocalOnly() {

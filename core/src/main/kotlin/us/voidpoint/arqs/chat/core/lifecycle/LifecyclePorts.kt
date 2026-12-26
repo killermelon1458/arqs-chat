@@ -124,8 +124,10 @@ interface LifecycleStore {
      */
     fun retireRoutes(contactId: String, nowMs: Long): List<String>
 
-    /** Retires the active route on [linkId] as revoked by the relay. Returns its contact. */
-    fun routeRevoked(linkId: String, nowMs: Long): String?
+    /** Marks the current route on [linkId] unavailable; its contact, or null if there was none. */
+    fun routeMissing(linkId: String, nowMs: Long): String?
+    /** Restores the current route on [linkId] if it was unavailable; its contact, or null. */
+    fun routeReturned(linkId: String, nowMs: Long): String?
 
     fun route(routeId: String): LifecycleRoute?
 
