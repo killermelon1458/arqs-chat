@@ -2283,7 +2283,10 @@ class PairingCoordinator(
         }
 
     fun session(sessionId: SessionId): PairingSession? = store.load(sessionId)
-    fun view(sessionId: SessionId): PairingView? = store.load(sessionId)?.toView()
+    fun view(sessionId: SessionId): PairingView? = store.load(sessionId)?.let { session ->
+        val published = session.relationshipId?.let { relationshipIsPublished(session, it) } == true
+        session.toView().copy(published = published)
+    }
 
     // ========================================================================
     // Helpers

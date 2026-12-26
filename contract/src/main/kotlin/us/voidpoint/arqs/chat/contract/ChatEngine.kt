@@ -301,6 +301,8 @@ data class PairingView(
     val awaitingPeer: Boolean = false,
     /** The peer was heard over the approved relationship. */
     val peerConfirmed: Boolean = false,
+    /** The contact exists, so it can only be removed; the pairing can no longer be discarded. */
+    val published: Boolean = false,
 )
 
 /** [canFinish] while the recorded approval that explains this trust is still readable. */

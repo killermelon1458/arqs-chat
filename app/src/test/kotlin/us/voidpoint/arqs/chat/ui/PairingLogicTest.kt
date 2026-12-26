@@ -94,6 +94,12 @@ class PairingLogicTest {
         assertTrue(identity.detail.contains("cannot confirm"))
     }
 
+    @Test fun aPublishedContactIsRemovedAndNotDiscarded() {
+        val published = view(PairingStage.Paired, mode = PairingMode.IdentityOnly).copy(published = true)
+        assertFalse(routeOptions(published).discard)
+        assertTrue(routeOptions(published).removeContact)
+    }
+
     @Test fun panelsFollowTheCoordinatorStages() {
         fun inviter(stage: PairingStage) = view(stage, PairingRole.Initiator)
         assertEquals(PairingPanel.Invitation, panel(inviter(PairingStage.Invitation), false, false))

@@ -100,7 +100,7 @@ fun routeOptions(view: PairingView): RouteOptions {
         headline, detail,
         retry = pending,
         keepIdentityOnly = pending,
-        discard = identityOnly && !linked,
+        discard = identityOnly && !linked && !view.published,
         removeContact = !linked,
     )
 }

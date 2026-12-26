@@ -257,7 +257,7 @@ fun PairingReview(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Heading("Review before approving")
         shownName(view.displayHint)?.let { Text("Name (not verified): $it") }
-        Text("Received by: " + sourceDescription(view.source))
+        Text("First received: " + sourceDescription(view.source))
         Text("Full identity fingerprint")
         Column {
             Text(
