@@ -43,11 +43,14 @@ class MainActivity : ComponentActivity() {
     private val engine get() = (application as ChatApplication).engine
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Before anything else reads them: an activity's launch extras become the saved state's
+        // defaults, and any app can start this one.
+        val opened = takeExtras(intent)
         super.onCreate(savedInstanceState)
         // Screenshots and recents thumbnails are intentionally not blocked, pairing screens
         // included (owner decision): receiving pairing data never establishes trust.
         enableEdgeToEdge()
-        if (savedInstanceState == null) requested = conversationOf(intent)
+        if (savedInstanceState == null) requested = opened
         val engine = engine
         val model = ViewModelProvider(this, viewModelFactory {
             initializer { AppViewModel(engine, createSavedStateHandle()) }
@@ -77,7 +80,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        requested = conversationOf(intent)
+        requested = takeExtras(intent)
     }
 
     override fun onStart() {
@@ -92,6 +95,11 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    private fun conversationOf(intent: Intent?) =
-        intent?.getStringExtra(AndroidNotificationSink.EXTRA_CONVERSATION_ID)
+    /** The conversation a notification named, or null. Everything else passed in is dropped. */
+    private fun takeExtras(intent: Intent?): String? {
+        // Reading unparcels all extras, which throws for classes this app does not have.
+        val id = runCatching { intent?.getStringExtra(AndroidNotificationSink.EXTRA_CONVERSATION_ID) }.getOrNull()
+        intent?.replaceExtras(null as Bundle?)
+        return id
+    }
 }
