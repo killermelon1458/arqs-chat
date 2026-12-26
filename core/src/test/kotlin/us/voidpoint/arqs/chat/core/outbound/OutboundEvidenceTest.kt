@@ -200,6 +200,20 @@ class OutboundEvidenceTest {
         assertNull(h.item(sent).payload)
     }
 
+    @Test fun aChangedNetworkSendsAWaitingTextAtOnce() {
+        h.transport.failure = TransportFailure.Temporary
+        val id = h.send()
+        repeat(3) { drain(); h.now += 40 * SECOND }
+        drain()
+        val before = h.transport.submitted.size
+        h.transport.failure = null
+
+        h.engine.retryNow()
+        drain()
+
+        assertEquals(before + 1, h.transport.submitted.size)
+    }
+
     @Test fun abandonmentIsExplicitFinalAndKeepsHistory() {
         h.transport.failure = TransportFailure.Temporary
         val id = h.send()

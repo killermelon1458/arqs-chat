@@ -221,6 +221,9 @@ class OutboundEngine(
             if (item.state != OutboundState.Waiting || !unknown && item.lastError != TransportFailure.Temporary.name) continue
             val due = if (unknown) maxOf(now, item.updatedAtMs + 60_000) else now
             if ((item.nextAttemptAtMs ?: due) > due) store.updateItem(item.copy(nextAttemptAtMs = due))
+            // The packet keeps its own time, which would otherwise put the item back to waiting.
+            val packet = store.packets(id).lastOrNull() ?: continue
+            if ((packet.nextRetryAtMs ?: due) > due) store.updatePacket(packet.copy(nextRetryAtMs = due))
         }
     }
 
