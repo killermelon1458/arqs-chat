@@ -272,7 +272,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         }
     }
 
-    fun approve(view: PairingView, replace: ContactId? = null) {
+    fun approve(view: PairingView, replace: ContactId? = null, replaceIncomplete: String? = null) {
         val state = pairingState(view.id)
         if (state.busy) return
         state.busy = true
@@ -282,6 +282,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                     engine, viewModelScope, view, replace,
                     onResponse = { exported(state, it) },
                     onRouteResult = { if (it is Admission.Rejected) report(it.error) },
+                    replaceIncomplete = replaceIncomplete,
                 )
                 state.replacement = null
                 if (result is Admission.Rejected) {

@@ -5,6 +5,7 @@ import java.io.IOException
 import android.database.sqlite.SQLiteException
 import kotlinx.coroutines.Job
 import us.voidpoint.arqs.chat.core.limits.LimitValues
+import us.voidpoint.arqs.chat.contract.IncompletePairing
 import us.voidpoint.arqs.chat.contract.LimitSettings
 import java.net.URI
 import java.time.Instant
@@ -93,6 +94,7 @@ private data class Local(
     val lost: Int = 0,
     val waiting: Int = 0,
     val lostKeys: Set<String> = emptySet(),
+    val incomplete: List<IncompletePairing> = emptyList(),
 )
 
 /**
@@ -549,6 +551,14 @@ class RoomChatEngine(
             is Command.ConfirmRemove -> runtime.lifecycle
                 .remove(command.contact.value.toString(), command.deleteHistory).also { kick() }
             is Command.RetryCleanup -> runtime.lifecycle.retryCleanup(command.contact.value.toString())
+            is Command.FinishIncompletePairing -> finishIncomplete(command.id)
+            is Command.RemoveIncompleteTrust -> {
+                val result = runtime.pairing().revokeUnpublishedTrust(command.id, command.fingerprint)
+                refreshPairings()
+                refreshDisclosures()
+                kick()
+                result
+            }
             Command.AcknowledgeLostMessages -> {
                 runtime.acknowledgeDeferredLosses()
                 refreshLosses()
@@ -910,15 +920,26 @@ class RoomChatEngine(
         val before = coordinator.session(command.session) ?: return rejected(ErrorCode.Invalid)
         // Without an own endpoint a combined pairing could never be linked.
         if (before.mode == PairingMode.Combined && !enrolled()) return noLink()
-        val result = coordinator.approvePairing(command.session, command.review, command.replace)
+        val result = command.replaceIncomplete
+            ?.let { coordinator.approveReplacingUnpublished(command.session, command.review, it) }
+            ?: coordinator.approvePairing(command.session, command.review, command.replace)
         if (result is PairingResult.Rejected) return Admission.Rejected(result.error)
         // The contact and conversation exist before any route work.
         val publication = coordinator.publishContact(command.session)
         refreshPairings()
-        refresh()
+        refreshDisclosures()
         // For a combined pairing the route attempt that follows releases held input and announces.
         if (before.mode == PairingMode.IdentityOnly) kick()
         return if (publication is PublicationResult.Rejected) Admission.Rejected(publication.error) else operation()
+    }
+
+    private fun finishIncomplete(id: String): Admission<Unit> {
+        runtime.pairing().publishRecovered()
+        refreshPairings()
+        refreshDisclosures()
+        kick()
+        val left = (runtime.pairing().unpublishedTrust() as? Admission.Accepted)?.value.orEmpty()
+        return if (left.any { it.relationshipId == id }) rejected(ErrorCode.Temporary) else done()
     }
 
     private suspend fun retryRoute(id: SessionId): Admission<OperationId> {
@@ -1029,7 +1050,9 @@ class RoomChatEngine(
         val recovery = runtime.pairing().recoverPending()
         // After recovery, whose reads record the observations that confirm a key as lost.
         val lostKeys = (runtime.pairing().lostSessionKeyPairings() as? Admission.Accepted)?.value.orEmpty()
-        local.update { it.copy(recovery = recovery, lostKeys = lostKeys) }
+        val incomplete = (runtime.pairing().unpublishedTrust() as? Admission.Accepted)?.value.orEmpty()
+            .map { IncompletePairing(it.relationshipId, it.peerFingerprint, it.resumable.isNotEmpty()) }
+        local.update { it.copy(recovery = recovery, lostKeys = lostKeys, incomplete = incomplete) }
         refreshLosses()
         refresh()
     }
@@ -1091,6 +1114,7 @@ class RoomChatEngine(
                 )
             },
             lostKeyPairings = state.lostKeys,
+            incompletePairings = state.incomplete,
             problem = runtime.health.current()?.let(::problem),
             lastProblem = runtime.health.lastFault?.let(::problem),
             lastSentAt = runtime.health.lastSentAtMs?.let(Instant::ofEpochMilli),

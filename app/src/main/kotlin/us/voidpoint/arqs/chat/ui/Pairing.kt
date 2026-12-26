@@ -116,17 +116,22 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
             WideOutlinedButton("Close (keep invitation)") { model.closePairing(view.id) }
             TextButton(onClick = { model.cancelPairing(view.id) }) { Label("Cancel pairing") }
         }
-        PairingPanel.Review -> PairingReview(
-            view, state.busy,
-            onApprove = { model.approve(view) },
-            onDecline = {
-                if (view.role == PairingRole.Responder) {
-                    model.submit(Command.DeclinePairing(view.id)) { model.finishPairing(view.id) }
-                } else {
-                    model.dismissReview(view)
-                }
-            },
-        )
+        PairingPanel.Review -> {
+            val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
+            val incomplete = diagnostics.incompletePairings.firstOrNull { it.fingerprint == view.fingerprint }
+            PairingReview(
+                view, state.busy,
+                onApprove = { model.approve(view, replaceIncomplete = incomplete?.id) },
+                onDecline = {
+                    if (view.role == PairingRole.Responder) {
+                        model.submit(Command.DeclinePairing(view.id)) { model.finishPairing(view.id) }
+                    } else {
+                        model.dismissReview(view)
+                    }
+                },
+                replacesIncomplete = incomplete != null,
+            )
+        }
         PairingPanel.ResponseQr -> {
             Heading("Step 2 of 2 · Response")
             Text("Show this response to the person who invited you. They must scan and approve it.")
@@ -239,7 +244,13 @@ private fun Artifact(model: AppViewModel, view: PairingView, state: PairingUiSta
 
 /** Always shows the full fingerprint. Nothing approves by itself; the warning adds no step. */
 @Composable
-fun PairingReview(view: PairingView, busy: Boolean, onApprove: () -> Unit, onDecline: () -> Unit) {
+fun PairingReview(
+    view: PairingView,
+    busy: Boolean,
+    onApprove: () -> Unit,
+    onDecline: () -> Unit,
+    replacesIncomplete: Boolean = false,
+) {
     val context = LocalContext.current
     val fingerprint = view.fingerprint
     var explain by remember { mutableStateOf(false) }
@@ -259,6 +270,12 @@ fun PairingReview(view: PairingView, busy: Boolean, onApprove: () -> Unit, onDec
         }
         if (fingerprint != null) {
             TextButton(onClick = { copyText(context, "Fingerprint", fingerprint) }) { Label("Copy fingerprint") }
+        }
+        if (replacesIncomplete) {
+            Text(
+                "You approved this fingerprint before, but that pairing was not completed. " +
+                    "Trusting it now replaces that one.",
+            )
         }
         Row(
             Modifier.fillMaxWidth().testTag("trust-warning")

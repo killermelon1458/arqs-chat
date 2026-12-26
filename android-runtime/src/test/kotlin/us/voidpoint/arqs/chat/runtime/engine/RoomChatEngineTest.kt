@@ -184,6 +184,12 @@ private class Device(private val network: Network) : AutoCloseable {
 
     fun scheduled() = scheduler.periodic
 
+    /** Trust left with nothing that shows it: neither a contact nor the record of its approval. */
+    fun loseContactAndSessions() {
+        val database = chatStore.supportDatabase()
+        for (table in listOf("conversation", "contact", "pairing_session")) database.execSQL("DELETE FROM $table")
+    }
+
     /** Two listings far enough apart to confirm that a link is missing. */
     suspend fun checkLinks() {
         engine.runtime.maintain()
@@ -668,6 +674,40 @@ class RoomChatEngineTest {
         network.links.links += listed
         alice.checkLinks()
         await { alice.engine.conversations.value.single().route == Route.Active }
+    }
+
+    @Test fun trustThatNothingShowsIsListedUntilTheUserDecides() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        alice.loseContactAndSessions()
+        alice.restart()
+        await { alice.engine.diagnostics.value.incompletePairings.isNotEmpty() }
+        val incomplete = alice.engine.diagnostics.value.incompletePairings.single()
+        assertTrue(!incomplete.canFinish)
+        assertEquals(bob.engine.installation.value.fingerprint, incomplete.fingerprint)
+
+        // Pairing again with the same person replaces it.
+        val invitation = bob.engine.submit(Command.StartPairing(PairingMode.IdentityOnly, null)).ok()
+        val scanned = alice.engine.importPairing(bob.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
+        val view = alice.pairing(scanned)
+        assertEquals(
+            ErrorCode.ReplacementRequired,
+            alice.engine.submit(Command.ApprovePairing(scanned, view.review!!, null)).code(),
+        )
+        alice.engine.submit(Command.ApprovePairing(scanned, view.review!!, null, incomplete.id)).ok()
+        await { alice.engine.conversations.value.size == 1 }
+        await { alice.engine.diagnostics.value.incompletePairings.isEmpty() }
+    }
+
+    @Test fun removingIncompleteTrustNeedsTheShownFingerprint() = runBlocking<Unit> {
+        val (alice, _) = connected()
+        alice.loseContactAndSessions()
+        alice.restart()
+        await { alice.engine.diagnostics.value.incompletePairings.isNotEmpty() }
+        val incomplete = alice.engine.diagnostics.value.incompletePairings.single()
+        val wrong = Command.RemoveIncompleteTrust(incomplete.id, "00".repeat(32))
+        assertEquals(ErrorCode.VerificationRequired, alice.engine.submit(wrong).code())
+        alice.engine.submit(Command.RemoveIncompleteTrust(incomplete.id, incomplete.fingerprint)).ok()
+        await { alice.engine.diagnostics.value.incompletePairings.isEmpty() }
     }
 
     @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {

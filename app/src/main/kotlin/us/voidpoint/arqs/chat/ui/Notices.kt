@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.contract.Command
+import us.voidpoint.arqs.chat.contract.IncompletePairing
 import us.voidpoint.arqs.chat.contract.UnreadablePairing
 import us.voidpoint.arqs.chat.ui.logic.connectionText
 
@@ -20,6 +21,7 @@ import us.voidpoint.arqs.chat.ui.logic.connectionText
 fun Notices(model: AppViewModel) {
     val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
     var confirm by remember { mutableStateOf<UnreadablePairing?>(null) }
+    var incomplete by remember { mutableStateOf<IncompletePairing?>(null) }
     var confirmLost by remember { mutableStateOf<Set<String>?>(null) }
     val lost = diagnostics.lostKeyPairings
     if (diagnostics.lostMessages > 0) {
@@ -43,6 +45,16 @@ fun Notices(model: AppViewModel) {
             action,
         ) { confirm = pairing }
     }
+    diagnostics.incompletePairings.forEach { pairing ->
+        Notice(
+            "A pairing you approved was not completed, so this person is not in your chats. Fingerprint: " +
+                pairing.fingerprint,
+            "Resolve",
+        ) { incomplete = pairing }
+    }
+    incomplete?.let { pairing ->
+        IncompletePairingDialog(model, pairing) { incomplete = null }
+    }
     if (diagnostics.linksLeftBehind > 0) {
         Notice("A server link from an earlier pairing may remain (${diagnostics.linksLeftBehind}).", null) {}
     }
@@ -62,6 +74,43 @@ fun Notices(model: AppViewModel) {
             "Set aside", { model.submit(Command.SetAsidePairing(pairing.rowId, pairing.keyLost)) }, { confirm = null },
         )
     }
+}
+
+@Composable
+private fun IncompletePairingDialog(model: AppViewModel, pairing: IncompletePairing, dismiss: () -> Unit) {
+    var removing by remember { mutableStateOf(false) }
+    if (removing) {
+        Confirm(
+            "Remove this trust?",
+            "Messages from this fingerprint are no longer accepted. To talk to this person you must pair again.",
+            "Remove trust",
+            { model.submit(Command.RemoveIncompleteTrust(pairing.id, pairing.fingerprint)) }, dismiss,
+        )
+        return
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Incomplete pairing") },
+        text = {
+            Text(
+                "Fingerprint: " + pairing.fingerprint + "\n\n" +
+                    (if (pairing.canFinish) "You can finish it, or remove the trust."
+                    else "It cannot be finished because its saved approval is gone.") +
+                    " To replace it, pair with this person again: trusting the same fingerprint replaces it.",
+            )
+        },
+        confirmButton = {
+            if (pairing.canFinish) {
+                TextButton(onClick = { dismiss(); model.submit(Command.FinishIncompletePairing(pairing.id)) }) {
+                    Label("Finish")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { removing = true }) { Label("Remove trust") }
+            TextButton(onClick = dismiss) { Label("Close") }
+        },
+    )
 }
 
 @Composable

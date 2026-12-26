@@ -226,6 +226,8 @@ data class Diagnostics(
     /** Received data kept until its pairing or contact is complete. */
     val waitingMessages: Int = 0,
     val unreadablePairings: List<UnreadablePairing> = emptyList(),
+    /** Trust the user approved that no contact shows. */
+    val incompletePairings: List<IncompletePairing> = emptyList(),
     /** Server links that could not or must not be removed and may remain. */
     val linksLeftBehind: Int = 0,
     val connection: ConnectionProblem? = null,
@@ -273,6 +275,9 @@ data class PairingView(
     /** The peer was heard over the approved relationship. */
     val peerConfirmed: Boolean = false,
 )
+
+/** [canFinish] while the recorded approval that explains this trust is still readable. */
+data class IncompletePairing(val id: String, val fingerprint: String, val canFinish: Boolean)
 
 class PairingBytes(bytes: ByteArray) {
     init { require(bytes.size in 1..16_384) }

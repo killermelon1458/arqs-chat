@@ -41,7 +41,7 @@ sealed interface Command<T> {
     data class ClosePairing(val session: SessionId) : Command<Unit>
     data class CancelPairing(val session: SessionId) : Command<Unit>
     /** The user's one confirmation that they trust the fingerprint of the reviewed artifact. */
-    data class ApprovePairing(val session: SessionId, val review: ReviewHandle, val replace: ContactId?) :
+    data class ApprovePairing(val session: SessionId, val review: ReviewHandle, val replace: ContactId?, val replaceIncomplete: String? = null) :
         Command<OperationId>
     /** The user has been told that this pairing succeeded. */
     data class AcknowledgePairing(val session: SessionId) : Command<Unit>
@@ -59,6 +59,10 @@ sealed interface Command<T> {
     data class RetryCleanup(val contact: ContactId) : Command<OperationId>
     /** The user has seen [Diagnostics.lostMessages]. */
     data object AcknowledgeLostMessages : Command<Unit>
+    /** Tries again to complete an incomplete pairing from its recorded approval. */
+    data class FinishIncompletePairing(val id: String) : Command<Unit>
+    /** Ends the trust of an incomplete pairing; [fingerprint] is the one the user was shown. */
+    data class RemoveIncompleteTrust(val id: String, val fingerprint: String) : Command<Unit>
     /**
      * Sets aside an unreadable pairing. For [UnreadablePairing.keyLost] the user must first accept
      * that the pairing is given up and a server link it made may remain.

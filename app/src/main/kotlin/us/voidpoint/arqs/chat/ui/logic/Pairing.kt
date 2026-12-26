@@ -116,9 +116,10 @@ suspend fun approveAndContinue(
     replace: ContactId?,
     onResponse: (Admission<PairingBytes>) -> Unit,
     onRouteResult: (Admission<OperationId>) -> Unit,
+    replaceIncomplete: String? = null,
 ): Admission<OperationId> {
     val review = view.review ?: return Admission.Rejected(ChatError(ErrorCode.PairingMismatch, false, NextAction.None))
-    val result = engine.submit(Command.ApprovePairing(view.id, review, replace))
+    val result = engine.submit(Command.ApprovePairing(view.id, review, replace, replaceIncomplete))
     if (result !is Admission.Accepted) return result
     if (view.role == PairingRole.Responder) onResponse(engine.exportPairing(view.id))
     if (view.mode != PairingMode.IdentityOnly) {
