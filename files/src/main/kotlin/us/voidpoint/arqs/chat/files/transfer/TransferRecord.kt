@@ -36,7 +36,24 @@ data class TransferRecord(
     val engineFailure: EngineFailure? = null,
     /** The file behind [ref] still has to be removed or released. */
     val cleanup: Boolean = false,
-)
+    /** Paused by this user; only this user ends it. */
+    val pausedByUser: Boolean = false,
+    /** What the other side last said about itself. */
+    val peerHold: FlowState = FlowState.Running,
+    /** Numbers of the last pause or resume said and heard, so that a late one changes nothing. */
+    val flowSeq: Long = 0,
+    val peerFlowSeq: Long = 0,
+    /** Pauses at the resend limit since the last progress; each waits longer. */
+    val stalls: Int = 0,
+    /** When a transfer paused at the resend limit tries again, or 0. */
+    val stalledUntil: Long = 0,
+) {
+    /** No file data is asked for or sent. */
+    val held: Boolean get() = pausedByUser || peerHold != FlowState.Running || stalledUntil != 0L
+}
+
+/** What one side tells the other: it goes on, its user paused it, or it waits at the resend limit. */
+enum class FlowState { Running, Paused, Stalled }
 
 /** Durable. [put] replaces by key and must be committed when it returns. */
 interface TransferStore {
@@ -53,6 +70,7 @@ interface TransferControls {
     fun offer(key: TransferKey, size: Long)
     fun accept(key: TransferKey, maxFrame: Long)
     fun cancel(key: TransferKey)
+    fun flow(key: TransferKey, state: FlowState, seq: Long) = Unit
 }
 
 fun interface TransferFiles {

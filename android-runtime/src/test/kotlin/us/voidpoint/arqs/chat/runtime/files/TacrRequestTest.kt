@@ -31,7 +31,13 @@ class TacrRequestTest {
         }
         move(a, b)
         b.requestMissing(key, 0, 10)
-        move(b, a)
+        // The sender reads from the request itself which chunks it asks for.
+        repeat(10) { b.work() }
+        val request = b.poll("ctx")!!
+        val asked = a.requestedChunks(request.bytes)!!
+        assertEquals(id, asked.first)
+        assertEquals((0..9).toList(), asked.second.toList())
+        a.receive("ctx", request.bytes)
         val first = move(a, b, 3)
         b.requestMissing(key, 10, 10)
         move(b, a)

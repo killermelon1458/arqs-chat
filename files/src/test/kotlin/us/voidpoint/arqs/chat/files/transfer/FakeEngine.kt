@@ -46,6 +46,12 @@ class FakeEngine(private val disk: Disk, private val sourceLength: (String) -> L
 
     override fun carriesData(frame: ByteArray) = String(frame).startsWith("Chunk")
 
+    override fun requestedChunks(frame: ByteArray): Pair<UUID, IntArray>? {
+        val parts = String(frame).split('|')
+        if (parts[0] != "Request") return null
+        return UUID.fromString(parts[1]) to parts[3].split(',').map(String::toInt).toIntArray()
+    }
+
     override fun receive(context: String, frame: ByteArray): List<EngineEvent> {
         val (kindName, id, index, extra) = String(frame).split('|')
         val key = TransferKey(context, UUID.fromString(id))

@@ -93,6 +93,8 @@ fun MessageBubble(
     quoted: Quoted? = null,
     onOpenPhoto: () -> Unit = {},
     onDownload: () -> Unit = {},
+    onPause: () -> Unit = {},
+    onResume: () -> Unit = {},
     /** The network changed or the server cannot be reached just now. */
     reconnecting: Boolean = false,
 ) {
@@ -132,7 +134,13 @@ fun MessageBubble(
             val transfer = message.attachment?.transfer
             if (transfer?.phase == TransferPhase.Active) {
                 LinearProgressIndicator({ transfer.fraction }, Modifier.width(160.dp))
-                TransferLine(message.id, message.attachment?.size ?: 0, transfer.fraction, reconnecting)
+                if (transfer.hold == null) {
+                    TransferLine(message.id, message.attachment?.size ?: 0, transfer.fraction, reconnecting)
+                }
+                Row {
+                    if (canPauseFile(message)) TextButton(onClick = onPause) { Label("Pause") }
+                    if (canResumeFile(message)) TextButton(onClick = onResume) { Label("Resume") }
+                }
             } else if (transfer == null && sendingInProgress(message)) {
                 LinearProgressIndicator(Modifier.width(160.dp))
             }

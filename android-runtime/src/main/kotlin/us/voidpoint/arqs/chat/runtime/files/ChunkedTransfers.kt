@@ -33,6 +33,7 @@ import us.voidpoint.arqs.chat.files.chunkPlan
 import us.voidpoint.arqs.chat.files.chunkWindow
 import us.voidpoint.arqs.chat.files.frameBudget
 import us.voidpoint.arqs.chat.files.storageNeeded
+import us.voidpoint.arqs.chat.files.transfer.FlowState
 import us.voidpoint.arqs.chat.files.transfer.TransferControls
 import us.voidpoint.arqs.chat.files.transfer.TransferCoordinator
 import us.voidpoint.arqs.chat.files.transfer.TransferFiles
@@ -209,6 +210,19 @@ class ChunkedTransfers(
         if (store.get(TransferKey(context, id)) != null) coordinator.onCancel(context, id)
     }
 
+    fun flow(context: String, id: UUID, seq: Long, state: ChatContent.FileFlow.State) =
+        event { coordinator.onFlow(context, id, seq, FlowState.valueOf(state.name)) }
+
+    /** False when this message is not a transfer that can be paused or resumed. */
+    @Synchronized
+    fun pause(conversationId: UUID, id: UUID, pause: Boolean): Boolean {
+        val row = chat.fileDao().byMessageId(id.toString()).firstOrNull { it.conversationId == conversationId.toString() }
+            ?: return false
+        val key = TransferKey(row.relationshipId, id)
+        if (store.get(key) == null) return false
+        return if (pause) coordinator.pause(key) else coordinator.resume(key)
+    }
+
     @Synchronized
     fun frame(context: String, bytes: ByteArray) {
         if (coordinator.onFrame(context, bytes)) history()
@@ -244,7 +258,12 @@ class ChunkedTransfers(
             }
             val sent = send(open)
             if (sent && clock() >= pausedUntil || more) return 0
-            return if (store.all().any { it.state.open }) IDLE_MS else null
+            // A paused transfer needs no timer: resuming it, or the peer's word, wakes this up.
+            return if (store.all().any { it.state.open && !it.pausedByUser && it.peerHold == FlowState.Running }) {
+                IDLE_MS
+            } else {
+                null
+            }
         } finally {
             pumping.unlock()
         }
@@ -419,6 +438,14 @@ class ChunkedTransfers(
         override fun cancel(key: TransferKey) =
             control(key, "cancel", ChatContent.FileCancel(key.transferId, ChatContent.FileCancel.Reason.Cancelled))
 
+        override fun flow(key: TransferKey, state: FlowState, seq: Long) {
+            val contact = chat.installationDao().contactByRelationship(key.context) ?: return
+            if (contact.features?.split(',')?.contains("pause1") != true) return
+            // Its own subject per change: a newer one must not be swallowed by an unsent older one.
+            val content = ChatContent.FileFlow(key.transferId, seq, ChatContent.FileFlow.State.valueOf(state.name))
+            outbound.control(UUID.fromString(contact.conversationId), "flow$seq:${key.transferId}", content)
+        }
+
         private fun control(key: TransferKey, type: String, content: ChatContent) {
             val contact = chat.installationDao().contactByRelationship(key.context) ?: return
             outbound.control(UUID.fromString(contact.conversationId), "$type:${key.transferId}", content)
@@ -439,6 +466,7 @@ class ChunkedTransfers(
                 ChunkTransferEntity(
                     key.context, key.transferId.toString(), sending, state.name, size, ref, createdAt, updatedAt,
                     reason?.name, chunkCount, validatedCount, chunkSize, budget, chunkSends, engineFailure?.name, cleanup,
+                    pausedByUser, peerHold.name, flowSeq, peerFlowSeq, stalls, stalledUntil,
                 ),
             )
         }
@@ -451,6 +479,7 @@ class ChunkedTransfers(
         row.size, row.ref, row.createdAtMs, row.updatedAtMs, row.reason?.let(TransferReason::valueOf),
         row.chunkCount, row.validatedCount, row.chunkSize, row.budget, row.chunkSends,
         row.engineFailure?.let(us.voidpoint.arqs.chat.files.transfer.EngineFailure::valueOf), row.cleanup,
+        row.pausedByUser, FlowState.valueOf(row.peerHold), row.flowSeq, row.peerFlowSeq, row.stalls, row.stalledUntil,
     )
 
     private fun copyDurably(from: File, to: File): String {

@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FileTransferEntity::class,
         ChunkTransferEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -95,6 +95,21 @@ val MIGRATION_3_4: Migration = object : Migration(3, 4) {
                 "`budget` INTEGER NOT NULL, `chunkSends` INTEGER NOT NULL, `engineFailure` TEXT, " +
                 "`cleanup` INTEGER NOT NULL, PRIMARY KEY(`context`, `transferId`))",
         )
+        db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
+    }
+}
+
+/** Additive: pause and resume. The bumped own revision advertises the new feature to every contact. */
+val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `chunk_transfer` ADD COLUMN `pausedByUser` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `chunk_transfer` ADD COLUMN `peerHold` TEXT NOT NULL DEFAULT 'Running'")
+        db.execSQL("ALTER TABLE `chunk_transfer` ADD COLUMN `flowSeq` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `chunk_transfer` ADD COLUMN `peerFlowSeq` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `chunk_transfer` ADD COLUMN `stalls` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `chunk_transfer` ADD COLUMN `stalledUntil` INTEGER NOT NULL DEFAULT 0")
+        // chunkSends was a count of sends and is now one past the highest index sent.
+        db.execSQL("UPDATE `chunk_transfer` SET `chunkSends` = 0")
         db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
     }
 }

@@ -75,6 +75,14 @@ class TacrTransferEngine(state: File, sources: File, objects: File, maxFrame: Lo
     override fun carriesData(frame: ByteArray): Boolean =
         (Wire.decode(frame, Wire.MAX_WIRE_FRAME) as? Wire.Result.Ok)?.frame?.type == MessageType.DATA
 
+    override fun requestedChunks(frame: ByteArray): Pair<UUID, IntArray>? {
+        val decoded = (Wire.decode(frame, Wire.MAX_WIRE_FRAME) as? Wire.Result.Ok)?.frame ?: return null
+        if (decoded.type != MessageType.REQUEST_DATA) return null
+        // One bit per chunk, lowest bit first, after the header.
+        val asked = java.util.BitSet.valueOf(ByteBuffer.wrap(frame, Wire.HEADER, decoded.payloadLength))
+        return uuid(decoded.transferId) to asked.stream().toArray()
+    }
+
     override fun poll(context: String): OutgoingFrame? {
         val out = engine.poll(context) ?: return null
         val kind = when (out.type) {

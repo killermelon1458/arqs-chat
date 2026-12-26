@@ -195,6 +195,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
                                     onOpenPhoto = { viewing = key },
                                     onDownload = { model.submit(Command.DownloadFile(screen.id, message.id)) },
+                                    onPause = { model.submit(Command.PauseFile(screen.id, message.id)) },
+                                    onResume = { model.submit(Command.ResumeFile(screen.id, message.id)) },
                                     reconnecting = diagnostics.reconnecting || diagnostics.connection != null,
                                 )
                             }

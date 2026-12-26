@@ -22,6 +22,9 @@ class TransferCoordinatorTest {
         var cancels = 0
         var chunksOut = 0
         var framesOut = 0
+        var stalls = 0
+        /** How many chunks the receiver had at each stall. */
+        val stalledHaving = mutableListOf<Int>()
         lateinit var coordinator: TransferCoordinator
         lateinit var engine: FakeEngine
 
@@ -38,12 +41,21 @@ class TransferCoordinatorTest {
 
         override fun get(key: TransferKey) = records[key]
         override fun all() = records.values.toList()
-        override fun put(record: TransferRecord) { records[record.key] = record }
+        override fun put(record: TransferRecord) {
+            if (record.stalledUntil != 0L && records[record.key]?.stalledUntil == 0L) {
+                stalls++
+                stalledHaving += b.engine.status(record.key)?.validatedCount ?: 0
+            }
+            records[record.key] = record
+        }
         override fun delete(key: TransferKey) { records.remove(key) }
         override fun peerAllowed(context: String) = allowed
         override fun offer(key: TransferKey, size: Long) { outbox += { it.coordinator.onOffer(key.context, key.transferId, size) } }
         override fun accept(key: TransferKey, maxFrame: Long) { outbox += { it.coordinator.onAccept(key.context, key.transferId, maxFrame) } }
         override fun cancel(key: TransferKey) { cancels++; outbox += { it.coordinator.onCancel(key.context, key.transferId) } }
+        override fun flow(key: TransferKey, state: FlowState, seq: Long) {
+            outbox += { it.coordinator.onFlow(key.context, key.transferId, seq, state) }
+        }
         override fun discard(ref: String, sending: Boolean) { discarded += ref }
 
         fun state(key: TransferKey) = records[key]?.state
@@ -278,16 +290,118 @@ class TransferCoordinatorTest {
         assertTrue(b.records.values.all { it.state == TransferState.Done })
     }
 
-    @Test
-    fun aPeerCannotForceEndlessResends() {
-        val key = start(chunks = 2)
-        partly(key, frames = 1)
+    /** The peer asks for the same chunk over and over, thirty times in all. */
+    private fun askAgain(key: TransferKey) {
         val request = "Request|${key.transferId}||0".toByteArray()
         repeat(30) {
             a.coordinator.onFrame(CTX, request)
-            while (a.coordinator.poll(CTX) != null) Unit
+            while (a.coordinator.poll(CTX) != null) a.chunksOut++
         }
-        assertEquals(TransferReason.ResendLimit, a.records[key]!!.reason)
+    }
+
+    @Test
+    fun aPeerAskingWithoutProgressIsPausedWithGrowingWaitsAndAtLastExpires() {
+        val key = start(chunks = 2)
+        partly(key, frames = 1)
+        val waits = mutableListOf<Long>()
+        repeat(4) {
+            askAgain(key)
+            val record = a.records[key]!!
+            assertEquals("paused, not failed", TransferState.Active, record.state)
+            assertTrue(record.stalledUntil > clock)
+            waits += record.stalledUntil - clock
+            // Nothing more leaves while it waits.
+            val sent = a.chunksOut
+            askAgain(key)
+            assertEquals(sent, a.chunksOut)
+            clock = record.stalledUntil
+            a.coordinator.tick()
+            assertEquals("tries again by itself", 0L, a.records[key]!!.stalledUntil)
+        }
+        assertEquals(listOf(60_000L, 120_000L, 240_000L, 480_000L), waits)
+        assertTrue("a bounded number of chunks", a.chunksOut < 60)
+        clock += TransferCoordinator.EXPIRY_MS
+        a.coordinator.tick()
+        assertEquals(TransferReason.Expired, a.records[key]!!.reason)
+    }
+
+    @Test
+    fun aTransferThatKeepsMakingProgressNeverStalls() {
+        for (keepOneIn in listOf(2, 4, 8)) {
+            val random = kotlin.random.Random(keepOneIn)
+            val key = start(chunks = 200)
+            val before = a.chunksOut
+            var waited = 0
+            while (a.state(key)?.open == true && waited++ < 2000) {
+                later(times = 1) { if (random.nextInt(keepOneIn) == 0) 1 else 0 }
+            }
+            assertTrue(
+                "$keepOneIn stalls=${a.stalls} have=${b.engine.status(key)?.validatedCount} a=${a.state(key)} b=${b.state(key)} out=${a.chunksOut - before} sends=${a.records[key]?.chunkSends}",
+                a.state(key) == TransferState.Done && b.state(key) == TransferState.Done,
+            )
+            assertTrue("resends far past the chunk count", a.chunksOut - before > 200 * (keepOneIn - 1) / 2)
+            // Only the last few chunks, where one can be lost many times with nothing else to show, may wait.
+            assertTrue("loss of one in $keepOneIn: stalled with ${a.stalledHaving}", a.stalledHaving.all { it > 200 - 16 })
+            a.stalledHaving.clear()
+        }
+    }
+
+    @Test
+    fun aPauseByEitherSideKeepsWhatArrivedAndOutlastsRestartsAndExpiry() {
+        for (receiverPauses in listOf(true, false)) {
+            val key = start()
+            partly(key)
+            val who = if (receiverPauses) b else a
+            val other = if (receiverPauses) a else b
+            val received = b.engine.status(key)!!.validatedCount
+            assertTrue(who.coordinator.pause(key))
+            later()
+            val sent = a.chunksOut
+            assertEquals(FlowState.Paused, other.records[key]!!.peerHold)
+            a.restart()
+            b.restart()
+            clock += 3 * TransferCoordinator.EXPIRY_MS
+            later()
+            assertEquals("nothing is sent while paused", sent, a.chunksOut)
+            assertEquals(TransferState.Active, a.state(key))
+            assertEquals(TransferState.Active, b.state(key))
+            assertTrue(who.records[key]!!.pausedByUser)
+            assertTrue(b.engine.status(key)!!.validatedCount >= received)
+            // The side that did not pause cannot end the pause.
+            assertFalse(other.coordinator.resume(key) && other.records[key]!!.peerHold == FlowState.Running)
+            later()
+            assertEquals(sent, a.chunksOut)
+            assertTrue(who.coordinator.resume(key))
+            later()
+            assertDelivered(key)
+        }
+    }
+
+    @Test
+    fun whenBothPausedBothMustResume() {
+        val key = start()
+        partly(key)
+        assertTrue(a.coordinator.pause(key))
+        assertTrue(b.coordinator.pause(key))
+        later()
+        assertTrue(a.coordinator.resume(key))
+        later()
+        assertEquals(TransferState.Active, b.state(key))
+        assertTrue(b.coordinator.resume(key))
+        later()
+        assertDelivered(key)
+    }
+
+    @Test
+    fun aLateResumeOrPauseChangesNothing() {
+        val key = start()
+        partly(key)
+        a.coordinator.onFlow(CTX, key.transferId, 5, FlowState.Paused)
+        a.coordinator.onFlow(CTX, key.transferId, 4, FlowState.Running)
+        assertEquals(FlowState.Paused, a.records[key]!!.peerHold)
+        a.coordinator.onFlow(CTX, key.transferId, 6, FlowState.Running)
+        a.coordinator.onFlow(CTX, key.transferId, 5, FlowState.Paused)
+        assertEquals(FlowState.Running, a.records[key]!!.peerHold)
     }
 
     @Test

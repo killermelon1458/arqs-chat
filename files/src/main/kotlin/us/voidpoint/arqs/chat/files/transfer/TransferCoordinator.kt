@@ -23,6 +23,10 @@ class TransferCoordinator(
     private val nudges = HashMap<TransferKey, Pace>()
     private val replies = HashMap<Pair<TransferKey, FrameKind>, Pace>()
     private val chunkRepeats = HashMap<Pair<TransferKey, Int>, Int>()
+    /** Repeated chunks since the last progress of an outgoing transfer. */
+    private val wasted = HashMap<TransferKey, Int>()
+    /** Chunks a later request showed to have arrived. */
+    private val arrived = HashMap<TransferKey, java.util.BitSet>()
     /** [target] is the validated count once everything asked for has arrived; [next] the first index not asked. */
     private class Asked(val target: Int, val next: Int, var sent: Boolean = false)
 
@@ -42,6 +46,7 @@ class TransferCoordinator(
         for (record in store.all()) {
             if (record.cleanup) clean(record)
             if (!record.state.open || !controls.peerAllowed(record.key.context)) continue
+            if (record.flowSeq > 0) controls.flow(record.key, ownFlow(record), record.flowSeq)
             when {
                 record.sending && record.state == TransferState.Offered -> controls.offer(record.key, record.size)
                 !record.sending && record.state == TransferState.Accepted -> controls.accept(record.key, maxFrame())
@@ -53,7 +58,7 @@ class TransferCoordinator(
     private fun resumeActive(record: TransferRecord) {
         val status = engine.status(record.key)
         when {
-            status != null -> engine.retry(record.key)
+            status != null -> if (!record.held) engine.retry(record.key)
             record.sending -> startEngine(record, record.chunkSize, record.budget)
             else -> {
                 // The engine lost the transfer: ask the sender for the manifest again.
@@ -79,7 +84,7 @@ class TransferCoordinator(
     fun accept(key: TransferKey, destinationRef: String): Boolean {
         val record = store.get(key) ?: return false
         if (record.sending || record.state != TransferState.Offered || !controls.peerAllowed(key.context)) return false
-        val active = store.all().filter { !it.sending && it.state.open && it.state != TransferState.Offered }
+        val active = store.all().filter { !it.sending && it.state.open && it.state != TransferState.Offered && !it.held }
         if (active.size >= MAX_ACTIVE || active.count { it.key.context == key.context } >= MAX_ACTIVE_PER_CONTACT) return false
         store.put(record.copy(state = TransferState.Accepted, ref = destinationRef, updatedAt = now()))
         controls.accept(key, maxFrame())
@@ -104,15 +109,123 @@ class TransferCoordinator(
         if (controls.peerAllowed(key.context)) controls.cancel(key)
     }
 
-    /** After the user freed space: a paused transfer continues from what it has. */
+    /** Stops asking for and sending file data until [resume]; what arrived is kept. */
+    @Synchronized
+    fun pause(key: TransferKey): Boolean {
+        val record = store.get(key)?.takeIf { it.state == TransferState.Accepted || it.state == TransferState.Active }
+            ?: return false
+        if (record.pausedByUser) return true
+        requested.remove(key)
+        nudges.remove(key)
+        tell(record.copy(pausedByUser = true, updatedAt = now()))
+        return true
+    }
+
+    /**
+     * Ends this user's pause or a wait at the resend limit. Also continues, after the user freed
+     * space, a transfer that the engine stopped.
+     */
     @Synchronized
     fun resume(key: TransferKey): Boolean {
-        val record = store.get(key)?.takeIf { it.state == TransferState.Active } ?: return false
-        if (!controls.peerAllowed(key.context) || !engine.resume(key)) return false
+        val record = store.get(key)?.takeIf { it.state == TransferState.Accepted || it.state == TransferState.Active }
+            ?: return false
+        if (!controls.peerAllowed(key.context)) return false
+        val engineStopped = record.reason == TransferReason.Paused
+        if (!record.pausedByUser && record.stalledUntil == 0L) {
+            if (!engineStopped || !engine.resume(key)) return false
+        } else if (engineStopped) {
+            engine.resume(key)
+        }
+        freshBudget(key)
         requested.remove(key)
-        store.put(record.copy(reason = null, updatedAt = now()))
+        val next = record.copy(
+            pausedByUser = false, stalledUntil = 0, stalls = 0, updatedAt = now(),
+            reason = record.reason.takeUnless { it == TransferReason.Paused },
+        )
+        if (record.pausedByUser || record.stalledUntil != 0L) tell(next) else store.put(next)
+        goOn(store.get(key) ?: return true)
         tick()
         return true
+    }
+
+    /** The other side paused, waits at its resend limit, or goes on. */
+    @Synchronized
+    fun onFlow(context: String, transferId: UUID, seq: Long, state: FlowState) {
+        if (!controls.peerAllowed(context)) return
+        val key = TransferKey(context, transferId)
+        val record = store.get(key)?.takeIf { it.state.open } ?: return
+        if (seq <= record.peerFlowSeq) return
+        val next = record.copy(peerHold = state, peerFlowSeq = seq, updatedAt = now())
+        store.put(next)
+        requested.remove(key)
+        nudges.remove(key)
+        if (!next.held) {
+            freshBudget(key)
+            goOn(next)
+            tick()
+        }
+    }
+
+    /** Repeats what is outstanding after a pause, and soon again should the peer have missed it. */
+    private fun goOn(record: TransferRecord) {
+        if (record.held) return
+        nudges[record.key] = Pace(now() - FIRST_BACKOFF_MS + AFTER_CHANGE_MS, 1)
+        quiet = AFTER_CHANGE_MS
+        heardAt = now()
+        when (record.state) {
+            TransferState.Accepted -> controls.accept(record.key, maxFrame())
+            TransferState.Active -> resumeActive(record)
+            else -> Unit
+        }
+    }
+
+    private fun ownFlow(record: TransferRecord) = when {
+        record.pausedByUser -> FlowState.Paused
+        record.stalledUntil != 0L -> FlowState.Stalled
+        else -> FlowState.Running
+    }
+
+    /** Stores [record] and tells the peer what it now says about this side. */
+    private fun tell(record: TransferRecord) {
+        val next = record.copy(flowSeq = record.flowSeq + 1)
+        store.put(next)
+        if (controls.peerAllowed(next.key.context)) controls.flow(next.key, ownFlow(next), next.flowSeq)
+    }
+
+    private fun freshBudget(key: TransferKey) {
+        wasted.remove(key)
+        chunkRepeats.keys.removeAll { it.first == key }
+    }
+
+    /** At the resend limit: wait, longer each time without progress, and then try again. */
+    private fun stall(record: TransferRecord) {
+        val times = record.stalls + 1
+        val wait = minOf(MAX_STALL_MS, FIRST_STALL_MS shl minOf(times - 1, 10))
+        tell(record.copy(stalls = times, stalledUntil = now() + wait))
+    }
+
+    /**
+     * A request lists every missing chunk between its first and last index, so a sent chunk in one of
+     * its gaps has arrived. Each chunk counts once, which bounds what a dishonest peer can claim.
+     */
+    private fun noteArrivals(context: String, frame: ByteArray) {
+        val (id, asked) = engine.requestedChunks(frame) ?: return
+        val key = TransferKey(context, id)
+        val record = store.get(key)?.takeIf { it.sending && it.state == TransferState.Active } ?: return
+        val seen = arrived.getOrPut(key) { java.util.BitSet() }
+        var progressed = false
+        for (i in 1 until asked.size) {
+            for (index in asked[i - 1] + 1 until asked[i]) {
+                if (index < record.chunkSends && !seen[index]) {
+                    seen.set(index)
+                    progressed = true
+                }
+            }
+        }
+        if (!progressed) return
+        freshBudget(key)
+        val next = record.copy(stalls = 0, stalledUntil = 0, updatedAt = now())
+        if (record.stalledUntil != 0L) tell(next) else store.put(next)
     }
 
     /** A new transfer under a new id; the old record stays as history. */
@@ -207,6 +320,7 @@ class TransferCoordinator(
     fun onFrame(context: String, frame: ByteArray): Boolean {
         if (!controls.peerAllowed(context)) return false
         if (engine.carriesData(frame)) heardAt = now()
+        noteArrivals(context, frame)
         var changed = false
         for (event in engine.receive(context, frame)) {
             val key = when (event) {
@@ -254,26 +368,37 @@ class TransferCoordinator(
     }
 
     private fun allowed(record: TransferRecord, frame: OutgoingFrame): Boolean = when (frame.kind) {
-        FrameKind.Chunk -> {
-            val index = record.key to (frame.chunkIndex ?: -1)
-            val times = (chunkRepeats[index] ?: 0) + 1
-            chunkRepeats[index] = times
-            val total = record.chunkSends + 1
-            val chunks = engine.status(record.key)?.chunkCount ?: record.chunkCount
-            if (times > MAX_SENDS_PER_CHUNK || total > chunks * MAX_SENDS_PER_TRANSFER_FACTOR) {
-                fail(record, TransferReason.ResendLimit)
-                false
-            } else {
-                // A first send of a chunk is progress for the sender, so a lost confirmation is asked
-                // for again soon after the last one rather than at a backoff that grew meanwhile.
-                if (times == 1) nudges.remove(record.key)
-                store.put(record.copy(chunkSends = total, updatedAt = if (times == 1) now() else record.updatedAt))
-                true
-            }
-        }
+        FrameKind.Chunk -> !record.held && chunkAllowed(record, frame.chunkIndex ?: -1)
+        FrameKind.Request -> !record.held
         FrameKind.Manifest, FrameKind.Complete, FrameKind.CompleteAck ->
             due(replies, record.key to frame.kind)
         else -> true
+    }
+
+    /**
+     * Counts a chunk against what the peer may cause. [TransferRecord.chunkSends] is one past the
+     * highest index sent; going beyond it is progress, anything else is a repeat.
+     */
+    private fun chunkAllowed(record: TransferRecord, index: Int): Boolean {
+        val key = record.key
+        val first = index >= record.chunkSends
+        if (first) freshBudget(key)
+        val times = (chunkRepeats[key to index] ?: 0) + 1
+        val repeats = if (first) 0 else (wasted[key] ?: 0) + 1
+        val chunks = engine.status(key)?.chunkCount ?: record.chunkCount
+        if (times > MAX_SENDS_PER_CHUNK || repeats > maxOf(MAX_SENDS_PER_CHUNK, chunks * WASTED_SENDS_FACTOR)) {
+            stall(record)
+            return false
+        }
+        chunkRepeats[key to index] = times
+        wasted[key] = repeats
+        if (first) {
+            // A lost confirmation is asked for again soon after the last first send, not at a
+            // backoff that grew meanwhile.
+            nudges.remove(key)
+            store.put(record.copy(chunkSends = index + 1L, stalls = 0, updatedAt = now()))
+        }
+        return true
     }
 
     // Local progress.
@@ -310,9 +435,20 @@ class TransferCoordinator(
                 continue
             }
             if (!record.state.open) continue
+            if (record.stalledUntil != 0L && !record.pausedByUser &&
+                (now() >= record.stalledUntil || record.stalledUntil - now() > MAX_STALL_MS)
+            ) {
+                freshBudget(record.key)
+                val next = record.copy(stalledUntil = 0)
+                tell(next)
+                goOn(store.get(record.key)!!)
+                continue
+            }
             val status = if (record.state == TransferState.Active) engine.status(record.key) else null
             val current = if (status != null) observe(record, status) else record
-            if (current.state.open && now() - current.updatedAt >= EXPIRY_MS) {
+            // A pause lasts until its user ends it.
+            val paused = current.pausedByUser || current.peerHold != FlowState.Running
+            if (current.state.open && !paused && now() - current.updatedAt >= EXPIRY_MS) {
                 fail(current, TransferReason.Expired)
             }
         }
@@ -349,7 +485,7 @@ class TransferCoordinator(
     /** Shares the window: asks for more once half of a share has arrived. */
     private fun requestChunks() {
         val receiving = store.all()
-            .filter { !it.sending && it.state == TransferState.Active && it.reason != TransferReason.Paused }
+            .filter { !it.sending && it.state == TransferState.Active && it.reason != TransferReason.Paused && !it.held }
             .filter { controls.peerAllowed(it.key.context) }
             .sortedBy { it.createdAt }
         requested.keys.retainAll(receiving.map { it.key }.toSet())
@@ -378,7 +514,8 @@ class TransferCoordinator(
     /** Nothing moves by itself after a lost frame: repeat what is outstanding, with backoff. */
     private fun nudge() {
         for (record in store.all()) {
-            if (!record.state.open || record.state == TransferState.Offered || !controls.peerAllowed(record.key.context)) continue
+            if (!record.state.open || record.state == TransferState.Offered || record.held) continue
+            if (!controls.peerAllowed(record.key.context)) continue
             val pace = nudges.getOrPut(record.key) { Pace(now(), 1) }
             if (now() - pace.at < backoff(pace.attempts)) continue
             // Asking again for chunks the server still holds only queues them twice, and the sender
@@ -439,7 +576,8 @@ class TransferCoordinator(
     private fun forget(key: TransferKey) {
         engine.purge(key)
         store.delete(key)
-        chunkRepeats.keys.removeAll { it.first == key }
+        freshBudget(key)
+        arrived.remove(key)
         replies.keys.removeAll { it.first == key }
     }
 
@@ -473,8 +611,10 @@ class TransferCoordinator(
         const val MAX_ACTIVE = 8
         const val MAX_TOMBSTONES = 100
         const val MAX_SENDS_PER_CHUNK = 8
-        /** The first send and at most twice the chunk count in resends. */
-        const val MAX_SENDS_PER_TRANSFER_FACTOR = 3L
+        /** Repeats without progress: at most twice the chunk count. */
+        const val WASTED_SENDS_FACTOR = 2
+        const val FIRST_STALL_MS = 60_000L
+        const val MAX_STALL_MS = 3_600_000L
         const val REFUSALS_PER_MINUTE = 10
         const val FIRST_BACKOFF_MS = 30_000L
         const val AFTER_CHANGE_MS = 10_000L

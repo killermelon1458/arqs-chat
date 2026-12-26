@@ -538,7 +538,7 @@ class InboundAcceptor(
             is ChatContent.FileCancel -> onFileRefused(sender, content.transferId, content.reason)
             is ChatContent.FileOffer ->
                 applyOffer(local, contact, message.relationshipId.toHex(), event, content, hex(payload))
-            is ChatContent.FileAccept -> Unit
+            is ChatContent.FileAccept, is ChatContent.FileFlow -> Unit
         }
     }
 
@@ -548,12 +548,15 @@ class InboundAcceptor(
         if (frame != null) return transfers.frame(context, frame)
         if (isFileFrame(message.payload())) return
         val content = decode(message.payload())?.content ?: return
-        if (content !is ChatContent.FileOffer && content !is ChatContent.FileAccept && content !is ChatContent.FileCancel) return
+        if (content !is ChatContent.FileOffer && content !is ChatContent.FileAccept && content !is ChatContent.FileCancel &&
+            content !is ChatContent.FileFlow
+        ) return
         if (admit(message.senderIdentityId.toHex(), context, route) !is Admission.Authorized) return
         when (content) {
             is ChatContent.FileOffer -> transfers.offered(context, content.transferId, content.size)
             is ChatContent.FileAccept -> transfers.accepted(context, content.transferId, content.maxFrame)
             is ChatContent.FileCancel -> transfers.cancelled(context, content.transferId)
+            is ChatContent.FileFlow -> transfers.flow(context, content.transferId, content.seq, content.state)
             else -> Unit
         }
     }

@@ -144,8 +144,24 @@ data class Attachment(
 
 enum class TransferPhase { Offered, Active, Done, Failed, Cancelled }
 
+/** Why an unfinished transfer is not moving. */
+enum class TransferHold {
+    /** This user paused it; it waits for [Command.ResumeFile]. */
+    ByYou,
+    ByThem,
+    /** This device waits at its resend limit and tries again at [TransferState.retryAt]. */
+    Stalled,
+    /** The other device waits at its resend limit and will try again. */
+    TheyStalled,
+}
+
 /** [fraction] of the file that has arrived (receiving) or been sent once (sending). */
-data class TransferState(val phase: TransferPhase, val fraction: Float)
+data class TransferState(
+    val phase: TransferPhase,
+    val fraction: Float,
+    val hold: TransferHold? = null,
+    val retryAt: Instant? = null,
+)
 
 /** Which input set the largest file that can be sent. */
 enum class FileLimitCause { PacketLimit, Memory, Storage }

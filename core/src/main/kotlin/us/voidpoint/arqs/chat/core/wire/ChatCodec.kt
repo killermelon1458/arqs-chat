@@ -120,6 +120,11 @@ class ChatCodecImpl : ChatCodec {
                 writeField(sb, "transfer_id"); sb.append(':'); writeString(sb, content.transferId.toString()); sb.append(',')
                 writeField(sb, "max_frame"); sb.append(':'); sb.append(content.maxFrame)
             }
+            is ChatContent.FileFlow -> {
+                writeField(sb, "transfer_id"); sb.append(':'); writeString(sb, content.transferId.toString()); sb.append(',')
+                writeField(sb, "seq"); sb.append(':'); sb.append(content.seq); sb.append(',')
+                writeField(sb, "state"); sb.append(':'); writeString(sb, content.state.wire)
+            }
             is ChatContent.FileCancel -> {
                 writeField(sb, "transfer_id")
                 sb.append(':')
@@ -143,6 +148,7 @@ class ChatCodecImpl : ChatCodec {
         is ChatContent.FileCancel -> "file.cancel.v1"
         is ChatContent.FileOffer -> "file.offer.v1"
         is ChatContent.FileAccept -> "file.accept.v1"
+        is ChatContent.FileFlow -> "file.flow.v1"
     }
 
     private fun writeFeatures(sb: StringBuilder, features: List<String>) {
@@ -175,6 +181,7 @@ class ChatCodecImpl : ChatCodec {
                 utf8ByteCount(content.mediaType) !in 1..255
             ) throw CodecFailure(CodecError.Invalid)
             is ChatContent.FileAccept -> if (content.maxFrame <= 0) throw CodecFailure(CodecError.Invalid)
+            is ChatContent.FileFlow -> if (content.seq <= 0) throw CodecFailure(CodecError.Invalid)
             is ChatContent.Features ->
                 if (content.features.size !in 1..MAX_FEATURES || !content.features.all(FEATURE::matches)) {
                     throw CodecFailure(CodecError.Invalid)
@@ -242,6 +249,16 @@ class ChatCodecImpl : ChatCodec {
                 val accept = ChatContent.FileAccept(transfer, max)
                 validateContent(accept)
                 ChatEvent(id, createdAt, accept)
+            }
+            "file.flow.v1" -> {
+                val transfer = uuidMember(content.entries, "transfer_id") ?: throw CodecFailure(CodecError.Invalid)
+                val seq = (content.entries["seq"] as? Json.Num)?.text?.toLongOrNull() ?: throw CodecFailure(CodecError.Invalid)
+                val wire = stringMember(content.entries, "state")
+                val state = ChatContent.FileFlow.State.entries.firstOrNull { it.wire == wire }
+                    ?: throw CodecFailure(CodecError.Invalid)
+                val flow = ChatContent.FileFlow(transfer, seq, state)
+                validateContent(flow)
+                ChatEvent(id, createdAt, flow)
             }
             "file.cancel.v1" -> {
                 val transfer = uuidMember(content.entries, "transfer_id") ?: throw CodecFailure(CodecError.Invalid)

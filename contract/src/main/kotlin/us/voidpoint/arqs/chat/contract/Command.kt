@@ -23,6 +23,10 @@ sealed interface Command<T> {
     data class RetryMessage(val conversation: ConversationId, val message: MessageId) : Command<OperationId>
     /** Stops sending a file. A packet already on the server cannot be recalled. */
     data class CancelFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
+    /** Stops a transfer for now, keeping what arrived. */
+    data class PauseFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
+    /** Continues a paused transfer. */
+    data class ResumeFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
     /** Asks the sender of an offered file for its content. */
     data class DownloadFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
     data class ConfirmDelete(val conversation: ConversationId, val message: MessageId?) : Command<Unit>

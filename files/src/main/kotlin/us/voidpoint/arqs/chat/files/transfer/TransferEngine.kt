@@ -55,6 +55,8 @@ interface TransferEngine {
     fun receive(context: String, frame: ByteArray): List<EngineEvent>
     /** True for a frame that holds file data, as opposed to control. */
     fun carriesData(frame: ByteArray): Boolean
+    /** The transfer and the chunks a request frame asks for, or null for any other frame. */
+    fun requestedChunks(frame: ByteArray): Pair<UUID, IntArray>? = null
     /** The next frame to send to [context], or null when there is nothing to send now. */
     fun poll(context: String): OutgoingFrame?
     /**

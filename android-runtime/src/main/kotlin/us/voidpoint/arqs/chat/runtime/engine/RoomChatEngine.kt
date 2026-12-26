@@ -426,6 +426,12 @@ class RoomChatEngine(
         deps.storageSpace.availableForFiles(deps.filesDirectory),
     )
 
+    private fun pauseFile(conversation: UUID, message: UUID, pause: Boolean): Admission<Unit> {
+        if (!runtime.transfers.pause(conversation, message, pause)) return rejected(ErrorCode.Invalid)
+        runtime.onLocalChange()
+        return Admission.Accepted(Unit)
+    }
+
     private fun cancelFile(command: Command.CancelFile): Admission<Unit> {
         if (runtime.transfers.cancel(command.conversation.value, command.message.value)) {
             runtime.onLocalChange()
@@ -509,6 +515,8 @@ class RoomChatEngine(
             is Command.RetryMessage -> runtime.outbound
                 .retry(command.conversation.value, command.message.value).also { runtime.onLocalChange() }
             is Command.CancelFile -> cancelFile(command)
+            is Command.PauseFile -> pauseFile(command.conversation.value, command.message.value, true)
+            is Command.ResumeFile -> pauseFile(command.conversation.value, command.message.value, false)
             is Command.DownloadFile -> runtime.transfers.download(command.conversation.value, command.message.value)
                 .also { runtime.onLocalChange() }
             is Command.ConfirmDelete -> runtime.lifecycle

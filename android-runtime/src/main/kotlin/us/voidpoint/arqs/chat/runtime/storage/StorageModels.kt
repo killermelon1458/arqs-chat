@@ -483,4 +483,10 @@ data class ChunkTransferEntity(
     val chunkSends: Long,
     val engineFailure: String?,
     val cleanup: Boolean,
+    @ColumnInfo(defaultValue = "0") val pausedByUser: Boolean = false,
+    @ColumnInfo(defaultValue = "'Running'") val peerHold: String = "Running",
+    @ColumnInfo(defaultValue = "0") val flowSeq: Long = 0,
+    @ColumnInfo(defaultValue = "0") val peerFlowSeq: Long = 0,
+    @ColumnInfo(defaultValue = "0") val stalls: Int = 0,
+    @ColumnInfo(defaultValue = "0") val stalledUntil: Long = 0,
 )

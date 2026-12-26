@@ -10,6 +10,7 @@ import us.voidpoint.arqs.chat.contract.FileLimitCause
 import us.voidpoint.arqs.chat.contract.FileRefusal
 import us.voidpoint.arqs.chat.contract.Message
 import us.voidpoint.arqs.chat.contract.SendStatus
+import us.voidpoint.arqs.chat.contract.TransferHold
 import us.voidpoint.arqs.chat.contract.TransferPhase
 
 fun formatSize(bytes: Long): String = when {
@@ -77,8 +78,16 @@ fun attachmentNote(message: Message): String? {
         val percent = (transfer.fraction * 100).toInt()
         return when (transfer.phase) {
             TransferPhase.Offered -> if (outgoing) "Waiting for them to download it." else "Not downloaded yet."
-            TransferPhase.Active ->
-                if (outgoing) "Sending, $percent%. Keep the app open." else "Receiving, $percent%. Keep the app open."
+            TransferPhase.Active -> when (transfer.hold) {
+                null ->
+                    if (outgoing) "Sending, $percent%. Keep the app open." else "Receiving, $percent%. Keep the app open."
+                TransferHold.ByYou -> "Paused, $percent%."
+                TransferHold.ByThem -> "Paused by the other person, $percent%."
+                TransferHold.Stalled ->
+                    "Paused, $percent%. The other device keeps asking for the same parts." +
+                        transfer.retryAt?.let { " Trying again at ${timeText(it)}." }.orEmpty()
+                TransferHold.TheyStalled -> "Paused by the other device at its resend limit, $percent%. It tries again by itself."
+            }
             TransferPhase.Done -> null
             TransferPhase.Failed -> if (outgoing) "Not delivered." else "The download failed."
             TransferPhase.Cancelled -> "Cancelled."
@@ -112,6 +121,12 @@ fun sendingInProgress(message: Message): Boolean = message.attachment != null &&
 fun canCancelFile(message: Message): Boolean = message.attachment != null &&
     message.direction == Direction.Outgoing && message.sendStatus != SendStatus.Failed &&
     message.evidence != Evidence.PeerAccepted && message.evidence != Evidence.Read
+
+fun canPauseFile(message: Message): Boolean = message.attachment?.transfer
+    ?.let { it.phase == TransferPhase.Active && it.hold != TransferHold.ByYou } == true
+
+fun canResumeFile(message: Message): Boolean = message.attachment?.transfer
+    ?.let { it.hold == TransferHold.ByYou || it.hold == TransferHold.Stalled } == true
 
 /** Cancelling cannot recall a file the server has already accepted; it may still arrive. */
 fun cancelFileAlreadyAcceptedNotice(message: Message): String? =

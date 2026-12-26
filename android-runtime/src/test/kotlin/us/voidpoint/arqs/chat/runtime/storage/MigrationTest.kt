@@ -62,7 +62,7 @@ class MigrationTest {
             val extra = db.rawQuery(
                 "SELECT name, sql FROM scratch.sqlite_master WHERE type = 'table' AND name NOT IN " +
                     "(SELECT name FROM main.sqlite_master) AND name NOT LIKE 'sqlite_%' " +
-                    "AND name NOT IN ('file_transfer', 'room_table_modification_log')",
+                    "AND name NOT IN ('file_transfer', 'chunk_transfer', 'room_table_modification_log')",
                 null,
             ).use { c -> generateSequence { if (c.moveToNext()) c.getString(0) to c.getString(1) else null }.toList() }
             for ((table, sql) in extra) {
@@ -87,11 +87,11 @@ class MigrationTest {
         }
 
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
             assertEquals("Me", chat.installation()!!.displayName)
-            assertEquals("the profile is sent again", 7, chat.installation()!!.displayNameRevision)
+            assertEquals("the profile is sent again", 8, chat.installation()!!.displayNameRevision)
             val contact = chat.installationDao().contact("c")!!
             assertEquals("Nick", contact.nickname)
             assertNull(contact.features)

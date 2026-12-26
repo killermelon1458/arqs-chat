@@ -3,6 +3,7 @@ package us.voidpoint.arqs.chat.runtime.engine
 import java.time.Instant
 import java.util.UUID
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.files.transfer.FlowState
 import us.voidpoint.arqs.chat.files.transfer.TransferState as FileState
 import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
@@ -157,7 +158,16 @@ internal class EngineViews(private val chat: ChatStore) {
             val moved = if (it.sending) it.chunkSends else it.validatedCount.toLong()
             val fraction = if (phase == TransferPhase.Done) 1f else
                 if (it.chunkCount > 0) (moved.toFloat() / it.chunkCount).coerceIn(0f, 1f) else 0f
-            TransferState(phase, fraction)
+            val hold = when {
+                phase != TransferPhase.Active -> null
+                it.pausedByUser -> TransferHold.ByYou
+                it.stalledUntil != 0L -> TransferHold.Stalled
+                it.peerHold == FlowState.Paused.name -> TransferHold.ByThem
+                it.peerHold == FlowState.Stalled.name -> TransferHold.TheyStalled
+                else -> null
+            }
+            val retryAt = it.stalledUntil.takeIf { _ -> hold == TransferHold.Stalled }?.let(Instant::ofEpochMilli)
+            TransferState(phase, fraction, hold, retryAt)
         }
         return Attachment(file.name, file.mediaType, file.size, file.localName != null, refusal, transfer)
     }

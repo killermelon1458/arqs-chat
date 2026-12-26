@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.files
 
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.limits.LimitValues
 import java.util.UUID
 import kotlin.random.Random
@@ -116,6 +117,62 @@ class FileTransferTest {
         assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
         repeat(600) { alice.runtime.transfers.pump() }
         assertTrue(alice.runtime.outbound.chargeFileSend())
+    }
+
+    private fun Node.moved(id: UUID) =
+        chat.transferDao().byId(id.toString()).single().let { if (it.sending) it.chunkSends else it.validatedCount.toLong() }
+
+    private fun Node.record(id: UUID) = chat.transferDao().byId(id.toString()).single()
+
+    @Test
+    fun aPausedDownloadKeepsWhatArrivedAcrossRestartsAndFinishesWhenResumed() = runBlocking {
+        for (receiverPauses in listOf(true, false)) {
+            val alice = node(CHAT_FEATURES)
+            val bob = node(CHAT_FEATURES)
+            connect(alice, bob)
+            // Small packets, so that the file has more chunks than are asked for at once.
+            alice.setPacketKib(64)
+            bob.setPacketKib(64)
+            repeat(4) {
+                alice.runtime.maintain()
+                exchange(alice, bob)
+                bob.runtime.maintain()
+                exchange(bob, alice)
+            }
+            val bytes = content(20_000_000)
+            val id = alice.sendLarge(bob, bytes)
+            assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+            bob.runtime.transfers.download(bob.conversationId(alice), id)
+            // The link drops after thirty packets, so that the pause finds the file partly there.
+            var taken = 0
+            alice.whileSubmitting = { if (++taken == 30) alice.submitFailure = TransportFailure.Temporary }
+            // Progress is recorded once a second, so the clocks have to move.
+            suspend fun later(rounds: Int, done: () -> Boolean = { false }) = run(alice, bob, rounds) {
+                alice.now += 2_000
+                bob.now += 2_000
+                done()
+            }
+            assertTrue(later(20) { bob.moved(id) > 0 })
+            alice.whileSubmitting = null
+            assertNotEquals("Done", bob.state(id))
+            fun who() = if (receiverPauses) bob else alice
+            fun other() = if (receiverPauses) alice else bob
+            assertTrue(who().runtime.transfers.pause(who().conversationId(other()), id, true))
+            alice.submitFailure = null
+            later(40)
+            assertEquals("Paused", other().record(id).peerHold)
+            val kept = bob.moved(id)
+            alice.restart()
+            bob.restart()
+            later(40)
+            assertEquals(kept, bob.moved(id))
+            assertTrue(who().record(id).pausedByUser)
+            assertEquals("Active", bob.state(id))
+            assertTrue("part of it: $kept", kept > 0 && kept < bob.record(id).chunkCount)
+            assertTrue(who().runtime.transfers.pause(who().conversationId(other()), id, false))
+            assertTrue("${alice.state(id)} ${bob.state(id)}", later(200) { bob.state(id) == "Done" })
+            assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+        }
     }
 
     @Test
@@ -380,9 +437,9 @@ class FileTransferTest {
             bob.runtime.maintain()
             exchange(bob, alice)
         }
-        assertEquals("avatar1,file1,tacr1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
+        assertEquals("avatar1,file1,pause1,tacr1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
         // Bob has no name, so its features travel alone and no name appears.
-        assertEquals("avatar1,file1,tacr1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
+        assertEquals("avatar1,file1,pause1,tacr1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
         assertEquals("Peer name", alice.chat.installationDao().contact(alice.contactId(bob))!!.peerName)
         val submitted = alice.submitted.size + bob.submitted.size
         repeat(3) {
