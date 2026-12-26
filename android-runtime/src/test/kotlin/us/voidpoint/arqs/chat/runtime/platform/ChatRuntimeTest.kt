@@ -494,7 +494,23 @@ class ChatRuntimeTest {
     }
 
     @Test
-    fun aFailedListingRevokesNothing() = runBlocking {
+    fun aPollThatCanMoveNothingIsNotASuccessfulReceive() = runBlocking {
+        val (alice, bob) = connected()
+        val route = alice.chat.transportDao().activeRoute(alice.contactId(bob))!!
+        alice.chat.transportDao().updateRoute(route.copy(status = RouteState.Pending))
+        // Nothing can be held either, so the packet has to stay on the server.
+        alice.chat.supportDatabase().execSQL(
+            "CREATE TRIGGER fail_hold BEFORE INSERT ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END",
+        )
+        bob.send(alice, "waiting")
+        bob.runtime.sync()
+        repeat(3) { alice.runtime.receive(0) }
+        assertEquals(RuntimeHealth.Area.Receiving, alice.runtime.health.current()?.area)
+        assertNull(alice.runtime.health.lastReceivedAtMs)
+    }
+
+    @Test
+    fun aFailedListingPausesNothing() = runBlocking {
         val (alice, bob) = connected()
         network.links.links.clear()
         alice.listFailure = TransportFailure.Temporary

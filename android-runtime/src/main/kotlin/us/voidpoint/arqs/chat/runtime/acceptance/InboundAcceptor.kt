@@ -421,10 +421,11 @@ class InboundAcceptor(
 
     private fun refusal(failure: Throwable?, hold: (() -> InboundDisposition)?): InboundDisposition = when (failure) {
         is PermanentRejectException -> rejected()
-        is UnpublishedPeerException ->
+        // Left on the server these would fill the front of the only queue and hide everyone's new
+        // messages, so they are held here, within bounds, and tried again later.
+        is UnpublishedPeerException, is ContactNotAuthorizedException ->
             hold?.invoke() ?: InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
-        is ContactNotAuthorizedException -> InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
-        is RouteUnavailableException -> InboundDisposition.Retain(RetainReason.RouteUnavailable)
+        is RouteUnavailableException -> hold?.invoke() ?: InboundDisposition.Retain(RetainReason.RouteUnavailable)
         else -> retain()
     }
 
@@ -883,7 +884,8 @@ class InboundAcceptor(
                 val failure = (admission as Admission.Refused).failure
                 // Already accepted, so nothing can be lost: no custody and no loss record. Nothing
                 // may be written from a nested transaction here and then acknowledged.
-                if (failure is UnpublishedPeerException && !inCustody) {
+                // Kept on the server it would block the queue only to repeat a receipt.
+                if (failure !is PermanentRejectException && !inCustody) {
                     InboundDisposition.Release(AckReason.Duplicate)
                 } else {
                     refusal(failure, hold = null)

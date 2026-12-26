@@ -15,7 +15,6 @@ import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.contract.PairingStage
 import us.voidpoint.arqs.chat.core.inbound.AckReason
 import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
-import us.voidpoint.arqs.chat.core.inbound.RetainReason
 import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import us.voidpoint.arqs.chat.core.ports.RouteLink
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
@@ -27,7 +26,7 @@ import us.voidpoint.arqs.chat.runtime.storage.PairingSessionEntity
 @Config(sdk = [26])
 class PairingRepairLifecycleTest : RepairFixture() {
     private val rejected = InboundDisposition.Release(AckReason.Rejected)
-    private val retained = InboundDisposition.Retain(RetainReason.RouteUnavailable)
+    private val retained = InboundDisposition.Release(AckReason.DeferredCustody)
 
     private fun windows(party: TestParty) =
         RoomLifecycleStore(party.chatStore).jobs().filter { it.kind == CleanupKind.RepairWindow }

@@ -15,6 +15,7 @@ import us.voidpoint.arqs.chat.core.inbound.AckReason
 import us.voidpoint.arqs.chat.core.inbound.CarrierEnvelope
 import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
 import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
+import us.voidpoint.arqs.chat.core.inbound.InboundLimits
 import us.voidpoint.arqs.chat.core.inbound.PacketRoute
 import us.voidpoint.arqs.chat.core.inbound.PollReport
 import us.voidpoint.arqs.chat.core.inbound.RetainReason
@@ -205,8 +206,6 @@ class InboundAcceptorTest {
     private val committed = InboundDisposition.Release(AckReason.Committed)
     private val rejected = InboundDisposition.Release(AckReason.Rejected)
     private val duplicate = InboundDisposition.Release(AckReason.Duplicate)
-    private val unauthorized = InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
-    private val unrouted = InboundDisposition.Retain(RetainReason.RouteUnavailable)
     private val held = InboundDisposition.Release(AckReason.DeferredCustody)
 
     @Test
@@ -385,7 +384,7 @@ class InboundAcceptorTest {
         }
         for (status in listOf(RouteState.Missing, RouteState.Pending)) {
             alice.setRouteStatus(bob, status)
-            assertEquals(status.name, unrouted, alice.accept(envelope))
+            assertEquals(status.name, held, alice.accept(envelope))
         }
         assertNull(alice.receiptIntent(bob, id))
         alice.setRouteStatus(bob, RouteState.Active)
@@ -397,12 +396,47 @@ class InboundAcceptorTest {
         )
         assertEquals(rejected, alice.accept(envelope, from = UUID.randomUUID()))
         alice.setRouteStatus(bob, RouteState.Pending)
-        assertEquals(unrouted, alice.accept(envelope))
+        assertEquals("already stored, so it need not wait", duplicate, alice.accept(envelope))
         alice.store.transportDao().retireRoute("route-${bob.identity}", 2, 2)
-        assertEquals("a retired row alone awaits a route", unrouted, alice.accept(envelope))
+        assertEquals("a retired row alone awaits a route", duplicate, alice.accept(envelope))
         alice.disable(bob, rel)
         assertEquals(rejected, alice.accept(envelope))
         assertEquals(ReceiptState.Sent, alice.receiptIntent(bob, id)!!.state)
+    }
+
+    @Test
+    fun stuckPacketsFromOneContactDoNotHideWhatOthersSent() {
+        val (alice, bob, rel) = connected()
+        alice.setRouteStatus(bob, RouteState.Pending)
+        val carol = Party()
+        val withCarol = pair(alice, carol)
+        alice.publish(carol, withCarol)
+        fun delivery(from: Party, envelope: ByteArray) = Delivery(
+            UUID.randomUUID(),
+            CarrierPacket(
+                UUID.randomUUID(), from.endpoint, alice.endpoint, 1, Base64.getEncoder().encodeToString(envelope),
+                CarrierEnvelope.REQUIRED_HEADERS, null,
+            ),
+        )
+        // More than the largest batch, all ahead of the other contact's text and receipt.
+        val queue = (1..9).mapTo(mutableListOf()) { delivery(bob, bob.seal(rel, text(UUID.randomUUID(), "stuck $it"))) }
+        queue += delivery(carol, carol.seal(withCarol, text(UUID.randomUUID())))
+        queue += delivery(
+            carol,
+            carol.seal(withCarol, encode(ChatContent.Receipt(UUID.randomUUID(), ChatContent.Receipt.Kind.Delivered))),
+        )
+        val transport = QueueTransport(queue)
+        val dispatcher = InboundDispatcher(transport, alice.acceptor, InboundLimits(maxBatch = 8, initialBatch = 4))
+
+        repeat(10) { poll(dispatcher) }
+
+        assertEquals(1, alice.history(carol).size)
+        assertTrue(transport.queue.isEmpty())
+        assertEquals(DeferredStatus(pending = 9), alice.acceptor.deferredStatus())
+        alice.restart()
+        alice.setRouteStatus(bob, RouteState.Active)
+        assertEquals(DeferredReport(accepted = 9), alice.acceptor.reprocessDeferred())
+        assertEquals(9, alice.history(bob).size)
     }
 
     @Test
@@ -413,7 +447,7 @@ class InboundAcceptorTest {
         alice.publish(bob, rel, routed = false)
         val envelope = bob.seal(rel, text(UUID.randomUUID()))
 
-        assertEquals(unrouted, alice.accept(envelope))
+        assertEquals(held, alice.accept(envelope))
         assertTrue(alice.history(bob).isEmpty())
 
         alice.route(bob)
@@ -483,7 +517,7 @@ class InboundAcceptorTest {
         val envelope = bob.seal(rel, text(UUID.randomUUID()))
         val good = alice.contactOf(bob)!!
         alice.store.installationDao().updateContact(good.copy(trust = Trust.ReplacementRequired))
-        assertEquals(unauthorized, alice.accept(envelope))
+        assertEquals(held, alice.accept(envelope))
         // A contact still on an earlier relationship: the new one awaits publication.
         alice.store.installationDao().updateContact(good.copy(relationshipId = "00".repeat(32)))
         assertEquals(held, alice.accept(envelope))
@@ -1202,7 +1236,7 @@ class InboundAcceptorTest {
             if (reprocess) {
                 assertEquals(DeferredReport(accepted = 1), alice.acceptor.reprocessDeferred())
             } else {
-                assertEquals(unrouted, alice.accept(envelope))
+                assertEquals(duplicate, alice.accept(envelope))
                 clock.elapsedMs = day
             }
 

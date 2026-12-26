@@ -198,7 +198,7 @@ class ContactPublicationTest {
             publish(bob, paired)
             val message = envelope(reinstalled, theirs)
             assertNull(activeRoute(contactId))
-            assertEquals(InboundDisposition.Retain(RetainReason.RouteUnavailable), deliver(reinstalled, message))
+            assertEquals(InboundDisposition.Release(AckReason.DeferredCustody), deliver(reinstalled, message))
 
             bob.routeResult(paired).ok()
             assertEquals(InboundDisposition.Release(AckReason.Committed), deliver(reinstalled, message))

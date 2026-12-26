@@ -13,16 +13,18 @@ object StorageLimits {
     const val MAX_QUARANTINE_BYTES: Int = 1024 * 1024
 
     /**
-     * Rows with this ID prefix hold ciphertext from paired but unpublished peers. They are bounded
+     * Rows with this ID prefix hold ciphertext from paired peers that cannot be accepted yet: the
+     * contact is unpublished or unverified, or its route is not usable. They are bounded
      * apart from the other quarantine rows, per relationship and in total, and generic expiry
      * queries skip them.
      */
     const val HELD_PREFIX: String = "held:"
-    const val MAX_HELD_ENTRIES: Int = 256
-    const val MAX_HELD_BYTES: Int = 8 * 1024 * 1024
-    const val MAX_HELD_ENTRIES_PER_RELATIONSHIP: Int = 32
+    const val MAX_HELD_ENTRIES: Int = 1024
+    const val MAX_HELD_BYTES: Int = 32 * 1024 * 1024
+    const val MAX_HELD_ENTRIES_PER_RELATIONSHIP: Int = 256
     /** At least the in-flight cap of files, at the default packet limit. */
-    val MAX_HELD_BYTES_PER_RELATIONSHIP: Int = FileLimits().heldBytesPerRelationship(1024L * 1024).toInt()
+    val MAX_HELD_BYTES_PER_RELATIONSHIP: Int =
+        FileLimits().heldBytesPerRelationship(8L * 1024 * 1024).toInt()
 }
 
 class QuarantineCapacityException(message: String) : IllegalStateException(message)

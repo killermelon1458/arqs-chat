@@ -437,12 +437,18 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         if (report != null && report !is PollReport.Processed) transfers.linkFailed()
         when (report) {
             is PollReport.PollFailed -> health.failed(RuntimeHealth.Area.Receiving, "the server check failed: ${report.failure.name}")
-            is PollReport.Processed ->
-                if (report.deliveries.any { !it.acknowledged && it.disposition is InboundDisposition.Retain && (it.disposition as InboundDisposition.Retain).reason == RetainReason.Transient }) {
-                    health.failed(RuntimeHealth.Area.Receiving, "a received packet could not be stored yet")
-                } else {
-                    health.received()
+            is PollReport.Processed -> {
+                val kept = report.deliveries.mapNotNull { it.disposition as? InboundDisposition.Retain }
+                when {
+                    kept.any { it.reason == RetainReason.Transient || it.reason == RetainReason.CustodyUnavailable } ->
+                        health.failed(RuntimeHealth.Area.Receiving, "a received packet could not be stored yet")
+                    // Nothing moved: what waits behind these cannot be seen, so this is not a success.
+                    kept.isNotEmpty() && kept.size == report.deliveries.size -> health.failed(
+                        RuntimeHealth.Area.Receiving, "the inbox is stuck: ${kept.size} packets cannot be processed yet",
+                    )
+                    else -> health.received()
                 }
+            }
             else -> {}
         }
         when {
