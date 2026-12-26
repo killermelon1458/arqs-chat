@@ -439,7 +439,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         }
         if (report != null && report !is PollReport.Processed) transfers.linkFailed()
         when (report) {
-            is PollReport.PollFailed -> health.failed(RuntimeHealth.Area.Receiving, "the server check failed: ${report.failure.name}")
+            is PollReport.PollFailed -> health.failed(
+                RuntimeHealth.Area.Receiving,
+                if (report.stuck) "the inbox is stuck: the server's next packet cannot be read"
+                else "the server check failed: ${report.failure.name}",
+            )
             is PollReport.Processed -> {
                 val kept = report.deliveries.mapNotNull { it.disposition as? InboundDisposition.Retain }
                 when {

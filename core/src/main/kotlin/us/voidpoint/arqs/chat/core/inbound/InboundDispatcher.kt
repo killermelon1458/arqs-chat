@@ -17,7 +17,13 @@ data class DeliveryReport(val deliveryId: UUID, val disposition: InboundDisposit
 sealed interface PollReport {
     /** Retained or unacknowledged deliveries are redelivered; the caller owns backoff. */
     data class Processed(val deliveries: List<DeliveryReport>) : PollReport
-    data class PollFailed(val failure: TransportFailure, val retryAfterSeconds: Long?) : PollReport
+    /**
+     * [stuck] is true when the next delivery alone cannot be read or does not fit: the client
+     * library decodes a whole response, so nothing behind it can be seen.
+     */
+    data class PollFailed(
+        val failure: TransportFailure, val retryAfterSeconds: Long?, val stuck: Boolean = false,
+    ) : PollReport
     data object IdentityLost : PollReport
 }
 
@@ -51,11 +57,14 @@ class InboundDispatcher(
     }
 
     private suspend fun receive(waitSeconds: Int, requested: Int): PollReport {
-        val deliveries = when (val result = transport.poll(waitSeconds, minOf(requested, maxBatch()))) {
+        val limit = minOf(requested, maxBatch())
+        val deliveries = when (val result = transport.poll(waitSeconds, limit)) {
             is TransportResult.Failed -> {
-                // The adapter reports a timeout as Temporary and an over-cap response as Oversize.
+                // The adapter reports a timeout as Temporary, an over-cap response as Oversize and one
+                // it cannot decode as Invalid. A smaller batch may stop short of what caused it.
                 if (result.kind in SHRINKING) shrink(requested)
-                return PollReport.PollFailed(result.kind, result.retryAfterSeconds)
+                val stuck = limit == 1 && result.kind in UNREADABLE
+                return PollReport.PollFailed(result.kind, result.retryAfterSeconds, stuck)
             }
             is TransportResult.Ok -> result.value.take(requested)
         }
@@ -142,6 +151,7 @@ class InboundDispatcher(
 
     private companion object {
         const val ACKS_IN_FLIGHT = 4
-        val SHRINKING = setOf(TransportFailure.Oversize, TransportFailure.Temporary, TransportFailure.Uncertain)
+        val UNREADABLE = setOf(TransportFailure.Oversize, TransportFailure.Invalid)
+        val SHRINKING = UNREADABLE + setOf(TransportFailure.Temporary, TransportFailure.Uncertain)
     }
 }

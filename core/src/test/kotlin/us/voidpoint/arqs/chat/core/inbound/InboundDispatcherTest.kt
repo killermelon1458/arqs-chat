@@ -28,11 +28,18 @@ class InboundDispatcherTest {
         var polls = 0
         var lastLimit = 0
         var largestLimit = Int.MAX_VALUE
+        /** A delivery the client library cannot decode; any response holding it fails whole. */
+        var unreadable: UUID? = null
 
         override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> {
             polls++
             lastLimit = limit
             if (limit > largestLimit) return TransportResult.Failed(TransportFailure.Oversize)
+            unreadable?.let { bad ->
+                val waiting = deliveries.filterNot { it.id in acked }
+                return if (waiting.take(limit).any { it.id == bad }) TransportResult.Failed(TransportFailure.Invalid)
+                else TransportResult.Ok(waiting.take(limit))
+            }
             return pollFailure?.let { TransportResult.Failed(it) } ?: TransportResult.Ok(deliveries)
         }
 
@@ -266,6 +273,19 @@ class InboundDispatcherTest {
         exhausted = false
         assertEquals(listOf(8), limits(dispatcher, transport, 1))
         assertEquals(8, transport.acked.size)
+    }
+
+    @Test
+    fun whatIsBeforeAnUnreadableDeliveryStillArrives() {
+        val transport = FakeTransport(List(16) { delivery() })
+        transport.unreadable = transport.deliveries[5].id
+        val dispatcher = InboundDispatcher(transport, release)
+
+        val reports = List(12) { await { dispatcher.pollOnce(0) } }
+
+        assertEquals(transport.deliveries.take(5).map { it.id }, transport.acked)
+        // The unreadable one is never acknowledged, and is reported as stuck rather than as success.
+        assertEquals(PollReport.PollFailed(TransportFailure.Invalid, null, stuck = true), reports.last())
     }
 
     @Test
