@@ -42,7 +42,7 @@ internal class FakeRelay {
         override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
             redeemCalls++
             onRedeem()
-            redeemOverride?.let { links += it; return TransportResult.Ok(it) }
+            redeemOverride?.let { if (it !in links) links += it; return TransportResult.Ok(it) }
             redeemFailure?.let {
                 if (redeemCommits) link(code, endpoint)
                 return TransportResult.Failed(it)

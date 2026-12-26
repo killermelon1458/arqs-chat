@@ -48,6 +48,33 @@ class PairingLinkLifecycleTest {
     }
 
     @Test
+    fun aRedemptionAnsweredWithAnotherContactsLinkDoesNotRemoveIt() {
+        val carol = TestParty(relay = relay)
+        try {
+            // Alice has a working link with Carol.
+            val first = alice.startRouted()
+            val accepted = carol.approve(carol.import(alice.export(first)), alice)
+            carol.routeResult(accepted).ok()
+            val completed = alice.approve(alice.import(carol.export(accepted)), carol)
+            alice.routeResult(completed).ok()
+            val carols = relay.links.single()
+
+            // Then the relay answers Alice's redemption of Bob's code with that link.
+            val invitation = bob.startRouted()
+            val response = alice.approve(alice.import(bob.export(invitation)), bob)
+            alice.transport!!.redeemOverride = carols
+            alice.routeResult(response).rejected()
+
+            assertEquals(listOf(carols), relay.links)
+            cleanup(response)
+            assertEquals(listOf(carols), relay.links)
+            assertEquals(0, alice.transport.revokeCalls)
+        } finally {
+            carol.close()
+        }
+    }
+
+    @Test
     fun cleanupWaitsWhileAnUnansweredOfferCouldOwnTheLink() {
         val first = alice.startRouted()
         val second = alice.startRouted()

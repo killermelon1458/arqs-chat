@@ -1153,9 +1153,14 @@ class PairingCoordinator(
         if (linkOutOfReach(session)) return giveUpLinks(sessionId)
         for (id in session.strayLinkIds) {
             val routes = routes ?: return PairingResult.Rejected(cleanupPending())
-            if (!routes.revoke(UUID.fromString(id))) continue
+            // The relay named this link; it may be someone else's, so ownership is checked first.
+            val use = strayUse(session, id, routes) ?: continue
+            if (use == LinkUse.Unused && !routes.revoke(UUID.fromString(id))) continue
             synchronized(lock) {
-                store.load(sessionId)?.let { store.save(it.copy(strayLinkIds = it.strayLinkIds - id)) }
+                store.load(sessionId)?.let {
+                    val left = if (use == LinkUse.Claimed) setOf(id) else emptySet()
+                    store.save(it.copy(strayLinkIds = it.strayLinkIds - id, retainedLinkIds = it.retainedLinkIds + left))
+                }
             }
         }
         val retained = if (session.linkCleanupPending) revokeOwnedLinks(session) else null
@@ -1171,6 +1176,38 @@ class PairingCoordinator(
         }
         val current = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
         return if (current.needsCleanup()) PairingResult.Rejected(cleanupPending()) else PairingResult.Ok(current)
+    }
+
+    /** Whose a link is that a redemption returned although it does not bind this session's peer. */
+    private enum class LinkUse {
+        Unused,
+        /** Another contact or pairing has it, or it predates this session: leave it alone. */
+        InUse,
+        /** Another pairing might own it: left in place and disclosed. */
+        Claimed,
+    }
+
+    /** Null when the answer is not yet known, so cleanup stays pending. */
+    private suspend fun strayUse(session: PairingSession, id: String, routes: PairingRouteCoordinator): LinkUse? {
+        if (id in session.baselineLinkIds) return LinkUse.InUse
+        val link = when (val listed = routes.links()) {
+            is TransportResult.Ok -> listed.value.firstOrNull { it.id.toString() == id }
+            is TransportResult.Failed -> return null
+        }
+        return synchronized(lock) {
+            val scan = store.scan()
+            when (linkReferencedElsewhere(session, id, discovered = false)) {
+                null -> null
+                true -> LinkUse.InUse
+                false -> {
+                    val claimed = link != null && (
+                        orphanClaimed(session, link, routes, scan) == true ||
+                            scan.sessions.any { it.id != session.id && couldHaveOffered(it, link, routes) }
+                        )
+                    if (claimed) LinkUse.Claimed else LinkUse.Unused
+                }
+            }
+        }
     }
 
     /** The relay cannot cancel a code: an offer stays redeemable until it expires. */
