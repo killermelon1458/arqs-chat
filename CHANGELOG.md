@@ -2,7 +2,7 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.10.0 (2026-12-25)
+## 0.10.0 (2026-12-25, `9ea6d78`)
 
 - Large transfers are faster: each packet is decrypted once and ahead of time, less work is done per chunk, more chunks are asked for and several upload at once.
 - Server limits follow the server: Settings > Advanced sets packet size and sends per minute. A refused packet size falls back to the default; "slow down" replies are obeyed.
