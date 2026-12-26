@@ -94,6 +94,8 @@ internal class Node(
 
     val submitted = mutableListOf<CarrierPacket>()
     var submitFailure: TransportFailure? = null
+    /** Acknowledgements are lost, as when the process dies between storing and acknowledging. */
+    var loseAcks = false
     /** Runs while a submission is in flight, after the relay took the packet. */
     var whileSubmitting: (() -> Unit)? = null
     /** Bytes this installation still has for files. */
@@ -142,6 +144,7 @@ internal class Node(
         }
 
         override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> {
+            if (loseAcks) return TransportResult.Failed(TransportFailure.Temporary)
             synchronized(network) { network.inboxes[endpoint]?.removeAll { it.id == deliveryId } }
             return TransportResult.Ok(Unit)
         }

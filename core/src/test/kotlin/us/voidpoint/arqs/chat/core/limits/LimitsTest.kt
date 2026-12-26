@@ -26,15 +26,19 @@ class LimitsTest {
         assertEquals(listOf(480, 960, 4800), listOf(600, 1200, 6000).map(::filesPerWindow))
     }
 
-    @Test fun aSlowDownReplyHalvesTheFileShareWhichThenGrowsBack() {
+    @Test fun aSlowDownReplySettlesJustUnderWhatTheServerAccepted() {
         var now = 0L
         val share = SendShare({ ServerLimits() }) { now }
         fun window() = generateSequence { share.take().takeIf { it } }.count()
+        share.slowDown() // nothing sent: nothing to hold back
+        repeat(300) { share.take() }
         share.slowDown()
         share.slowDown() // the same burst
-        assertEquals(240, window())
+        assertEquals("the window already holds more", 0, window())
         now += 60_000
-        assertEquals(300, window())
+        assertEquals(297, window())
+        now += 60_000
+        assertEquals(326, window())
         repeat(10) { now += 60_000; window() }
         now += 60_000
         assertEquals(480, window())

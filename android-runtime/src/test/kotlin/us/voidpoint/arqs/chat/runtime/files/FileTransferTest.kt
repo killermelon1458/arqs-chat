@@ -443,4 +443,26 @@ class FileTransferTest {
         assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, again)!!.localName!!)!!.readBytes())
         assertEquals("Cancelled", alice.state(first))
     }
+
+    @Test
+    fun crashesBetweenStoringAndAcknowledgingLoseNothing() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val bytes = content(2_000_000)
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        bob.loseAcks = true
+        assertTrue(run(alice, bob) { bob.chat.transferDao().byId(id.toString()).single().validatedCount > 0 })
+        bob.restart()
+        alice.loseAcks = true
+        repeat(3) { alice.runtime.sync(); bob.runtime.sync() }
+        bob.restart()
+        alice.restart()
+        bob.loseAcks = false
+        alice.loseAcks = false
+        assertTrue("${alice.state(id)} ${bob.state(id)}", run(alice, bob, 120) { alice.state(id) == "Done" && bob.state(id) == "Done" })
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+        assertEquals(1, bob.history(alice).count { it.messageId == id.toString() })
+    }
 }
