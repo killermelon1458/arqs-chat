@@ -69,15 +69,19 @@ private const val API_KEY = "secret-api-key"
 
 /** One installation running the production engine over a real database and E2EE engine. */
 private class Device(private val network: Network) : AutoCloseable {
-    private val client = network.links.Client()
-    private val endpoint = client.endpoint
+    private var client = network.links.Client()
+    private val endpoint get() = client.endpoint
+
+    /** A new enrollment gets a new endpoint from the server. */
+    fun newServerAccount() { client = network.links.Client() }
     private val fixture = StorageTestFixture()
     private val protector = GcmTestProtector()
     private val pairingClock = FakePairingClock(System.currentTimeMillis())
     private val pictures = Files.createTempDirectory("engine-pictures").toFile()
     private val preferences = RuntimeEnvironment.getApplication()
         .getSharedPreferences("credentials-${UUID.randomUUID()}", Context.MODE_PRIVATE)
-    private val vaultKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+    /** The key that protects the server credential; null once the phone has lost it. */
+    var vaultKey: SecretKeySpec? = SecretKeySpec(ByteArray(32) { 7 }, "AES")
     private val marks = object : NotificationMarks { override var lastOrder = 0L }
     private val retries = object : RetryLedger {
         val entries = HashMap<String, Deferral>()
@@ -107,7 +111,12 @@ private class Device(private val network: Network) : AutoCloseable {
     var enrollDetail: String? = null
     val connection = MutableStateFlow<ConnectionFault?>(null)
 
-    private val transport: TransportPort = object : TransportPort by client {
+    private val transport: TransportPort = object : TransportPort {
+        override suspend fun requestLink(endpoint: UUID) = client.requestLink(endpoint)
+        override suspend fun redeemLink(code: String, endpoint: UUID) = client.redeemLink(code, endpoint)
+        override suspend fun listLinks() = client.listLinks()
+        override suspend fun revokeLink(id: UUID) = client.revokeLink(id)
+
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
             if (offline) return TransportResult.Failed(TransportFailure.Temporary)
             synchronized(network) {
@@ -145,7 +154,9 @@ private class Device(private val network: Network) : AutoCloseable {
 
     private fun boot(chat: ChatStore) {
         chatStore = chat
-        val vault = CredentialVault(preferences) { vaultKey }
+        val vault = CredentialVault(preferences, existing = { vaultKey }) {
+            vaultKey ?: SecretKeySpec(ByteArray(32) { 9 }, "AES").also { vaultKey = it }
+        }
         val e2ee = ChatE2ee(
             ChatE2eeSecurityStore(chat), protector,
             ApplicationContext.of("us.voidpoint.arqs.chat.test"), CHAT_E2EE_CONFIG, wallClock,
@@ -193,6 +204,9 @@ private class Device(private val network: Network) : AutoCloseable {
             "AND state NOT IN ('Sent', 'Terminal'))",
         emptyArray<Any>(),
     ).use { it.moveToFirst(); it.getInt(0) }
+
+    /** The pairing clock stands still; real time passes between a disable and a new pairing. */
+    fun catchUp() { pairingClock.nowMillis = System.currentTimeMillis() }
 
     /** What a process that died during enrollment leaves behind. */
     fun recordPendingEnrollment() {
@@ -261,10 +275,11 @@ class RoomChatEngineTest {
     private suspend fun Device.pairing(id: SessionId): PairingView =
         (engine.pairing(id).first { it !is Load.Loading } as Load.Data).value
 
-    private suspend fun Device.approve(id: SessionId) {
+    private suspend fun Device.approve(id: SessionId, replace: Boolean = false) {
         val view = pairing(id)
+        val earlier = engine.conversations.value.singleOrNull()?.contact.takeIf { replace }
         engine.submit(
-            Command.ApprovePairing(id, view.review!!, null),
+            Command.ApprovePairing(id, view.review!!, earlier),
         ).ok()
     }
 
@@ -283,16 +298,17 @@ class RoomChatEngineTest {
         await { engine.conversations.value.singleOrNull()?.preview == text }
 
     /** The screens' sequence for a combined pairing. */
-    private suspend fun pair(inviter: Device, responder: Device) {
+    private suspend fun pair(inviter: Device, responder: Device, again: Boolean = false) {
         val invitation = inviter.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
         val offered = inviter.engine.exportPairing(invitation).ok()
+        val before = responder.engine.conversations.value.size
         val scanned = responder.engine.importPairing(offered, PairingSource.Camera).ok()
-        assertEquals("import establishes nothing", 0, responder.engine.conversations.value.size)
-        responder.approve(scanned)
+        assertEquals("import establishes nothing", before, responder.engine.conversations.value.size)
+        responder.approve(scanned, again)
         val response = responder.engine.exportPairing(scanned).ok()
         responder.engine.submit(Command.RetryPairingRoute(scanned)).ok()
         assertEquals(invitation, inviter.engine.importPairing(response, PairingSource.Camera).ok())
-        inviter.approve(invitation)
+        inviter.approve(invitation, again)
         inviter.engine.submit(Command.RetryPairingRoute(invitation)).ok()
         await { inviter.engine.conversations.value.singleOrNull()?.route == Route.Active }
         await { responder.engine.conversations.value.singleOrNull()?.route == Route.Active }
@@ -329,6 +345,37 @@ class RoomChatEngineTest {
             Command.UpdatePreferences(preferences.copy(notificationPreviews = false, sendReadReceipts = false)),
         ).ok()
         assertEquals(0, bob.unsentReadReceipts())
+    }
+
+    @Test fun aLostServerKeyCanBeReplacedKeepingIdentityAndHistory() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        alice.send("before the loss")
+        bob.received("before the loss")
+        val identity = alice.engine.installation.value.fingerprint
+        val enrollments = alice.enrollments
+
+        alice.vaultKey = null
+        alice.restart()
+        await { alice.engine.installation.value.serverKeyLost }
+        assertEquals("reading must not create a key", null, alice.vaultKey)
+        assertEquals("and nothing is enrolled unasked", enrollments, alice.enrollments)
+
+        alice.newServerAccount()
+        alice.engine.submit(Command.ConnectAgain).ok()
+        await { !alice.engine.installation.value.serverKeyLost }
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Active }
+        assertEquals(enrollments + 1, alice.enrollments)
+        assertEquals(identity, alice.engine.installation.value.fingerprint)
+        await { alice.engine.conversations.value.singleOrNull()?.route != Route.Active }
+        assertEquals("before the loss", alice.messages().single().text)
+
+        alice.engine.setForeground(true)
+        alice.catchUp()
+        bob.catchUp()
+        pair(alice, bob, again = true)
+        alice.send("after connecting again")
+        bob.received("after connecting again")
+        assertEquals(1, alice.engine.conversations.value.size)
     }
 
     @Test fun aTextThatExpiredUnconfirmedCanBeSentAgainUnderTheSameId() = runBlocking<Unit> {

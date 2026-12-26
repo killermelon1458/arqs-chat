@@ -90,6 +90,15 @@ fun SettingsScreen(model: AppViewModel) {
                 switchTo = origin
             }
             ConnectionTest(origin, model.engine::checkOwnConnection.takeIf { origin == installation.serverOrigin })
+            if (installation.serverKeyLost) {
+                Text(
+                    "The saved server key is lost, so this phone cannot use its server account any more. " +
+                        "Connecting again makes a new one. Your identity and chats stay; pair with each contact " +
+                        "again to talk. Links of the old account may remain on the server.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+                WideOutlinedButton("Connect again") { model.submit(Command.ConnectAgain) }
+            }
             if (installation.enrollment != EnrollmentStatus.Active) {
                 WideOutlinedButton("Retry enrollment") { model.submit(Command.RetryEnrollment) }
             }

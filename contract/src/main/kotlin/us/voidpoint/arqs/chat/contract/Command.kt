@@ -5,6 +5,8 @@ sealed interface Command<T> {
     data class SetServer(val httpsOrigin: String) : Command<OperationId>
     data class ConfirmServerSwitch(val httpsOrigin: String) : Command<OperationId>
     data object RetryEnrollment : Command<OperationId>
+    /** Enrolls again at the same server after [Installation.serverKeyLost]. */
+    data object ConnectAgain : Command<OperationId>
     data object ConfirmReset : Command<OperationId>
     data class SetOwnName(val name: String) : Command<Unit>
     data class SetOwnAvatar(val avatar: AvatarInput?) : Command<Unit>

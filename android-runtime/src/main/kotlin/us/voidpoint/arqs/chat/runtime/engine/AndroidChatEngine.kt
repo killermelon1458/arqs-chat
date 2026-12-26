@@ -23,7 +23,7 @@ object AndroidChatEngine {
     fun create(context: Context): RoomChatEngine {
         val app = context.applicationContext
         val vault = CredentialVault(
-            app.getSharedPreferences(CREDENTIALS, Context.MODE_PRIVATE), AndroidCredentialKey::obtain,
+            app.getSharedPreferences(CREDENTIALS, Context.MODE_PRIVATE), AndroidCredentialKey::find, AndroidCredentialKey::obtain,
         )
         val connection = MutableStateFlow<ConnectionFault?>(null)
         var engine: RoomChatEngine? = null

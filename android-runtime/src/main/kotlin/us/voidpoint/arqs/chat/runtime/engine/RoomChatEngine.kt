@@ -89,6 +89,7 @@ private data class Local(
     /** Why a stored identity cannot be used right now. */
     val identityProblem: IdentityStatus? = null,
     val enrollmentError: ChatError? = null,
+    val serverKeyLost: Boolean = false,
     val awaitingRoute: Set<String> = emptySet(),
     val recovery: PairingRecovery? = null,
     val lost: Int = 0,
@@ -493,12 +494,14 @@ class RoomChatEngine(
             is Command.Initialize -> return initialize(command.displayName)
             is Command.SetServer -> return setServer(command.httpsOrigin, switch = false)
             is Command.ConfirmServerSwitch -> return setServer(command.httpsOrigin, switch = true)
+            Command.ConnectAgain -> return connectAgain()
             Command.ConfirmReset -> return reset()
             else -> Unit
         }
         identityError()?.let { return it }
         return when (command) {
-            is Command.Initialize, is Command.SetServer, is Command.ConfirmServerSwitch, Command.ConfirmReset ->
+            is Command.Initialize, is Command.SetServer, is Command.ConfirmServerSwitch, Command.ConfirmReset,
+            Command.ConnectAgain ->
                 error("handled above")
             Command.RetryEnrollment -> {
                 scope.launch { isolated { enrollIfNeeded(explicit = true) } }
@@ -651,6 +654,22 @@ class RoomChatEngine(
         return operation()
     }
 
+    /** After the server credential was lost: a new enrollment at the same server. */
+    private fun connectAgain(): Admission<Any> {
+        val server = chat.transportDao().activeServer() ?: return rejected(ErrorCode.Invalid)
+        if (!credentials.lost(server.credentialRef)) return rejected(ErrorCode.Invalid)
+        identityError()?.let { return it }
+        val retired = runtime.lifecycle.switchServer(server.origin, credentialLost = true)
+        if (retired is Admission.Rejected) return retired
+        ensureServer(server.origin)
+        connection.value = null
+        local.update { it.copy(enrollmentError = null, serverKeyLost = false) }
+        kick()
+        refresh()
+        scope.launch { isolated { enrollIfNeeded(explicit = true) } }
+        return operation()
+    }
+
     /** After identity loss only: a new identity, with every old contact removed and history kept. */
     private suspend fun reset(): Admission<Any> {
         identityLock.withLock {
@@ -767,12 +786,15 @@ class RoomChatEngine(
         val server = chat.transportDao().activeServer() ?: return@withLock
         if (server.enrollmentState == ServerState.Active) {
             val readable = credentials.apiKey(server.credentialRef) != null
+            val lost = !readable && credentials.lost(server.credentialRef)
             local.update {
                 it.copy(
                     enrollmentError =
-                        if (readable) null else ChatError(ErrorCode.KeyUnavailable, true, NextAction.Retry),
+                        if (readable) null else ChatError(ErrorCode.KeyUnavailable, !lost, NextAction.Retry),
+                    serverKeyLost = lost,
                 )
             }
+            refresh()
             return@withLock
         }
         if (!explicit && server.enrollmentState == ServerState.Pending) {
@@ -1106,6 +1128,7 @@ class RoomChatEngine(
             avatarAwaitingConsent = row?.avatarRef != null && !row.shareAvatar,
             serverOrigin = server?.origin,
             error = state.enrollmentError,
+            serverKeyLost = state.serverKeyLost,
         )
         preferencesState.value = row?.let {
             Preferences(

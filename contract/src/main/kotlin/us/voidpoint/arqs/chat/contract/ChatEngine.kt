@@ -71,6 +71,8 @@ data class Installation(
     val error: ChatError? = null,
     /** A picture chosen before pictures were shared; it is not sent until [Command.ShareAvatar]. */
     val avatarAwaitingConsent: Boolean = false,
+    /** The saved server key cannot be read and never will; [Command.ConnectAgain] replaces it. */
+    val serverKeyLost: Boolean = false,
 )
 
 data class Preferences(

@@ -167,21 +167,34 @@ class LifecycleEngine(
      * Retires the configured server before another is enrolled. Identity, contacts and history
      * stay; every route is retired and nothing queued moves to a later route by itself.
      */
-    fun switchServer(newOrigin: String): Admission<OperationId> {
+    fun switchServer(newOrigin: String, credentialLost: Boolean = false): Admission<OperationId> {
         var retired: String? = null
+        val now = clock()
         val result: Admission<OperationId> = store.transaction {
             val server = store.activeServer() ?: return@transaction accepted()
-            if (origin(server.origin) == origin(newOrigin)) return@transaction rejected(ErrorCode.Invalid)
-            val now = clock()
+            // With its credential lost, the same server is enrolled with anew, as a different one.
+            if (!credentialLost && origin(server.origin) == origin(newOrigin)) {
+                return@transaction rejected(ErrorCode.Invalid)
+            }
             for (contact in store.contacts()) {
                 disable(contact, ErrorCode.RouteUnavailable, revokeTrust = false, abandonSessions = false)
             }
-            store.schedule(CleanupJob(CleanupKind.ServerSessions, "", server.origin), now)
+            // Without the credential nothing at the old account can ever be removed. A queued job
+            // for it would stay for good, and hold back new routes at the same address.
+            if (credentialLost) {
+                store.jobs().filter { it.kind == CleanupKind.Link && store.route(it.target)?.serverId == server.id }
+                    .forEach { store.completeJob(it, now) }
+            } else {
+                store.schedule(CleanupJob(CleanupKind.ServerSessions, "", server.origin), now)
+            }
             store.retireServer(server.id, now)
             retired = server.origin
             accepted()
         }
-        if (retired != null) recover()
+        retired?.let {
+            recover()
+            if (credentialLost) sessions.abandonRoutes(RouteScope.Origin(it), now)
+        }
         return result
     }
 
