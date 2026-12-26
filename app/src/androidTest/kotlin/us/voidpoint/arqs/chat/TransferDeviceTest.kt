@@ -96,7 +96,29 @@ class TransferDeviceTest {
         (engine.history(conversation().id, HistoryWindow(null, 50)).first { it !is Load.Loading } as Load.Data).value.messages
 
     private fun describe(message: Message): String = message.attachment!!.let {
-        "${it.name} size=${it.size} ${it.transfer?.phase} ${((it.transfer?.fraction ?: 0f) * 100).toInt()}% ${message.evidence}"
+        "${it.name} size=${it.size} ${it.transfer?.phase} ${it.transfer?.hold ?: ""} ${((it.transfer?.fraction ?: 0f) * 100).toInt()}% ${message.evidence}"
+    }
+
+    private suspend fun pausePartway(id: MessageId) {
+        await("part of the file") {
+            messages().single { it.id == id }.takeIf { (it.attachment!!.transfer?.fraction ?: 0f) >= 0.1f }
+        }
+        engine.submit(Command.PauseFile(conversation().id, id)).ok()
+        delay(5_000)
+        val paused = messages().single { it.id == id }
+        assertEquals(TransferHold.ByYou, paused.attachment!!.transfer!!.hold)
+        report("paused " + describe(paused))
+    }
+
+    /** After a restart the pause still holds and what moved is kept; then it goes on. */
+    private suspend fun resumeAfterRestart(id: MessageId) {
+        val before = messages().single { it.id == id }
+        assertEquals(TransferHold.ByYou, before.attachment!!.transfer!!.hold)
+        delay(15_000)
+        val still = messages().single { it.id == id }
+        report("still " + describe(still))
+        assertEquals(before.attachment!!.transfer!!.fraction, still.attachment!!.transfer!!.fraction)
+        engine.submit(Command.ResumeFile(conversation().id, id)).ok()
     }
 
     /** Waits for [id] to finish, reporting progress. */
@@ -241,6 +263,7 @@ class TransferDeviceTest {
                     SendFile(UUID.randomUUID(), conversation().id, original.name, arguments.getString("type")!!,
                         ByteArray(0), source = source),
                 ).ok()
+                if (arguments.getString("pause") == "true") return@runBlocking pausePartway(id)
                 finished(id, started)
                 report("sent in ${(System.currentTimeMillis() - started) / 1000}s peakPssKb=$peakKb")
             }
@@ -251,6 +274,7 @@ class TransferDeviceTest {
                     messages().lastOrNull { it.direction == Direction.Outgoing && it.attachment?.name == name }
                 }
                 report("resumed at " + describe(found))
+                if (arguments.getString("resume") == "true") resumeAfterRestart(found.id)
                 val started = System.currentTimeMillis()
                 finished(found.id, started)
                 report("sent after resume in ${(System.currentTimeMillis() - started) / 1000}s peakPssKb=$peakKb")
@@ -284,6 +308,8 @@ class TransferDeviceTest {
                 if (found.attachment!!.transfer?.phase == TransferPhase.Offered) {
                     engine.submit(Command.DownloadFile(conversation().id, found.id)).ok()
                 }
+                if (arguments.getString("pause") == "true") return@runBlocking pausePartway(found.id)
+                if (arguments.getString("resume") == "true") resumeAfterRestart(found.id)
                 finished(found.id, started)
                 val file = engine.file(conversation().id, found.id, Direction.Incoming)!!
                 report("received size=${file.length()} sha256=${sha256(file)}")

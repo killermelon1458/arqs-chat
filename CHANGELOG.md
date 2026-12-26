@@ -2,7 +2,12 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.11.4 (2026-12-25)
+## 0.12.0 (2026-12-26)
+
+- File transfers sent in parts can be paused and resumed, by either side. What arrived is kept, also after the app restarts. A pause lasts until the person who paused resumes. Pausing shows on the other side only if both run 0.12.0 or later.
+- Reaching the resend limit now pauses a transfer and tries again with longer waits, instead of failing it.
+
+## 0.11.4 (2026-12-25, `312dc38`)
 
 - Fixed: devices with a large app memory limit, such as the Tab S6, could not send or receive since 0.10.0.
 - Queued messages no longer wait for background upkeep.
