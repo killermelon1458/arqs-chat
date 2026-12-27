@@ -2,6 +2,15 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.17.0 (2026-12-27)
+
+Fewer repeated file pieces, one network banner, clearer endings.
+
+- A receiver asks for a missing piece again only when nothing more is waiting for it at the server, so slow links are no longer sent the same pieces again and again.
+- One small banner under the contact's name says when you are offline or the server cannot be reached, and when you are back. Details and Copy diagnostics are in Settings.
+- Near the end a file says "Checking file" or "Waiting for them to finish", and is shown complete only once the receiver has it.
+- The transfer notification keeps showing the current state no longer falls back to a placeholder, and says "paused" on the device that paused.
+
 ## 0.16.0 (2026-12-27, `3355e41`)
 
 File transfers keep going with the screen off.
