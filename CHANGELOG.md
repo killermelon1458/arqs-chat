@@ -2,6 +2,18 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.15.0 (2026-12-26)
+
+Fixes from the security review, stage 2, and texts while a link is missing.
+
+- While the server no longer lists a contact's link, you can keep writing. Texts wait and are sent in order when it returns. Files and retries still need the link.
+- A text that was never confirmed can be sent again without appearing twice.
+- A wrong phone clock can be confirmed, and a lost server key can be replaced, keeping contacts and history.
+- Blocked people are listed and can be unblocked. One name label is used everywhere, notifications included.
+- Turning off previews or read receipts also covers what was already waiting.
+- Invitations and responses are no longer mixed up across invitations or servers, and only the same fingerprint's contact can be replaced.
+- Fixed: crashes from other apps' launch data, slow handling of very long links, and high memory use when deleting or reading long chats.
+
 ## 0.14.0 (2026-12-26, `6b77859`)
 
 Cancelling file transfers.
