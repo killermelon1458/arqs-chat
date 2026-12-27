@@ -2,6 +2,15 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.19.0 (2026-12-27)
+
+Files can download by themselves.
+
+- Settings has automatic download limits: up to 1 GB on Wi-Fi and 25 MB on mobile data to start with. Each chat can have its own.
+- Metered Wi-Fi counts as mobile data. A file that would use more than a tenth of the free space always asks.
+- On mobile data, a large download or send asks once. An automatic download over the mobile limit waits for Wi-Fi unless you choose otherwise.
+- Instant delivery says it uses more data as well as more battery.
+
 ## 0.18.0 (2026-12-27, `d6fd4e3`)
 
 Network trouble stays gray, texts get through during large transfers, and small fixes.
