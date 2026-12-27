@@ -279,6 +279,7 @@ class TransferDeviceTest {
                     "incoming=${messages().count { it.direction == Direction.Incoming }} " +
                         "waiting=${state.waitingMessages} lost=${state.lostMessages} route=${chosen()?.route}",
                 )
+                report("texts=" + messages().filter { it.direction == Direction.Incoming }.reversed().joinToString("|") { it.text })
             }
             "send" -> {
                 // Prepared by the host; cleaned as the app cleans a picked photo.
