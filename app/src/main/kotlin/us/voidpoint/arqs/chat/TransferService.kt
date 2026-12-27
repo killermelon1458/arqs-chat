@@ -127,7 +127,7 @@ class TransferService : Service() {
             announce(this, engine, items)
             val moving = if (activity.running) items.filter { it.moving } else emptyList()
             val first = moving.firstOrNull()
-            val description = "${activity.running} ${activity.offered} ${activity.held} ${first?.messageId} " +
+            val description = "${activity.running} ${activity.offered} ${activity.held} ${activity.paused} ${first?.messageId} " +
                 "${first?.name} ${first?.contact} ${percent(first)} ${moving.size}"
             if (description != described) {
                 described = description
@@ -239,7 +239,7 @@ class TransferService : Service() {
             activity == null -> "Transferring a file"
             activity.offered > 0 -> "Waiting for a file to be accepted"
             activity.running -> "Preparing a file"
-            activity.held > 0 -> "File transfer paused"
+            activity.held + activity.paused > 0 -> "File transfer paused"
             else -> "Finishing a file transfer"
         }
         val builder = Notification.Builder(this, CHANNEL)

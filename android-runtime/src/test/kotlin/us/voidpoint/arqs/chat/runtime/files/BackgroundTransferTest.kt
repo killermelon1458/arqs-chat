@@ -76,6 +76,7 @@ class BackgroundTransferTest {
 
         bob.runtime.transfers.pause(bob.conversationId(alice), id, true)
         assertFalse("paused by its own user", bob.activity().running)
+        assertEquals("the notification can say it is paused", 1, bob.activity().paused)
         bob.runtime.transfers.pause(bob.conversationId(alice), id, false)
 
         repeat(60) { alice.runtime.sync(); bob.runtime.sync() }

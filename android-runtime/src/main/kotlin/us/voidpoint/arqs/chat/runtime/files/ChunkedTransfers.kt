@@ -61,6 +61,8 @@ data class TransferActivity(
     val held: Int = 0,
     /** How sending has gone since the app started, for Diagnostics. */
     val uploads: String = "",
+    /** Those this user paused. */
+    val paused: Int = 0,
 ) {
     val running: Boolean get() = sending + receiving + offered > 0
 }
@@ -147,10 +149,15 @@ class ChunkedTransfers(
         var receiving = 0
         var offered = 0
         var held = 0
+        var paused = 0
         var moved = 0L
         val now = clock()
         for (record in store.all()) {
-            if (!record.state.open || record.pausedByUser) continue
+            if (!record.state.open) continue
+            if (record.pausedByUser) {
+                paused++
+                continue
+            }
             if (record.state == TransferState.Offered) {
                 if (record.sending && now - record.createdAt < OFFER_HOLD_MS) offered++
             } else if (record.peerHold != FlowState.Running || record.stalledUntil != 0L) {
@@ -161,7 +168,7 @@ class ChunkedTransfers(
             }
         }
         val uploads = "packets sent $taken, not taken $refused" + (lastRefusal?.let { " (last $it)" } ?: "")
-        return TransferActivity(sending, receiving, offered, moved, held, uploads)
+        return TransferActivity(sending, receiving, offered, moved, held, uploads, paused)
     }
 
     /** Accepted transfers, finished ones too. Who and what are told only with [named]. */
