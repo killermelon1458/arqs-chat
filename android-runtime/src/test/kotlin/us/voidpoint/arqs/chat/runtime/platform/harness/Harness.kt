@@ -106,6 +106,8 @@ internal class Node(
     /** Bytes this installation still has for files. */
     var space = Long.MAX_VALUE
     val limitStore = MemoryLimitStore()
+    val downloads = us.voidpoint.arqs.chat.runtime.platform.MemoryDownloadStore()
+    var metered = false
     var listFailure: TransportFailure? = null
     var redeemFailure: TransportFailure? = null
     var redeemRetryAfter: Long? = null
@@ -187,7 +189,7 @@ internal class Node(
     private fun newRuntime(credentials: (String) -> String? = { "key" }) = ChatRuntime(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
-            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, limitStore = limitStore,
+            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, limitStore = limitStore, downloads = downloads, metered = { metered },
             limits = Limits(user = limitStore::load).also { limits = it },
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds),

@@ -31,6 +31,10 @@ sealed interface Command<T> {
     data class ResumeFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
     /** Asks the sender of an offered file for its content. */
     data class DownloadFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
+    /** Without a [conversation] the global limits; null [limits] puts a chat back on the global ones. */
+    data class SetDownloadLimits(val conversation: ConversationId?, val limits: DownloadLimits?) : Command<Unit>
+    /** Lets a download that waits for Wi-Fi go on over mobile data. */
+    data class UseMobileData(val conversation: ConversationId, val message: MessageId) : Command<Unit>
     /**
      * Deletes one message, or with neither [message] nor [order] the whole history. An ID alone does
      * not name a message: the other side chooses its own and may reuse ours, so [order] (the

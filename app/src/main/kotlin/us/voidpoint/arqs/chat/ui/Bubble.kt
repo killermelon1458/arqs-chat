@@ -99,6 +99,7 @@ fun MessageBubble(
     quoted: Quoted? = null,
     onOpenPhoto: () -> Unit = {},
     onDownload: () -> Unit = {},
+    onUseMobileData: () -> Unit = {},
     onPause: () -> Unit = {},
     onResume: () -> Unit = {},
     onCancel: () -> Unit = {},
@@ -152,6 +153,9 @@ fun MessageBubble(
                 }
             } else if (transfer == null && sendingInProgress(message)) {
                 LinearProgressIndicator(Modifier.width(160.dp))
+            }
+            if (transfer?.hold == TransferHold.WaitingForWifi) {
+                TextButton(onClick = onUseMobileData) { Label("Use mobile data") }
             }
             if (transfer?.phase == TransferPhase.Offered) {
                 Row {

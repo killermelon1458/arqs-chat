@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -93,6 +94,14 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
     Note("Nickname and picture stay on this device.")
 
     HorizontalDivider()
+    Heading("Automatic downloads")
+    val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
+    val own = diagnostics.chatDownloads[contact.conversation]
+    Option("Use the settings for all chats", own == null) { model.submit(Command.SetDownloadLimits(contact.conversation, null)) }
+    Option("Choose for this chat", own != null) {
+        if (own == null) model.submit(Command.SetDownloadLimits(contact.conversation, diagnostics.downloads))
+    }
+    own?.let { limits -> DownloadChoices(limits) { model.submit(Command.SetDownloadLimits(contact.conversation, it)) } }
     Heading("Connection")
     Text("Status: " + routeDescription(contact.route))
     Text("Server: " + (contact.routeOrigin ?: "none"))

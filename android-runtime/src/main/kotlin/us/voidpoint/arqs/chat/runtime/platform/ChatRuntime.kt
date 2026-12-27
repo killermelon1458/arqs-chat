@@ -110,6 +110,9 @@ class RuntimeDependencies(
     val filesDirectory: File = File(picturesDirectory, "files"),
     val storageSpace: StorageSpace = StorageSpace.Volume,
     val limitStore: LimitStore = MemoryLimitStore(),
+    val downloads: DownloadStore = MemoryDownloadStore(),
+    /** Whether the network in use counts as mobile data, by Android's own metered setting. */
+    val metered: () -> Boolean = { false },
     val limits: Limits = Limits(user = limitStore::load),
     val fileLimits: FileLimits = FileLimits({ limits.current().packetBytes }),
     /** What one inbox response may take. */
@@ -193,7 +196,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     /** Files that travel in several packets. */
     val transfers = ChunkedTransfers(
         chat, files, engine, E2eeOutboundSealer(deps.e2ee), ActiveTransport(::binding, health), deps.fileLimits,
-        deps.storageSpace, deps.clock, ::localIdentity, deps.limits,
+        deps.storageSpace, deps.clock, ::localIdentity, deps.limits, deps.downloads, deps.metered,
     )
     private val transferWake = Channel<Unit>(Channel.CONFLATED)
     private val maintenanceWake = Channel<Unit>(Channel.CONFLATED)

@@ -25,7 +25,7 @@ import us.voidpoint.arqs.chat.InstantDelivery
 import us.voidpoint.arqs.chat.runtime.platform.AndroidNotificationSink
 
 private const val BATTERY_NOTE =
-    "Keeps a connection open so messages arrive while the screen is off. Uses more battery and shows a " +
+    "Keeps a connection open so messages arrive while the screen is off. Uses more battery and more data, and shows a " +
         "permanent notification."
 private const val DELAY_NOTE =
     "Instant delivery is off, so messages may be delayed: while the app is closed they are checked about every " +

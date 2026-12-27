@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.runtime.files
 
+import org.junit.Assert.assertNotEquals
+import us.voidpoint.arqs.chat.contract.DownloadLimits
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.launch
@@ -116,4 +118,41 @@ class BackgroundTransferTest {
         assertEquals("a.bin", named.name)
         assertEquals("Alice", named.contact)
     }
+
+    @Test
+    fun anOfferDownloadsByItselfOnlyWithinTheLimitAndWaitsForWifiOnMobileData() = runBlocking {
+        val alice = node()
+        val bob = node()
+        bob.downloads.save(null, DownloadLimits(wifi = 1L shl 30, mobile = 1L shl 20))
+        val id = offer(alice, bob, 12_000_000)
+        alice.runtime.sync(); bob.runtime.sync()
+        bob.runtime.pumpTransfers()
+        assertEquals("started without a tap", "Accepted", bob.state(id))
+
+        // Over the mobile limit once the network is metered: nothing more is asked for.
+        bob.metered = true
+        assertEquals(1, bob.activity().held)
+        repeat(30) { alice.runtime.sync(); bob.runtime.sync() }
+        assertNotEquals("Done", bob.state(id))
+
+        bob.downloads.markConfirmed(id.toString())
+        repeat(120) { bob.now += 2_000; alice.now += 2_000; alice.runtime.sync(); bob.runtime.sync() }
+        assertEquals("Done", bob.state(id))
+    }
+
+    @Test
+    fun aFileOverTheLimitOrTooBigForTheSpaceWaitsToBeAskedFor() = runBlocking {
+        val alice = node()
+        val bob = node()
+        bob.downloads.save(null, DownloadLimits(wifi = 1L shl 20, mobile = 0))
+        val id = offer(alice, bob, 3_000_000)
+        alice.runtime.sync(); bob.runtime.sync()
+        bob.runtime.pumpTransfers()
+        assertEquals("Offered", bob.state(id))
+        // Raising the limit later does not start what was already waiting.
+        bob.downloads.save(null, DownloadLimits(wifi = DownloadLimits.NO_LIMIT))
+        bob.runtime.sync(); bob.runtime.pumpTransfers()
+        assertEquals("Offered", bob.state(id))
+    }
 }
+

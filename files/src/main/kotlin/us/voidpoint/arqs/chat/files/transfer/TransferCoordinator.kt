@@ -121,7 +121,7 @@ class TransferCoordinator(
 
     private fun startQueued() {
         store.all().filter { it.queued }.sortedBy { it.updatedAt }.forEach {
-            if (controls.peerAllowed(it.key.context) && room(it.key.context)) begin(it)
+            if (controls.peerAllowed(it.key.context) && !controls.waiting(it.key) && room(it.key.context)) begin(it)
         }
     }
 
@@ -592,7 +592,7 @@ class TransferCoordinator(
     private fun requestChunks() {
         val receiving = store.all()
             .filter { !it.sending && it.state == TransferState.Active && it.reason != TransferReason.Paused && !it.held }
-            .filter { controls.peerAllowed(it.key.context) }
+            .filter { controls.peerAllowed(it.key.context) && !controls.waiting(it.key) }
             .sortedBy { it.createdAt }
         requested.keys.retainAll(receiving.map { it.key }.toSet())
         if (receiving.isEmpty()) return
@@ -629,7 +629,7 @@ class TransferCoordinator(
     private fun nudge() {
         for (record in store.all()) {
             if (!record.state.open || record.state == TransferState.Offered || record.held) continue
-            if (!controls.peerAllowed(record.key.context)) continue
+            if (!controls.peerAllowed(record.key.context) || controls.waiting(record.key)) continue
             val pace = nudges.getOrPut(record.key) { Pace(now(), 1) }
             if (now() - pace.at < backoff(pace.attempts)) continue
             // Asking again for chunks the server still holds only queues them twice, and the sender

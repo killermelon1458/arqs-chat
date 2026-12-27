@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.runtime.files
 
+import us.voidpoint.arqs.chat.runtime.platform.MemoryDownloadStore
+import us.voidpoint.arqs.chat.runtime.platform.DownloadStore
+import us.voidpoint.arqs.chat.contract.DownloadLimits
 import us.voidpoint.arqs.chat.core.limits.UploadPace
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -105,7 +108,12 @@ class ChunkedTransfers(
     private val clock: () -> Long,
     private val localIdentity: () -> String,
     private val server: Limits,
+    private val downloads: DownloadStore = MemoryDownloadStore(),
+    private val metered: () -> Boolean = { false },
 ) {
+    /** Offers that just arrived and may download by themselves. Older ones never start this way. */
+    private val fresh = LinkedHashSet<TransferKey>()
+
     private val root = File(files.directory, "chunked")
     private val sources = File(root, "src")
     private val objects = File(root, "obj")
@@ -192,7 +200,9 @@ class ChunkedTransfers(
             if (record.state == TransferState.Offered) {
                 // A queued download keeps the service too, so that it starts without the app open.
                 if (record.sending && now - record.createdAt < OFFER_HOLD_MS || record.queued) offered++
-            } else if (record.peerHold != FlowState.Running || record.stalledUntil != 0L) {
+            } else if (record.peerHold != FlowState.Running || record.stalledUntil != 0L ||
+                !record.sending && waitsForWifi(record.key, record.size)
+            ) {
                 held++
             } else if (now - record.updatedAt < QUIET_LIMIT_MS) {
                 if (record.sending) sending++ else receiving++
@@ -337,7 +347,12 @@ class ChunkedTransfers(
 
     // The history entry is committed with the offer, so without one the message was deleted since.
     fun offered(context: String, id: UUID, size: Long) = event {
-        if (row(TransferKey(context, id)) != null) coordinator.onOffer(context, id, size)
+        val key = TransferKey(context, id)
+        if (row(key) != null) {
+            val new = store.get(key) == null
+            coordinator.onOffer(context, id, size)
+            if (new) synchronized(this) { fresh += key }
+        }
     }
 
     fun accepted(context: String, id: UUID, maxFrame: Long) = event { coordinator.onAccept(context, id, maxFrame) }
@@ -383,6 +398,30 @@ class ChunkedTransfers(
     }
 
     @Synchronized
+    private fun startFresh() {
+        for (key in fresh.toList()) {
+            fresh -= key
+            val record = store.get(key)?.takeIf { !it.sending && it.state == TransferState.Offered } ?: continue
+            val conversation = row(key)?.conversationId ?: continue
+            val limits = downloads.limits(conversation)
+            val most = if (metered()) limits.mobile else limits.wifi
+            if (most == DownloadLimits.NEVER || record.size > most) continue
+            // However high the limit, a file that would take much of what is free waits to be asked for.
+            val promised = store.all().filter { !it.sending && it.state.open && (it.state != TransferState.Offered || it.queued) }
+                .sumOf { it.size }
+            if (record.size > (space.availableForFiles(files.directory) - promised) / 10) continue
+            downloads.markAutomatic(key.transferId.toString())
+            download(UUID.fromString(conversation), key.transferId)
+        }
+    }
+
+    /** True for a download that started by itself and may not go on over mobile data. */
+    fun waitsForWifi(key: TransferKey, size: Long): Boolean {
+        val id = key.transferId.toString()
+        if (!metered() || !downloads.automatic(id) || downloads.confirmed(id)) return false
+        return size > downloads.limits(row(key)?.conversationId ?: return false).mobile
+    }
+
     private fun event(block: () -> Unit) {
         block()
         history()
@@ -399,6 +438,7 @@ class ChunkedTransfers(
         try {
             var more = false
             val open = synchronized(this) {
+                startFresh()
                 repeat(WORK_STEPS) { more = parts.first.work() }
                 if (clock() - tickedAt !in 0 until TICK_MS) {
                     tickedAt = clock()
@@ -601,6 +641,9 @@ class ChunkedTransfers(
     }
 
     private val controls = object : TransferControls {
+        override fun waiting(key: TransferKey): Boolean =
+            store.get(key)?.let { !it.sending && waitsForWifi(key, it.size) } == true
+
         override fun peerAllowed(context: String) = path(context) != null
 
         override fun shown(key: TransferKey) = row(key) != null

@@ -1,5 +1,9 @@
 package us.voidpoint.arqs.chat.ui
 
+import us.voidpoint.arqs.chat.ui.logic.formatSize
+import us.voidpoint.arqs.chat.ui.logic.asksForMobileData
+import android.net.ConnectivityManager
+import android.content.Context
 import androidx.compose.runtime.LaunchedEffect
 import us.voidpoint.arqs.chat.TransferService
 import androidx.compose.foundation.BorderStroke
@@ -63,6 +67,11 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val view = (contact as? Load.Data)?.value
     val composer = model.composer(screen.id)
     val attach = rememberAttachers(model, screen.id)
+    val limits = diagnostics.chatDownloads[screen.id] ?: diagnostics.downloads
+    var mobile by remember { mutableStateOf<MobileAsk?>(null) }
+    mobile?.let { ask ->
+        Confirm("Use mobile data?", ask.question, ask.confirm, { ask.then(); mobile = null }, { mobile = null })
+    }
     val save = rememberFileSaver(model, screen.id)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -154,7 +163,15 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     else gate.live && !composer.inFlight && pending.ready,
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
-                    onSend = { model.send(screen.id) },
+                    onSend = {
+                        if (pending != null && asksForMobileData(metered(appContext), pending.size, limits)) {
+                            mobile = MobileAsk("Send ${formatSize(pending.size)} on mobile data?", "Send") {
+                                model.send(screen.id)
+                            }
+                        } else {
+                            model.send(screen.id)
+                        }
+                    },
                     canAttach = gate.live && acceptsFiles,
                     onAttachPhoto = attach.photo,
                     onAttachFile = attach.file,
@@ -200,7 +217,20 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     photo = rememberPhoto(model, screen.id, message),
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
                                     onOpenPhoto = { viewing = key },
-                                    onDownload = { model.submit(Command.DownloadFile(screen.id, message.id)) },
+                                    onDownload = {
+                                        val size = message.attachment?.size ?: 0
+                                        if (asksForMobileData(metered(appContext), size, limits)) {
+                                            mobile = MobileAsk(
+                                                "Download ${formatSize(size)} on mobile data?", "Download",
+                                            ) {
+                                                model.submit(Command.UseMobileData(screen.id, message.id))
+                                                model.submit(Command.DownloadFile(screen.id, message.id))
+                                            }
+                                        } else {
+                                            model.submit(Command.DownloadFile(screen.id, message.id))
+                                        }
+                                    },
+                                    onUseMobileData = { model.submit(Command.UseMobileData(screen.id, message.id)) },
                                     onPause = { model.submit(Command.PauseFile(screen.id, message.id)) },
                                     onResume = { model.submit(Command.ResumeFile(screen.id, message.id)) },
                                     onCancel = { cancelling = message },
@@ -464,3 +494,8 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
         }
     }
 }
+
+private class MobileAsk(val question: String, val confirm: String, val then: () -> Unit)
+
+private fun metered(context: Context): Boolean =
+    context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true

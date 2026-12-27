@@ -62,6 +62,8 @@ object AndroidChatRuntime {
             storageSpace = AndroidStorageSpace(app),
             transports = transports,
             limitStore = limitStore,
+            downloads = PreferenceDownloadStore(app),
+            metered = { app.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == true },
             limits = limits,
             fileLimits = FileLimits({ limits.current().packetBytes }, memoryPayload),
             responseCapBytes = FileLimits.responseCap(heap),

@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
+import us.voidpoint.arqs.chat.files.transfer.TransferKey
 import us.voidpoint.arqs.chat.runtime.platform.RuntimeHealth
 import java.io.IOException
 import android.database.sqlite.SQLiteException
@@ -120,7 +121,11 @@ class RoomChatEngine(
     private val chat = deps.chat
     private val io = deps.io
     private val clock = deps.clock
-    private val views = EngineViews(chat) { conversation, message -> runtime.outbound.unconfirmed(conversation, message) }
+    private val views = EngineViews(
+        chat, { conversation, message -> runtime.outbound.unconfirmed(conversation, message) },
+    ) { relationship, message, size ->
+        runtime.transfers.waitsForWifi(TransferKey(relationship, UUID.fromString(message)), size)
+    }
     private val local = MutableStateFlow(Local())
 
     private val identityLock = Mutex()
@@ -594,6 +599,18 @@ class RoomChatEngine(
             is Command.ResumeFile -> pauseFile(command.conversation.value, command.message.value, false)
             is Command.DownloadFile -> runtime.transfers.download(command.conversation.value, command.message.value)
                 .also { runtime.onLocalChange() }
+            is Command.SetDownloadLimits -> {
+                deps.downloads.save(command.conversation?.value?.toString(), command.limits)
+                refresh()
+                runtime.onLocalChange()
+                Admission.Accepted(Unit)
+            }
+            is Command.UseMobileData -> {
+                deps.downloads.markConfirmed(command.message.value.toString())
+                refresh()
+                runtime.onLocalChange()
+                Admission.Accepted(Unit)
+            }
             is Command.ConfirmDelete -> runtime.lifecycle
                 .deleteHistory(
                     command.conversation.value.toString(), command.message?.value?.toString(), command.order,
@@ -1229,6 +1246,8 @@ class RoomChatEngine(
                 (runtime.somethingWaits() || activityState.value.running),
             uploadsStuck = runtime.health.uploadsStuck,
             busy = activityState.value.running || runtime.somethingWaits(),
+            downloads = deps.downloads.global(),
+            chatDownloads = deps.downloads.chats().mapKeys { ConversationId(UUID.fromString(it.key)) },
             limits = deps.limitStore.load().let { set ->
                 LimitSettings(
                     set.packetBytes?.div(1024)?.toInt(), set.sendsPerWindow,

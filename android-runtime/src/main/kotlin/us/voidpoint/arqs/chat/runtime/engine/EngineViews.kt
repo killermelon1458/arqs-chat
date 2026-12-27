@@ -30,6 +30,7 @@ internal fun uuidOrNull(value: String?): UUID? =
 internal class EngineViews(
     private val chat: ChatStore,
     private val unconfirmed: (conversation: UUID, message: UUID) -> Boolean,
+    private val waitsForWifi: (relationship: String, message: String, size: Long) -> Boolean = { _, _, _ -> false },
 ) {
     private val lifecycle = RoomLifecycleStore(chat)
 
@@ -172,6 +173,7 @@ internal class EngineViews(
                 phase != TransferPhase.Active -> null
                 it.pausedByUser && it.peerHold == FlowState.Paused.name -> TransferHold.ByBoth
                 it.pausedByUser -> TransferHold.ByYou
+                !it.sending && waitsForWifi(file.relationshipId, file.messageId, it.size) -> TransferHold.WaitingForWifi
                 it.stalledUntil != 0L -> TransferHold.Stalled
                 it.peerHold == FlowState.Paused.name -> TransferHold.ByThem
                 it.peerHold == FlowState.Stalled.name -> TransferHold.TheyStalled

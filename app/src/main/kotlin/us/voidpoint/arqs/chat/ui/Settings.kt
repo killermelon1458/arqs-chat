@@ -116,6 +116,8 @@ fun SettingsScreen(model: AppViewModel) {
                 update(preferences.copy(notificationPreviews = it))
             }
             DeliverySettings()
+            Heading("Automatic downloads")
+            DownloadChoices(diagnostics.downloads) { model.submit(Command.SetDownloadLimits(null, it)) }
 
             if (diagnostics.held.isNotEmpty()) {
                 HorizontalDivider()

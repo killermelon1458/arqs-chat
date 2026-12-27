@@ -168,6 +168,8 @@ enum class TransferPhase { Offered, Active, Done, Failed, Cancelled }
 
 /** Why an unfinished transfer is not moving. */
 enum class TransferHold {
+    /** Started by itself and now over the limit for mobile data; it goes on over Wi-Fi. */
+    WaitingForWifi,
     /** Asked for while too many downloads were running; it starts by itself. */
     Queued,
     /** This user paused it; it waits for [Command.ResumeFile]. */
@@ -246,6 +248,16 @@ data class LimitSettings(
     val refusedPacketKib: Int? = null,
 )
 
+/** The largest file, in bytes, that downloads by itself on each kind of network. */
+data class DownloadLimits(val wifi: Long = DEFAULT_WIFI, val mobile: Long = DEFAULT_MOBILE) {
+    companion object {
+        const val NEVER = 0L
+        const val NO_LIMIT = Long.MAX_VALUE
+        const val DEFAULT_WIFI = 1L shl 30
+        const val DEFAULT_MOBILE = 25L shl 20
+    }
+}
+
 data class Diagnostics(
     val enrollment: EnrollmentStatus,
     val lastActivity: Instant?,
@@ -277,6 +289,9 @@ data class Diagnostics(
     val uploadsStuck: Boolean = false,
     /** Something is being sent or received, or waits to be. */
     val busy: Boolean = false,
+    /** For every chat without its own, and those that have their own, by conversation. */
+    val downloads: DownloadLimits = DownloadLimits(),
+    val chatDownloads: Map<ConversationId, DownloadLimits> = emptyMap(),
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
     /** Why messages are not moving now, or null. */

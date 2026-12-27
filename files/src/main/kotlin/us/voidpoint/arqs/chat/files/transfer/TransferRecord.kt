@@ -81,6 +81,8 @@ interface TransferControls {
     fun accept(key: TransferKey, maxFrame: Long)
     fun cancel(key: TransferKey)
     fun flow(key: TransferKey, state: FlowState, seq: Long) = Unit
+    /** True while a download should not be asked for, as for one that waits for Wi-Fi. */
+    fun waiting(key: TransferKey): Boolean = false
     /** The chat still shows this transfer, so how it ended is kept. */
     fun shown(key: TransferKey): Boolean = false
 }
