@@ -2,6 +2,17 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.18.0 (2026-12-27)
+
+Network trouble stays gray, texts get through during large transfers, and small fixes.
+
+- Losing the server or the network no longer shows a red banner. With nothing waiting, a drop is mentioned only after about 10 seconds.
+- A file sent right after a large one no longer waits up to a minute to start, and texts sent during large transfers arrive sooner.
+- Downloads beyond the limit of simultaneous ones wait and start by themselves. Download no longer says "No link is available" when tapped twice.
+- "File saved." and similar close by themselves; a saved file can be opened from there.
+- Old "file finished" notices are not shown late, and go away when you open the chat.
+- Diagnostics lists the times of each transfer step.
+
 ## 0.17.0 (2026-12-27, `388bd25`)
 
 Fewer repeated file pieces, one network banner, clearer endings.
