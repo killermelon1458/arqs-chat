@@ -147,14 +147,14 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     reply = replyTo?.let { original?.text ?: "Original message" },
                     replyThumbnail = original?.let { rememberPhoto(model, screen.id, it) },
                     canSend = if (pending == null) canSend(gate, composer.text, composer.inFlight)
-                    else gate.allowed && !composer.inFlight && pending.ready,
+                    else gate.live && !composer.inFlight && pending.ready,
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
                     onSend = { model.send(screen.id) },
-                    canAttach = gate.allowed && acceptsFiles,
+                    canAttach = gate.live && acceptsFiles,
                     onAttachPhoto = attach.photo,
                     onAttachFile = attach.file,
-                    attachDisabledButTappable = attachDisabledButTappable(gate.allowed, acceptsFiles),
+                    attachDisabledButTappable = attachDisabledButTappable(gate.live, acceptsFiles),
                     onAttachUnavailable = {
                         model.message = "This person cannot receive files yet. Their app may need an update."
                     },
@@ -188,7 +188,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     avatar = if (outgoing) installation.avatar else summary?.avatar ?: view?.avatar,
                                     name = if (outgoing) installation.displayName.orEmpty() else title,
                                     highlighted = highlighted == message.id.value.toString(),
-                                    sendAllowed = gate.allowed,
+                                    sendAllowed = gate.live,
                                     onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                                     onRepair = { model.navigate(Screen.Contact(screen.contact)) },
                                     onJump = { jumpTo = it.value.toString() },
@@ -226,7 +226,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
         MessageMenu(
             anchor, outgoing,
             messageActions(
-                message, gate.allowed,
+                message, gate.live,
                 onReply = { model.edit(screen.id, composer.text, message.id) },
                 onCopy = { copyText(context, "Message", message.text) },
                 onSave = { save(message) },

@@ -271,6 +271,13 @@ interface OutboxDao {
     @Query("SELECT * FROM outbox WHERE recipientIdentityId = :recipientIdentityId AND kind = :kind ORDER BY createdAtMs ASC")
     fun outboxFor(recipientIdentityId: String, kind: String): List<OutboxItemEntity>
 
+    /** Makes what waited for a missing link due at once, so that it goes in the order it was written. */
+    @Query(
+        "UPDATE outbox SET nextAttemptAtMs = NULL " +
+            "WHERE recipientIdentityId = :recipientIdentityId AND state = 'Waiting' AND lastError = 'RouteUnavailable'",
+    )
+    fun releaseWaitingForLink(recipientIdentityId: String)
+
     /** Unfinished file sends. */
     @Query(
         "SELECT * FROM outbox WHERE kind = 'Message' AND state NOT IN ('Terminal', 'Failed') " +

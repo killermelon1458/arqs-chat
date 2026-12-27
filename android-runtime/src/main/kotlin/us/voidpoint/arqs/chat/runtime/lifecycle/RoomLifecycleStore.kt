@@ -88,7 +88,9 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         moveCurrent(linkId, RouteState.Active, RouteState.Unavailable, nowMs)
 
     override fun routeReturned(linkId: String, nowMs: Long): String? =
-        moveCurrent(linkId, RouteState.Unavailable, RouteState.Active, nowMs)
+        moveCurrent(linkId, RouteState.Unavailable, RouteState.Active, nowMs)?.also { contactId ->
+            app.contact(contactId)?.activeIdentityId?.let(outbox::releaseWaitingForLink)
+        }
 
     /** Changes a route that is still the contact's current one, and nothing else about it. */
     private fun moveCurrent(linkId: String, from: RouteState, to: RouteState, nowMs: Long): String? {

@@ -82,7 +82,8 @@ class OutboundEngine(
     fun send(action: SendText): Admission<MessageId> = store.transaction {
         val path = when (val found = store.path(action.conversation.value)) {
             is PathResult.Ready -> found.path
-            is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+            is PathResult.Unavailable ->
+                found.queueOn ?: return@transaction rejected(found.code, NextAction.RestoreRoute)
         }
         if (action.text.isBlank()) return@transaction rejected(ErrorCode.Invalid)
         val id = action.requestId

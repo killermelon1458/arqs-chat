@@ -32,7 +32,10 @@ fun delivery(message: Message) =
 
 enum class RouteHelp { None, Repair, Unblock, ReviewTrust }
 
-data class SendGate(val allowed: Boolean, val reason: String?, val help: RouteHelp = RouteHelp.None)
+/** [allowed] is for texts; [live] also for files and retries, which need the link now. */
+data class SendGate(
+    val allowed: Boolean, val reason: String?, val help: RouteHelp = RouteHelp.None, val live: Boolean = allowed,
+)
 
 /** Temporary server loss does not block sending: an authorized route still queues. */
 fun sendGate(trust: Trust, route: Route, blocked: Boolean): SendGate = when {
@@ -43,7 +46,8 @@ fun sendGate(trust: Trust, route: Route, blocked: Boolean): SendGate = when {
     route == Route.Active -> SendGate(true, null)
     route == Route.Pending -> SendGate(false, "The link is pending. Messages cannot be sent yet.", RouteHelp.Repair)
     route == Route.Unavailable -> SendGate(
-        false, "The server no longer lists this link. Waiting messages send if it returns.", RouteHelp.Repair,
+        true, "The server no longer lists this link. Messages wait and send if it returns.", RouteHelp.Repair,
+        live = false,
     )
     route == Route.CleanupPending ->
         SendGate(false, "Disconnected. Server cleanup is still pending.", RouteHelp.Repair)

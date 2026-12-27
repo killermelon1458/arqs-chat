@@ -53,7 +53,11 @@ class PresentationTest {
 
     @Test fun sendGateFollowsRouteAndTrust() {
         assertTrue(sendGate(Trust.Verified, Route.Active, false).allowed)
-        Route.entries.filter { it != Route.Active }.forEach { assertFalse(sendGate(Trust.Verified, it, false).allowed) }
+        Route.entries.filter { it != Route.Active && it != Route.Unavailable }
+            .forEach { assertFalse(sendGate(Trust.Verified, it, false).allowed) }
+        val missing = sendGate(Trust.Verified, Route.Unavailable, false)
+        assertTrue("texts are queued", missing.allowed)
+        assertFalse("files and retries are not", missing.live)
         Trust.entries.filter { it != Trust.Verified }.forEach { assertFalse(sendGate(it, Route.Active, false).allowed) }
         assertEquals(RouteHelp.Unblock, sendGate(Trust.Verified, Route.Active, true).help)
         val open = sendGate(Trust.Verified, Route.Active, false)

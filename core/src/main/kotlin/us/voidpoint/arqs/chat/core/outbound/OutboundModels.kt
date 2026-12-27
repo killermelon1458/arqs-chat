@@ -101,8 +101,11 @@ data class OutboundPath(
 sealed interface PathResult {
     data class Ready(val path: OutboundPath) : PathResult
 
-    /** [permanent] stops automatic work; otherwise the item is deferred. */
-    data class Unavailable(val code: ErrorCode, val permanent: Boolean) : PathResult
+    /**
+     * [permanent] stops automatic work; otherwise the item is deferred. [queueOn] is the path a
+     * new text is held for while its link is missing.
+     */
+    data class Unavailable(val code: ErrorCode, val permanent: Boolean, val queueOn: OutboundPath? = null) : PathResult
 }
 
 /** An outgoing history row. [digest] is the SHA-256 (hex) of the encoded protected event. */

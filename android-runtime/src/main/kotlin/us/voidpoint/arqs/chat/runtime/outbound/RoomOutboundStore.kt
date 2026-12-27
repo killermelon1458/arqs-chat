@@ -64,10 +64,9 @@ class RoomOutboundStore(
         if (contact.trust != Trust.Verified) return permanent(ErrorCode.VerificationRequired)
         val relationship = contact.relationshipId ?: return permanent(ErrorCode.VerificationRequired)
         val route = transport.activeRoute(contact.id) ?: return permanent(ErrorCode.RouteUnavailable)
-        if (route.status == RouteState.Pending || route.status == RouteState.Unavailable) {
-            return PathResult.Unavailable(ErrorCode.RouteUnavailable, false)
-        }
-        if (route.status != RouteState.Active) return permanent(ErrorCode.RouteUnavailable)
+        if (route.status == RouteState.Pending) return PathResult.Unavailable(ErrorCode.RouteUnavailable, false)
+        val missing = route.status == RouteState.Unavailable
+        if (route.status != RouteState.Active && !missing) return permanent(ErrorCode.RouteUnavailable)
         val server = transport.server(route.serverId)
         if (server?.activeKey == null) return permanent(ErrorCode.RouteUnavailable)
         if (server.enrollmentState != ServerState.Active) {
@@ -75,7 +74,8 @@ class RoomOutboundStore(
         }
         val from = uuid(route.localEndpoint) ?: return permanent(ErrorCode.RouteUnavailable)
         val to = uuid(route.remoteEndpoint) ?: return permanent(ErrorCode.RouteUnavailable)
-        return PathResult.Ready(OutboundPath(identity, relationship, route.id, route.generation, from, to))
+        val path = OutboundPath(identity, relationship, route.id, route.generation, from, to)
+        return if (missing) PathResult.Unavailable(ErrorCode.RouteUnavailable, false, path) else PathResult.Ready(path)
     }
 
     override fun message(recipient: String, id: UUID): OutboundMessage? =

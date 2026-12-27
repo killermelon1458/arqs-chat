@@ -918,6 +918,25 @@ class RoomChatEngineTest {
         await { alice.engine.conversations.value.single().route == Route.Active }
     }
 
+    @Test fun textsWrittenWhileALinkIsMissingArriveInOrderWhenItReturns() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        val listed = network.links.links.toList()
+        network.links.links.clear()
+        alice.checkLinks()
+        await { alice.engine.conversations.value.single().route == Route.Unavailable }
+        alice.send("one")
+        alice.send("two")
+        await { alice.messages().count { it.sendStatus == SendStatus.Waiting } == 2 }
+        network.links.links += listed
+        alice.checkLinks()
+        await { alice.engine.conversations.value.single().route == Route.Active }
+        alice.send("three")
+
+        await { bob.engine.conversations.value.singleOrNull()?.preview == "three" }
+        await { bob.messages().size == 3 }
+        assertEquals(listOf("one", "two", "three"), bob.messages().map { it.text }.reversed())
+    }
+
     @Test fun trustThatNothingShowsIsListedUntilTheUserDecides() = runBlocking<Unit> {
         val (alice, bob) = connected()
         alice.loseContactAndSessions()
