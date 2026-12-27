@@ -190,7 +190,8 @@ class ChunkedTransfers(
                 continue
             }
             if (record.state == TransferState.Offered) {
-                if (record.sending && now - record.createdAt < OFFER_HOLD_MS) offered++
+                // A queued download keeps the service too, so that it starts without the app open.
+                if (record.sending && now - record.createdAt < OFFER_HOLD_MS || record.queued) offered++
             } else if (record.peerHold != FlowState.Running || record.stalledUntil != 0L) {
                 held++
             } else if (now - record.updatedAt < QUIET_LIMIT_MS) {
@@ -307,8 +308,11 @@ class ChunkedTransfers(
         val key = TransferKey(row.relationshipId, id)
         val record = store.get(key) ?: return rejected(ErrorCode.Invalid)
         val chunk = maxOf(1, budget - TransferCoordinator.CHUNK_OVERHEAD)
+        // Already asked for: a second tap changes nothing.
+        if (record.state != TransferState.Offered && record.state.open || record.queued) return Admission.Accepted(Unit)
+        if (record.state != TransferState.Offered) return rejected(ErrorCode.Invalid)
         // Destinations are sparse, so what other downloads still need is not yet taken from free space.
-        val promised = store.all().filter { !it.sending && it.state.open && it.state != TransferState.Offered }
+        val promised = store.all().filter { !it.sending && it.state.open && (it.state != TransferState.Offered || it.queued) }
             .sumOf { storageNeeded(it.size, chunk) }
         if (storageNeeded(record.size, chunk) + promised > space.availableForFiles(files.directory)) {
             return rejected(ErrorCode.StorageUnavailable)

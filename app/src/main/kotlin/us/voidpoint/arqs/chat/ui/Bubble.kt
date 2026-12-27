@@ -1,5 +1,11 @@
 package us.voidpoint.arqs.chat.ui
 
+import us.voidpoint.arqs.chat.contract.TransferHold
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -149,7 +155,14 @@ fun MessageBubble(
             }
             if (transfer?.phase == TransferPhase.Offered) {
                 Row {
-                    if (!outgoing) TextButton(onClick = onDownload) { Label("Download") }
+                    if (!outgoing && transfer.hold != TransferHold.Queued) {
+                        // The tap shows at once, and cannot be repeated while the answer is on its way.
+                        var tapped by remember(message.id) { mutableStateOf(false) }
+                        if (tapped) LaunchedEffect(message.id) { delay(3_000); tapped = false }
+                        TextButton(onClick = { tapped = true; onDownload() }, enabled = !tapped) {
+                            Label(if (tapped) "Starting…" else "Download")
+                        }
+                    }
                     TextButton(onClick = onCancel) { Label(cancelLabel(message)) }
                 }
             }

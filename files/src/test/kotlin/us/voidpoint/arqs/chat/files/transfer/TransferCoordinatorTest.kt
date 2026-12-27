@@ -277,9 +277,17 @@ class TransferCoordinatorTest {
         fun offer(context: String) = TransferKey(context, UUID.randomUUID())
             .also { b.coordinator.onOffer(context, it.transferId, 1) }
         repeat(4) { assertTrue(b.coordinator.accept(offer(CTX), "d")) }
-        assertFalse(b.coordinator.accept(offer(CTX), "d"))
+        val fifth = offer(CTX)
+        assertTrue(b.coordinator.accept(fifth, "d"))
+        assertTrue("over the limit for one contact, so it waits", b.records[fifth]!!.queued)
         repeat(4) { assertTrue(b.coordinator.accept(offer("c2"), "d")) }
-        assertFalse(b.coordinator.accept(offer("c3"), "d"))
+        val ninth = offer("c3")
+        assertTrue(b.coordinator.accept(ninth, "d"))
+        assertTrue("over the limit in all", b.records[ninth]!!.queued)
+        b.coordinator.cancel(b.records.keys.first { it.context == "c2" })
+        b.coordinator.tick()
+        assertEquals("starts by itself once there is room", TransferState.Accepted, b.state(ninth))
+        assertTrue(b.records[fifth]!!.queued)
     }
 
     @Test

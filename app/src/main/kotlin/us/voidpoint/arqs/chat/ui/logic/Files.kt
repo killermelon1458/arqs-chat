@@ -84,10 +84,15 @@ fun attachmentNote(message: Message): String? {
     attachment.transfer?.let { transfer ->
         val percent = (transfer.fraction * 100).toInt()
         return when (transfer.phase) {
-            TransferPhase.Offered -> if (outgoing) "Waiting for them to download it." else "Not downloaded yet."
+            TransferPhase.Offered -> when {
+                outgoing -> "Waiting for them to download it."
+                transfer.hold == TransferHold.Queued -> "Waiting for other downloads. It starts by itself."
+                else -> "Not downloaded yet."
+            }
             TransferPhase.Active -> when (transfer.hold) {
                 null -> if (transfer.fraction >= 1f) endingText(outgoing) else
                     if (outgoing) "Sending, $percent%." else "Receiving, $percent%."
+                TransferHold.Queued -> "Waiting for other downloads."
                 TransferHold.ByYou -> "Paused, $percent%."
                 TransferHold.ByBoth -> "Paused by both of you, $percent%. Each of you has to resume."
                 TransferHold.ByThem -> "Paused by the other person, $percent%."
@@ -143,7 +148,8 @@ fun canCancelFile(message: Message): Boolean {
 
 fun cancelLabel(message: Message): String = when {
     message.attachment?.transfer == null -> "Cancel sending"
-    message.direction == Direction.Incoming && message.attachment?.transfer?.phase == TransferPhase.Offered -> "Decline"
+    message.direction == Direction.Incoming && message.attachment?.transfer?.phase == TransferPhase.Offered &&
+        message.attachment?.transfer?.hold != TransferHold.Queued -> "Decline"
     else -> "Cancel"
 }
 

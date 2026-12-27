@@ -55,6 +55,9 @@ data class TransferRecord(
     /** When a transfer paused at the resend limit tries again, or a cancel is said again; or 0. */
     val stalledUntil: Long = 0,
 ) {
+    /** Asked for by the user and waiting for room among the active downloads. */
+    val queued: Boolean get() = !sending && state == TransferState.Offered && ref != null
+
     /** No file data is asked for or sent. */
     val held: Boolean get() = pausedByUser || peerHold != FlowState.Running || stalledUntil != 0L
 }

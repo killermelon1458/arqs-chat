@@ -168,6 +168,8 @@ enum class TransferPhase { Offered, Active, Done, Failed, Cancelled }
 
 /** Why an unfinished transfer is not moving. */
 enum class TransferHold {
+    /** Asked for while too many downloads were running; it starts by itself. */
+    Queued,
     /** This user paused it; it waits for [Command.ResumeFile]. */
     ByYou,
     /** Both paused it; it goes on once each has resumed. */
@@ -273,6 +275,8 @@ data class Diagnostics(
     val uploadsFailing: Boolean = false,
     /** Several sends in a row got no answer. */
     val uploadsStuck: Boolean = false,
+    /** Something is being sent or received, or waits to be. */
+    val busy: Boolean = false,
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
     /** Why messages are not moving now, or null. */

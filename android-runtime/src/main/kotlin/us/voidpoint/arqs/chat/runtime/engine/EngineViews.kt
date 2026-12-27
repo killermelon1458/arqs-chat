@@ -168,6 +168,7 @@ internal class EngineViews(
             val fraction = if (phase == TransferPhase.Done) 1f else
                 if (it.chunkCount > 0) (moved.toFloat() / it.chunkCount).coerceIn(0f, 1f) else 0f
             val hold = when {
+                phase == TransferPhase.Offered && !it.sending && it.ref != null -> TransferHold.Queued
                 phase != TransferPhase.Active -> null
                 it.pausedByUser && it.peerHold == FlowState.Paused.name -> TransferHold.ByBoth
                 it.pausedByUser -> TransferHold.ByYou

@@ -145,7 +145,7 @@ fun ConnectionNotice(
                 SystemClock.elapsedRealtime(), network,
                 now.unreached || now.connection == ConnectionProblem.Unreachable,
                 listOfNotNull(now.lastSentAt, now.lastReceivedAt).maxOrNull()?.toEpochMilli(),
-                now.uploadsFailing, now.uploadsStuck,
+                now.uploadsFailing, now.uploadsStuck, now.busy,
             )
             delay(500)
         }

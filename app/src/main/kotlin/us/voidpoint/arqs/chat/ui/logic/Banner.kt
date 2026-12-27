@@ -13,6 +13,7 @@ enum class Banner(val text: String) {
  */
 class BannerState {
     private var badSince: Long? = null
+    private var lastTick: Long? = null
     private var shown = false
     private var backUntil = 0L
     /** When the server had last answered as the trouble began. */
@@ -24,15 +25,22 @@ class BannerState {
      */
     fun tick(
         now: Long, network: Boolean, unreachable: Boolean, reached: Long?,
-        unsent: Boolean = false, stuck: Boolean = false,
+        unsent: Boolean = false, stuck: Boolean = false, busy: Boolean = true,
     ): Banner? {
+        // What was seen before a stretch of not looking says nothing about now.
+        if (now - (lastTick ?: now) > UNWATCHED_MS) {
+            badSince = null
+            shown = false
+            backUntil = 0
+        }
+        lastTick = now
         val bad = !network || unreachable || unsent && stuck
         // A banner already up also waits for an answer and for sending to work, not just for a network.
         val waiting = shown && (reached == reachedThen || unsent)
         if (bad || waiting) {
             backUntil = 0
             val since = badSince ?: now.also { badSince = it; reachedThen = reached }
-            if (!shown && now - since < SHOW_AFTER_MS) return null
+            if (!shown && now - since < (if (busy) SHOW_AFTER_MS else IDLE_SHOW_AFTER_MS)) return null
             shown = true
             return when {
                 !network -> Banner.Offline
@@ -51,6 +59,9 @@ class BannerState {
 
     companion object {
         const val SHOW_AFTER_MS = 3_000L
+        /** With nothing waiting, a short drop costs nothing and need not be told. */
+        const val IDLE_SHOW_AFTER_MS = 10_000L
+        const val UNWATCHED_MS = 2_000L
         const val BACK_FOR_MS = 3_000L
     }
 }

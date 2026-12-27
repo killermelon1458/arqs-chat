@@ -1228,6 +1228,7 @@ class RoomChatEngine(
             uploadsFailing = runtime.health.uploadsFailing &&
                 (runtime.somethingWaits() || activityState.value.running),
             uploadsStuck = runtime.health.uploadsStuck,
+            busy = activityState.value.running || runtime.somethingWaits(),
             limits = deps.limitStore.load().let { set ->
                 LimitSettings(
                     set.packetBytes?.div(1024)?.toInt(), set.sendsPerWindow,

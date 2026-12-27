@@ -92,16 +92,37 @@ class TransferCoordinator(
         return true
     }
 
-    /** False when the offer is gone or too many incoming transfers are already active. */
+    /**
+     * False when the offer is gone or the contact may not be received from. When too many incoming
+     * transfers are active the file is queued, and [tick] starts it once there is room.
+     */
     @Synchronized
     fun accept(key: TransferKey, destinationRef: String): Boolean {
         val record = store.get(key) ?: return false
         if (record.sending || record.state != TransferState.Offered || !controls.peerAllowed(key.context)) return false
-        val active = store.all().filter { !it.sending && it.state.open && it.state != TransferState.Offered && !it.held }
-        if (active.size >= MAX_ACTIVE || active.count { it.key.context == key.context } >= MAX_ACTIVE_PER_CONTACT) return false
-        store.put(record.copy(state = TransferState.Accepted, ref = destinationRef, updatedAt = now()))
-        controls.accept(key, maxFrame())
+        if (record.queued) return true
+        if (!room(key.context)) {
+            store.put(record.copy(ref = destinationRef, updatedAt = now()))
+            return true
+        }
+        begin(record.copy(ref = destinationRef))
         return true
+    }
+
+    private fun room(context: String): Boolean {
+        val active = store.all().filter { !it.sending && it.state.open && it.state != TransferState.Offered && !it.held }
+        return active.size < MAX_ACTIVE && active.count { it.key.context == context } < MAX_ACTIVE_PER_CONTACT
+    }
+
+    private fun begin(record: TransferRecord) {
+        store.put(record.copy(state = TransferState.Accepted, updatedAt = now()))
+        controls.accept(record.key, maxFrame())
+    }
+
+    private fun startQueued() {
+        store.all().filter { it.queued }.sortedBy { it.updatedAt }.forEach {
+            if (controls.peerAllowed(it.key.context) && room(it.key.context)) begin(it)
+        }
     }
 
     /** Ends an outgoing transfer cut for a packet size the server refuses, so it can be offered anew. */
@@ -120,7 +141,7 @@ class TransferCoordinator(
     @Synchronized
     fun cancel(key: TransferKey) {
         val record = store.get(key)?.takeIf { it.state.open } ?: return
-        val declined = !record.sending && record.state == TransferState.Offered
+        val declined = !record.sending && record.state == TransferState.Offered && !record.queued
         finish(
             record.copy(stalls = 0, stalledUntil = 0), TransferState.Cancelled,
             if (declined) TransferReason.Declined else TransferReason.ByUser,
@@ -504,6 +525,7 @@ class TransferCoordinator(
     /** Call after work, frames and on a timer. */
     @Synchronized
     fun tick() {
+        startQueued()
         dropOrphans()
         tellCancelled()
         for (record in store.all()) {
