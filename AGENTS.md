@@ -58,6 +58,8 @@ Use the [resource-allocation assessment](docs/implementation/resource-allocation
 
 ### Kilo workers
 
+**Paused (owner, 2026-12-26): do not start Kilo on Gateway in any form, including Kilo Auto Free, until the owner releases it.** This overrides every Kilo instruction in this file and in worktree copies. Use only owner-authorized trusted agents. See Agent Exchange `projects/obtuse/remote-android-devices/responses/07-gateway-kilo-pause.md`.
+
 - Always pass `-m kilo/kilo-auto/free` explicitly. Never use Auto Small, Auto Balanced, Auto Frontier or any other model that could cost money.
 - On failure, wait a few minutes and retry once. If it fails again, report the exact error to the owner and stop trying.
 - Run one Kilo worker at a time. Free use may be limited to about 200 requests an hour; stop if a limit is hit.
