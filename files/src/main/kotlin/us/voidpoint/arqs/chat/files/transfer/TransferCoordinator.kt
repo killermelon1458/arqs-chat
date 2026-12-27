@@ -733,8 +733,8 @@ class TransferCoordinator(
         const val MAX_STALL_MS = 3_600_000L
         const val REFUSALS_PER_MINUTE = 10
         /** How far ahead of the link pieces are asked for. */
-        const val QUEUE_MS = 3_000L
-        const val MIN_QUEUE = 4
+        const val QUEUE_MS = 8_000L
+        const val MIN_QUEUE = 16
         const val FIRST_BACKOFF_MS = 30_000L
         const val AFTER_CHANGE_MS = 10_000L
         const val MAX_BACKOFF_MS = 3_600_000L
