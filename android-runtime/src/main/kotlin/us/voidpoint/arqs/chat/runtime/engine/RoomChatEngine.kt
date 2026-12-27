@@ -799,13 +799,13 @@ class RoomChatEngine(
         }
         if (!explicit && server.enrollmentState == ServerState.Pending) {
             // Left by a process that died during its attempt, which may have registered.
-            recordEnrollment(server.id, ServerState.Uncertain, StoredEnrollment.Uncertain, null)
+            recordEnrollment(server, ServerState.Uncertain, StoredEnrollment.Uncertain, null)
             local.update { it.copy(enrollmentError = ChatError(ErrorCode.Uncertain, true, NextAction.Retry)) }
             refresh()
             return@withLock
         }
         if (server.enrollmentState == ServerState.Uncertain && !explicit) return@withLock
-        recordEnrollment(server.id, ServerState.Pending, StoredEnrollment.Pending, null)
+        recordEnrollment(server, ServerState.Pending, StoredEnrollment.Pending, null)
         local.update { it.copy(enrollmentError = null) }
         val result = try {
             enroller.enroll(server.origin)
@@ -833,12 +833,12 @@ class RoomChatEngine(
                 }
                 if (stored) {
                     recordEnrollment(
-                        server.id, ServerState.Active, StoredEnrollment.Active,
+                        server, ServerState.Active, StoredEnrollment.Active,
                         result.outcome.identity.defaultEndpointId.toString(),
                     )
                     runtime.onLocalChange()
                 } else {
-                    recordEnrollment(server.id, ServerState.Unreachable, StoredEnrollment.Unreachable, null)
+                    recordEnrollment(server, ServerState.Unreachable, StoredEnrollment.Unreachable, null)
                     local.update {
                         it.copy(enrollmentError = ChatError(ErrorCode.StorageUnavailable, true, NextAction.Retry))
                     }
@@ -847,7 +847,7 @@ class RoomChatEngine(
             is EnrollmentResult.Failed -> {
                 val uncertain = result.failure == TransportFailure.Uncertain
                 recordEnrollment(
-                    server.id,
+                    server,
                     if (uncertain) ServerState.Uncertain else ServerState.Unreachable,
                     if (uncertain) StoredEnrollment.Uncertain else StoredEnrollment.Unreachable,
                     null,
@@ -863,10 +863,16 @@ class RoomChatEngine(
         refresh()
     }
 
-    private fun recordEnrollment(serverId: Int, state: ServerState, status: StoredEnrollment, endpoint: String?) {
+    /** [attempted] is the record as the enrollment began; a changed one is left alone. */
+    private fun recordEnrollment(attempted: ServerEntity, state: ServerState, status: StoredEnrollment, endpoint: String?) {
         chat.inTransaction {
             val transport = chat.transportDao()
+            val serverId = attempted.id
             val server = transport.server(serverId) ?: return@inTransaction
+            // Checked with the write: the server may have been changed at any earlier moment.
+            if (server.origin != attempted.origin || server.credentialRef != attempted.credentialRef) {
+                return@inTransaction
+            }
             transport.updateServer(
                 server.copy(
                     enrollmentState = state, nodeEndpoint = endpoint ?: server.nodeEndpoint,

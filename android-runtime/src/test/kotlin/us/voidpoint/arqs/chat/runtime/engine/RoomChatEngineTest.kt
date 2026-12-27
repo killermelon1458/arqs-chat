@@ -72,6 +72,9 @@ private class Device(private val network: Network) : AutoCloseable {
     private var client = network.links.Client()
     private val endpoint get() = client.endpoint
 
+    /** Runs once, while a new server credential is being stored. */
+    var onStore: (() -> Unit)? = null
+
     /** A new enrollment gets a new endpoint from the server. */
     fun newServerAccount() { client = network.links.Client() }
     private val fixture = StorageTestFixture()
@@ -155,6 +158,7 @@ private class Device(private val network: Network) : AutoCloseable {
     private fun boot(chat: ChatStore) {
         chatStore = chat
         val vault = CredentialVault(preferences, existing = { vaultKey }) {
+            onStore?.also { onStore = null }?.invoke()
             vaultKey ?: SecretKeySpec(ByteArray(32) { 9 }, "AES").also { vaultKey = it }
         }
         val e2ee = ChatE2ee(
@@ -376,6 +380,20 @@ class RoomChatEngineTest {
         alice.send("after connecting again")
         bob.received("after connecting again")
         assertEquals(1, alice.engine.conversations.value.size)
+    }
+
+    @Test fun aServerChangedWhileAnEnrollmentIsBeingStoredIsNotMarkedActive() = runBlocking<Unit> {
+        val alice = device()
+        alice.ready()
+        alice.onStore = {
+            runBlocking { alice.engine.submit(Command.SetServer("https://second.example")).ok() }
+        }
+        alice.engine.submit(Command.Initialize("Alice")).ok()
+
+        await { alice.enrollments == 2 }
+        await { alice.engine.installation.value.enrollment == EnrollmentStatus.Active }
+        assertEquals("https://second.example", alice.engine.installation.value.serverOrigin)
+        assertEquals(null, alice.engine.installation.value.error)
     }
 
     @Test fun aTextThatExpiredUnconfirmedCanBeSentAgainUnderTheSameId() = runBlocking<Unit> {
