@@ -34,6 +34,16 @@ class FilesTest {
         }
 
     @Test
+    fun aTransferThatHasMovedEverythingIsNotSaidToBeComplete() {
+        fun whole(direction: Direction, hold: TransferHold? = null) = transfer(TransferPhase.Active, direction, hold).let {
+            it.copy(attachment = it.attachment!!.copy(transfer = TransferState(TransferPhase.Active, 1f, hold)))
+        }
+        assertEquals("Waiting for them to finish", attachmentNote(whole(Direction.Outgoing)))
+        assertEquals("Checking file", attachmentNote(whole(Direction.Incoming)))
+        assertEquals("Paused, 100%.", attachmentNote(whole(Direction.Incoming, TransferHold.ByYou)))
+    }
+
+    @Test
     fun eitherSideCancelsAnUnfinishedTransfer() {
         for (direction in Direction.entries) {
             for (hold in listOf(null) + TransferHold.entries) {

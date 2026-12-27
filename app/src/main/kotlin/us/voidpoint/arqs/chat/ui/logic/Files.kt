@@ -71,6 +71,12 @@ const val MAX_IMAGE_PIXELS = 100_000_000L
 fun imageBoundsAllowed(width: Int, height: Int): Boolean =
     width in 1..MAX_IMAGE_SIDE && height in 1..MAX_IMAGE_SIDE && width.toLong() * height <= MAX_IMAGE_PIXELS
 
+/**
+ * Everything has been sent or has arrived, but the transfer is not finished: the receiver still
+ * checks the file, and the sender waits to be told that it did.
+ */
+fun endingText(sending: Boolean): String = if (sending) "Waiting for them to finish" else "Checking file"
+
 /** The line under a file, or null when nothing needs saying. */
 fun attachmentNote(message: Message): String? {
     val attachment: Attachment = message.attachment ?: return null
@@ -80,8 +86,8 @@ fun attachmentNote(message: Message): String? {
         return when (transfer.phase) {
             TransferPhase.Offered -> if (outgoing) "Waiting for them to download it." else "Not downloaded yet."
             TransferPhase.Active -> when (transfer.hold) {
-                null ->
-                    if (outgoing) "Sending, $percent%. Keep the app open." else "Receiving, $percent%. Keep the app open."
+                null -> if (transfer.fraction >= 1f) endingText(outgoing) else
+                    if (outgoing) "Sending, $percent%." else "Receiving, $percent%."
                 TransferHold.ByYou -> "Paused, $percent%."
                 TransferHold.ByBoth -> "Paused by both of you, $percent%. Each of you has to resume."
                 TransferHold.ByThem -> "Paused by the other person, $percent%."

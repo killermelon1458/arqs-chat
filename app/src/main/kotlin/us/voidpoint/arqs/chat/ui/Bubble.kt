@@ -136,7 +136,7 @@ fun MessageBubble(
             val transfer = message.attachment?.transfer
             if (transfer?.phase == TransferPhase.Active) {
                 LinearProgressIndicator({ transfer.fraction }, Modifier.width(160.dp))
-                if (transfer.hold == null) {
+                if (transfer.hold == null && transfer.fraction < 1f) {
                     TransferLine(message.id, message.attachment?.size ?: 0, transfer.fraction, reconnecting)
                 }
                 Row {
@@ -386,5 +386,5 @@ private fun TransferLine(id: MessageId, size: Long, fraction: Float, reconnectin
             delay(1_000)
         }
     }
-    Text(if (reconnecting) "Reconnecting" else line, style = MaterialTheme.typography.bodySmall)
+    Text(if (reconnecting) "" else line, style = MaterialTheme.typography.bodySmall)
 }

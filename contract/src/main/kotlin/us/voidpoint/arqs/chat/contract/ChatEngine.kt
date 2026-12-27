@@ -267,6 +267,8 @@ data class Diagnostics(
     val limits: LimitSettings = LimitSettings(),
     /** The network just changed and no request has finished on the new one yet. */
     val reconnecting: Boolean = false,
+    /** The server has stopped answering. */
+    val unreached: Boolean = false,
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
     /** Why messages are not moving now, or null. */

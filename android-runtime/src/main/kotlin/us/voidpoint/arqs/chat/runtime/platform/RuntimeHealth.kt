@@ -33,6 +33,14 @@ class RuntimeHealth(private val times: RetryLedger, private val clock: () -> Lon
 
     fun failed(area: Area, error: Throwable) = failed(area, describe(error))
 
+    /** Requests in a row that got no answer from the server, with none answered since. */
+    private var unanswered = 0
+
+    /** True when the server is not answering, as opposed to answering with a refusal. */
+    val unreached: Boolean @Synchronized get() = unanswered >= 2
+
+    fun noAnswer() = changing { unanswered++ }
+
     fun failed(area: Area, reason: String) = changing {
         val fault = Fault(area, reason, clock())
         faults[area] = fault
@@ -46,11 +54,13 @@ class RuntimeHealth(private val times: RetryLedger, private val clock: () -> Lon
     }
 
     fun sent() {
+        changing { unanswered = 0 }
         stamp(SENT)
         worked(Area.Sending)
     }
 
     fun received() {
+        changing { unanswered = 0 }
         stamp(RECEIVED)
         worked(Area.Receiving)
     }
@@ -67,9 +77,9 @@ class RuntimeHealth(private val times: RetryLedger, private val clock: () -> Lon
 
     private inline fun changing(block: () -> Unit) {
         val changed = synchronized(this) {
-            val before = current()?.let { it.area to it.reason }
+            val before = Triple(current()?.area, current()?.reason, unreached)
             block()
-            before != current()?.let { it.area to it.reason }
+            before != Triple(current()?.area, current()?.reason, unreached)
         }
         if (changed) onChange()
     }

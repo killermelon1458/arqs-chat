@@ -415,6 +415,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
      * the old network end, and transfers ask again for what they lack. Blocking.
      */
     fun networkChanged() {
+        answerWanted = true
         transports.reconnect()
         if (ready()) {
             engine.retryNow()
@@ -422,6 +423,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         }
         onLocalChange()
     }
+
+    @Volatile private var answerWanted = false
 
     /** Submits what is due. Without a usable enrollment nothing is attempted or counted. */
     suspend fun drain() = withContext(deps.io) {
@@ -435,12 +438,16 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     suspend fun receive(waitSeconds: Int): PollReport? = withContext(deps.io) {
         if (!polling.tryLock()) return@withContext null
         val report = try {
-            if (!ready()) null else binding().dispatcher?.pollOnce(waitSeconds)
+            // After a change of network or a lost server, an answer is wanted now, not after a long wait.
+            val wait = if (answerWanted || health.unreached) 0 else waitSeconds
+            if (!ready()) null else binding().dispatcher?.pollOnce(wait)
         } finally {
             polling.unlock()
         }
         if (report != null && report !is PollReport.Processed) transfers.linkFailed()
+        if (report is PollReport.Processed) answerWanted = false
         if (report is PollReport.Processed && report.deliveries.isEmpty()) transfers.inboxEmpty()
+        if (report is PollReport.PollFailed && report.failure.unanswered && !report.stuck) health.noAnswer()
         when (report) {
             is PollReport.PollFailed -> health.failed(
                 RuntimeHealth.Area.Receiving,

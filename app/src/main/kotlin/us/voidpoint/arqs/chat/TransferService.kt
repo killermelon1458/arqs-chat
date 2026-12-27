@@ -39,6 +39,7 @@ import us.voidpoint.arqs.chat.runtime.platform.AndroidNotificationSink
 import us.voidpoint.arqs.chat.runtime.files.TransferActivity
 import us.voidpoint.arqs.chat.ui.logic.Conditions
 import us.voidpoint.arqs.chat.ui.logic.StallWatch
+import us.voidpoint.arqs.chat.ui.logic.endingText
 
 /** The latest background transfer stalls, kept so that they can be copied from Diagnostics. */
 object TransferLog {
@@ -83,15 +84,17 @@ class TransferService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val engine get() = (application as ChatApplication).engine
+    /** What the notification says now, so that another start does not put the placeholder back. */
+    private var current: Notification? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                startForeground(NOTIFICATION, current ?: notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {
-                startForeground(NOTIFICATION, notification())
+                startForeground(NOTIFICATION, current ?: notification())
             }
         } catch (_: RuntimeException) {
             stopSelf()
@@ -114,7 +117,6 @@ class TransferService : Service() {
         engine.loaded.first { it }
         val stalls = StallWatch()
         var idleSince: Long? = null
-        var shown: Notification? = null
         var described: String? = null
         while (true) {
             val activity = engine.refreshTransferActivity()
@@ -123,17 +125,17 @@ class TransferService : Service() {
             TransferLog.running(this, activity.running)
             val items = engine.transferItems()
             announce(this, engine, items)
+            val moving = if (activity.running) items.filter { it.moving } else emptyList()
+            val first = moving.firstOrNull()
+            val description = "${activity.running} ${activity.offered} ${activity.held} ${first?.messageId} " +
+                "${first?.name} ${first?.contact} ${percent(first)} ${moving.size}"
+            if (description != described) {
+                described = description
+                current = notification(activity, moving)
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, current)
+            }
             if (activity.running) {
                 idleSince = null
-                val moving = items.filter { it.moving }
-                val first = moving.firstOrNull()
-                val description = "${activity.sending} ${activity.receiving} ${first?.messageId} " +
-                    "${first?.name} ${percent(first)} ${moving.size}"
-                if (description != described) {
-                    described = description
-                    shown = notification(activity, moving)
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, shown)
-                }
             } else if (now - (idleSince ?: now.also { idleSince = it }) >= LINGER_MS) {
                 break
             }
@@ -146,6 +148,7 @@ class TransferService : Service() {
         scope.cancel()
         engine.setBackgroundTransfer(false)
         TransferLog.running(this, false)
+        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
         wifiLock?.release()
         wifiLock = null
         wakeLock?.release()
@@ -233,8 +236,11 @@ class TransferService : Service() {
         val first = moving.firstOrNull()
         val title = when {
             first != null -> transferTitle(first)
-            activity != null && activity.offered > 0 -> "Waiting for a file to be accepted"
-            else -> "Transferring a file"
+            activity == null -> "Transferring a file"
+            activity.offered > 0 -> "Waiting for a file to be accepted"
+            activity.running -> "Preparing a file"
+            activity.held > 0 -> "File transfer paused"
+            else -> "Finishing a file transfer"
         }
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(
@@ -251,12 +257,13 @@ class TransferService : Service() {
                     .setContentTitle("Transferring a file").build(),
             )
             .setContentIntent(open(this, first?.conversationId))
-        if (first == null) {
-            builder.setContentText("Keeps running until the transfer ends")
-        } else {
+        if (first != null) {
             val more = if (moving.size > 1) ", and ${moving.size - 1} more" else ""
-            builder.setContentText("${percent(first)}%$more")
-                .setProgress(100, percent(first), false)
+            // Everything has moved; what is left is the check at the other end or here.
+            val all = first.fraction >= 1f
+            val state = if (!all) "${percent(first)}%" else endingText(first.sending)
+            builder.setContentText(state + more)
+                .setProgress(100, percent(first), all)
                 .addAction(action("Pause", PAUSE, null))
                 .addAction(action("Cancel", CANCEL, first))
         }

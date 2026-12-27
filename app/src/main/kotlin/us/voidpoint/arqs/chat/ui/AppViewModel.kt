@@ -42,6 +42,9 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         private set
     var message by mutableStateOf<String?>(null)
     /** Kept in memory only, so rotation preserves it. */
+    /** Kept here so that moving between screens does not restart its waits. */
+    val banner = us.voidpoint.arqs.chat.ui.logic.BannerState()
+
     /** The photo or file waiting in each message box. Not kept across process death. */
     val attachments = mutableStateMapOf<ConversationId, PendingAttachment>()
 

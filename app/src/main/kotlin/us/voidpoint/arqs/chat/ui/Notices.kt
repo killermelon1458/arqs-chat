@@ -1,9 +1,13 @@
 package us.voidpoint.arqs.chat.ui
 
-import android.os.Build
-import us.voidpoint.arqs.chat.BuildConfig
-import us.voidpoint.arqs.chat.ui.logic.diagnosticsReport
-import us.voidpoint.arqs.chat.ui.logic.problemText
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.SystemClock
+import us.voidpoint.arqs.chat.contract.ConnectionProblem
+import us.voidpoint.arqs.chat.ui.logic.Banner
+import us.voidpoint.arqs.chat.ui.logic.plainProblem
+import kotlinx.coroutines.delay
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -121,20 +125,53 @@ private fun IncompletePairingDialog(model: AppViewModel, pairing: IncompletePair
 }
 
 @Composable
-fun ConnectionNotice(model: AppViewModel) {
+fun ConnectionNotice(
+    model: AppViewModel,
+    /** For a screen with no way to Settings, where the details can otherwise be copied. */
+    details: Boolean = false,
+) {
     val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
     val context = LocalContext.current.applicationContext
-    val details = diagnostics.connectionDetails
-    if (diagnostics.reconnecting) {
-        Text("Reconnecting", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
-    } else if (diagnostics.connection != null) {
-        Notice(connectionText(diagnostics.connection!!), details?.let { "Copy details" }) {
-            copyText(context, "Connection details", connectionDetailsReport(details.orEmpty()))
+    val latest by rememberUpdatedState(diagnostics)
+    var network by remember { mutableStateOf(true) }
+    var banner by remember { mutableStateOf<Banner?>(null) }
+    LaunchedEffect(model) {
+        val system = context.getSystemService(ConnectivityManager::class.java)
+        while (true) {
+            network = system.getNetworkCapabilities(system.activeNetwork)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val now = latest
+            banner = model.banner.tick(
+                SystemClock.elapsedRealtime(), network,
+                now.unreached || now.connection == ConnectionProblem.Unreachable,
+                listOfNotNull(now.lastSentAt, now.lastReceivedAt).maxOrNull()?.toEpochMilli(),
+            )
+            delay(500)
         }
-    } else diagnostics.problem?.let {
-        Notice(problemText(it), "Copy diagnostics") {
-            copyText(context, "Diagnostics", diagnosticsReport(diagnostics, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE))
+    }
+    banner?.let { NetworkBanner(it) }
+    // What the banner does not cover: the server answers, or the fault is not the network's.
+    if (!network || diagnostics.unreached || diagnostics.reconnecting) return
+    val connection = diagnostics.connection
+    if (connection != null) {
+        val known = diagnostics.connectionDetails?.takeIf { details }
+        if (details || connection != ConnectionProblem.Unreachable) {
+            Notice(connectionText(connection), known?.let { "Copy details" }) {
+                copyText(context, "Connection details", connectionDetailsReport(known.orEmpty()))
+            }
         }
+    } else diagnostics.problem?.let { Notice(plainProblem(it.what, it.reason), null) {} }
+}
+
+@Composable
+private fun NetworkBanner(banner: Banner) {
+    val back = banner == Banner.Back
+    Surface(color = if (back) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surfaceVariant) {
+        Text(
+            banner.text, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            color = if (back) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

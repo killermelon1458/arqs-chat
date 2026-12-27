@@ -72,7 +72,6 @@ fun ConversationsScreen(model: AppViewModel) {
 @Composable
 fun OfflineBanner(enrollment: EnrollmentStatus) {
     val text = when (enrollment) {
-        EnrollmentStatus.Unreachable -> "Not connected to the server yet. Messages on linked chats will be queued."
         EnrollmentStatus.Uncertain -> "Server enrollment is unconfirmed. Check Settings."
         else -> return
     }

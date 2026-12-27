@@ -137,8 +137,10 @@ internal class ActiveTransport(private val binding: () -> Binding, private val h
         return transport.submit(packet).also {
             when (it) {
                 is TransportResult.Ok -> health.sent()
-                is TransportResult.Failed ->
+                is TransportResult.Failed -> {
+                    if (it.kind.unanswered) health.noAnswer()
                     health.failed(RuntimeHealth.Area.Sending, "the server did not take a packet: " + it.kind.name)
+                }
             }
         }
     }
@@ -163,3 +165,7 @@ internal class ActiveTransport(private val binding: () -> Binding, private val h
 
     private fun unavailable() = TransportResult.Failed(TransportFailure.Temporary)
 }
+
+/** No answer came, so nothing is known about what the server thinks of the request. */
+internal val TransportFailure.unanswered: Boolean
+    get() = this == TransportFailure.Temporary || this == TransportFailure.Uncertain

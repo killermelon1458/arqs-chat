@@ -1219,6 +1219,7 @@ class RoomChatEngine(
             connection = connection.value?.problem,
             connectionDetails = connection.value?.details,
             reconnecting = state.reconnecting,
+            unreached = runtime.health.unreached,
             limits = deps.limitStore.load().let { set ->
                 LimitSettings(
                     set.packetBytes?.div(1024)?.toInt(), set.sendsPerWindow,
