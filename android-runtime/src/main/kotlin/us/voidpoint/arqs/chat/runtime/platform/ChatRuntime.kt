@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -83,6 +84,8 @@ data class RuntimeTiming(
     val retryDelaysMs: List<Long> = listOf(30_000, 120_000, 600_000, 3_600_000, 21_600_000),
     /** How long a link must stay missing from listings before sending over its route pauses. */
     val linkConfirmMs: Long = 60_000,
+    /** How many waits in a row with nothing arriving a background job sits out during a transfer. */
+    val backgroundQuietRounds: Int = 120,
 )
 
 class RuntimeDependencies(
@@ -150,7 +153,6 @@ data class MaintenanceReport(
  */
 class ChatRuntime(private val deps: RuntimeDependencies) {
     private companion object {
-        const val BACKGROUND_TRANSFER_STEPS = 64
         const val TRANSFER_RETRY_MS = 5_000L
     }
 
@@ -483,10 +485,21 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             if (!more) break
         }
         drain()
-        // Background work moves a transfer a bounded step; continuous transfer needs the app open.
-        for (round in 0 until BACKGROUND_TRANSFER_STEPS) {
-            if (pumpTransfers() != 0L) break
-            receive(0)
+        // A running transfer goes on for as long as the system lets the job run, which it limits.
+        var quiet = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val wait = pumpTransfers() ?: break
+            if (wait > 0) {
+                if (quiet >= timing.backgroundQuietRounds || !transfers.activity().running) break
+                delay(wait)
+            }
+            val report = receive(0) as? PollReport.Processed
+            quiet = when {
+                report?.deliveries?.any { it.acknowledged } == true -> 0
+                wait > 0 -> quiet + 1
+                else -> quiet
+            }
         }
         schedule()
     }

@@ -49,6 +49,43 @@ import us.voidpoint.arqs.chat.runtime.storage.SendStatus
 import us.voidpoint.arqs.chat.runtime.storage.FileTransferEntity
 
 /**
+ * Transfers that need the app to stay running. [moved] changes whenever one of them advances.
+ * [held] counts those that one of the two devices has stopped by itself, which wait without it.
+ */
+data class TransferActivity(
+    val sending: Int = 0,
+    val receiving: Int = 0,
+    /** Just offered; the other side may accept at any moment. */
+    val offered: Int = 0,
+    val moved: Long = 0,
+    val held: Int = 0,
+    /** How sending has gone since the app started, for Diagnostics. */
+    val uploads: String = "",
+) {
+    val running: Boolean get() = sending + receiving + offered > 0
+}
+
+/** One transfer for a notification. [name] and [contact] are null when previews are off. */
+data class TransferItem(
+    val conversationId: String,
+    val messageId: UUID,
+    val contact: String?,
+    val name: String?,
+    val sending: Boolean,
+    val fraction: Float,
+    val state: TransferState,
+    /** Running now, so that it can be paused. */
+    val moving: Boolean,
+    val cancelledByPeer: Boolean,
+)
+
+/** How long an unanswered offer keeps the sender running. */
+internal const val OFFER_HOLD_MS = 10L * 60 * 1000
+
+/** A transfer that has not advanced for this long no longer keeps the app running. */
+internal const val QUIET_LIMIT_MS = 30L * 60 * 1000
+
+/**
  * Files that travel as TACR frames, one per envelope. The [TransferCoordinator] decides what
  * happens; this class gives it storage, control messages and a sender, and keeps history in step.
  * A transfer's context is the relationship it belongs to.
@@ -72,6 +109,9 @@ class ChunkedTransfers(
     /** Packets whose submission did not finish, repeated unchanged. */
     private val unsent = ArrayDeque<CarrierPacket>()
     @Volatile private var pausedUntil = 0L
+    @Volatile private var taken = 0L
+    @Volatile private var refused = 0L
+    @Volatile private var lastRefusal: String? = null
     private val pace = UploadPace()
     private var tickedAt = 0L
     /** Follows the settings; a transfer already running keeps its chunk size. */
@@ -100,6 +140,49 @@ class ChunkedTransfers(
         }
 
     private val coordinator get() = parts.second
+
+    /** Reads the stored records only, so it costs little and opens nothing. */
+    fun activity(): TransferActivity {
+        var sending = 0
+        var receiving = 0
+        var offered = 0
+        var held = 0
+        var moved = 0L
+        val now = clock()
+        for (record in store.all()) {
+            if (!record.state.open || record.pausedByUser) continue
+            if (record.state == TransferState.Offered) {
+                if (record.sending && now - record.createdAt < OFFER_HOLD_MS) offered++
+            } else if (record.peerHold != FlowState.Running || record.stalledUntil != 0L) {
+                held++
+            } else if (now - record.updatedAt < QUIET_LIMIT_MS) {
+                if (record.sending) sending++ else receiving++
+                moved += record.chunkSends + record.validatedCount
+            }
+        }
+        val uploads = "packets sent $taken, not taken $refused" + (lastRefusal?.let { " (last $it)" } ?: "")
+        return TransferActivity(sending, receiving, offered, moved, held, uploads)
+    }
+
+    /** Accepted transfers, finished ones too. Who and what are told only with [named]. */
+    fun items(named: Boolean, label: (String) -> String?): List<TransferItem> {
+        val now = clock()
+        return store.all().filter { it.state != TransferState.Offered }.mapNotNull { record ->
+            val row = row(record.key) ?: return@mapNotNull null
+            val part = if (record.sending) record.chunkSends else record.validatedCount.toLong()
+            TransferItem(
+                row.conversationId, record.key.transferId,
+                if (named) label(row.conversationId) else null,
+                if (named) row.name else null,
+                record.sending,
+                if (record.chunkCount > 0) (part.toFloat() / record.chunkCount).coerceIn(0f, 1f) else 0f,
+                record.state,
+                record.state.open && !record.pausedByUser && record.peerHold == FlowState.Running &&
+                    record.stalledUntil == 0L && now - record.updatedAt < QUIET_LIMIT_MS,
+                record.reason == TransferReason.ByPeer,
+            )
+        }
+    }
 
     fun linkFailed() {
         if (used()) synchronized(this) { coordinator.linkFailed() }
@@ -342,7 +425,13 @@ class ChunkedTransfers(
 
     /** True when the server took the packet. */
     private suspend fun submit(packet: CarrierPacket): Boolean {
-        val result = transport.submit(packet) as? TransportResult.Failed ?: return true
+        val result = transport.submit(packet) as? TransportResult.Failed
+        if (result == null) {
+            taken++
+            return true
+        }
+        refused++
+        lastRefusal = result.kind.name
         when (result.kind) {
             TransportFailure.RateLimited, TransportFailure.Temporary, TransportFailure.Uncertain,
             TransportFailure.Unauthorized,

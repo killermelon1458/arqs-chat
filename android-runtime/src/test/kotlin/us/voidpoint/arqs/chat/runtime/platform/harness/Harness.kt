@@ -76,6 +76,8 @@ internal class Node(
     private val features: List<String> = emptyList(),
     /** The app heap the runtime sizes itself for, as on a device; null for the defaults. */
     private val heap: Long? = null,
+    /** Zero, so that a background pass ends as soon as a transfer has to wait. */
+    private val quietRounds: Int = 0,
 ) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
@@ -188,7 +190,7 @@ internal class Node(
             notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, limitStore = limitStore,
             limits = Limits(user = limitStore::load).also { limits = it },
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
-            timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10),
+            timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds),
             fileLimits = FileLimits(
                 { limits.current().packetBytes },
                 heap?.let(FileLimits::memoryPayload) ?: FileLimits.DEFAULT_MEMORY_PAYLOAD,

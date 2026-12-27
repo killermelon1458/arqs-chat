@@ -56,6 +56,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled persistent connection to the user's relay server, so that end-to-end encrypted chat messages arrive without a push service." />
         </service>
+        <service
+            android:name=".TransferService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Finishing a file the user is sending or receiving through their relay server, without a time limit, because large files on slow links take hours." />
+        </service>
         <receiver
             android:name=".InstantDeliveryRestarter"
             android:exported="false">

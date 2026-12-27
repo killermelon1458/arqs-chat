@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.BuildConfig
+import us.voidpoint.arqs.chat.TransferLog
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.*
 
@@ -157,8 +158,12 @@ fun SettingsScreen(model: AppViewModel) {
             diagnostics.problem?.let { Text(problemText(it), color = MaterialTheme.colorScheme.error) }
             diagnostics.lastProblem?.let { Text("Last error: " + problemText(it) + " (" + timeText(it.at) + ")") }
             TextButton(onClick = {
-                copyText(context, "Diagnostics", diagnosticsReport(diagnostics, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE))
+                copyText(
+                    context, "Diagnostics",
+                    diagnosticsReport(diagnostics, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE, TransferLog.lines(context)),
+                )
             }) { Label("Copy diagnostics") }
+            TransferLog.lines(context).lastOrNull()?.let { Text("Last transfer stall: $it") }
             diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
             if (diagnostics.lostMessages > 0) {
                 Text("Received data lost before it could be read: " + diagnostics.lostMessages)

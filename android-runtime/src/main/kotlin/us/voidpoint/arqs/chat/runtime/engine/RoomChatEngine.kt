@@ -49,6 +49,10 @@ import us.voidpoint.arqs.chat.runtime.pairing.PeerConfirmation
 import us.voidpoint.arqs.chat.runtime.pairing.PublicationResult
 import us.voidpoint.arqs.chat.runtime.pairing.UnreadableSession
 import us.voidpoint.arqs.chat.runtime.platform.ChatRuntime
+import us.voidpoint.arqs.chat.runtime.files.TransferActivity
+import us.voidpoint.arqs.chat.runtime.files.TransferItem
+import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
+import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
 import us.voidpoint.arqs.chat.runtime.platform.RuntimeDependencies
 import us.voidpoint.arqs.chat.runtime.storage.Appearance as StoredAppearance
 import us.voidpoint.arqs.chat.runtime.storage.Direction as StoredDirection
@@ -124,6 +128,16 @@ class RoomChatEngine(
     private val foregroundLock = Mutex()
     private val visibleWanted = MutableStateFlow(false)
     private val instantWanted = MutableStateFlow(false)
+    private val transferWanted = MutableStateFlow(false)
+    /** Files being copied into app storage before they can be offered. */
+    private val preparing = MutableStateFlow(0)
+    private val activityState = MutableStateFlow(TransferActivity())
+
+    /** Transfers that need the app to stay running; see [setBackgroundTransfer]. */
+    val transferActivity: StateFlow<TransferActivity> = activityState.asStateFlow()
+
+    /** True while one of the app's screens is showing. */
+    val onScreen: Boolean get() = visibleWanted.value
     private val snapshotLock = Any()
 
     private val installationState = MutableStateFlow(
@@ -155,8 +169,13 @@ class RoomChatEngine(
             isolated { refreshDisclosures() }
             loadedState.value = true
             launch {
-                combine(visibleWanted, instantWanted) { visible, instant -> visible to instant }
-                    .collect { (visible, instant) -> isolated { applyForeground(visible || instant) } }
+                combine(visibleWanted, instantWanted, transferWanted) { visible, instant, transfer ->
+                    Triple(visible, instant, transfer)
+                }.collect { (visible, instant, transfer) -> isolated { applyForeground(visible || instant || transfer) } }
+            }
+            launch {
+                combine(chat.changes("chunk_transfer"), preparing) { _, _ -> }.conflate()
+                    .collect { isolated { refreshTransferActivity() } }
             }
             launch {
                 combine(chat.changes(*SNAPSHOT_TABLES), local) { _, _ -> }.conflate().collect { isolated { refresh() } }
@@ -201,8 +220,8 @@ class RoomChatEngine(
 
     /** Setup has no poll loop, so it is repeated here until the server can be talked to. */
     private suspend fun retryEnrollmentWhileUnconnected() {
-        combine(visibleWanted, instantWanted, connection) { visible, instant, fault ->
-            (visible || instant) && fault != null
+        combine(visibleWanted, instantWanted, transferWanted, connection) { visible, instant, transfer, fault ->
+            (visible || instant || transfer) && fault != null
         }.distinctUntilChanged().collectLatest { broken ->
             var wait = 5_000L
             while (broken) {
@@ -236,7 +255,32 @@ class RoomChatEngine(
         instantWanted.value = active
     }
 
-    private fun wantsForeground() = visibleWanted.value || instantWanted.value
+    /**
+     * Keeps polling and sending while a transfer runs, whatever the delivery setting. The caller
+     * must hold a foreground service for as long as this is on.
+     */
+    fun setBackgroundTransfer(active: Boolean) {
+        transferWanted.value = active
+    }
+
+    /** Also drops, on the next call, what has been quiet or unanswered too long. */
+    suspend fun refreshTransferActivity(): TransferActivity = withContext(io) {
+        val stored = runtime.transfers.activity()
+        stored.copy(sending = stored.sending + preparing.value).also { activityState.value = it }
+    }
+
+    /** Accepted transfers for notifications, with names only while previews are on. */
+    suspend fun transferItems(): List<TransferItem> = withContext(io) {
+        val dao = chat.installationDao()
+        val labels by lazy {
+            effectiveLabels(dao.activeContacts().map { NamedContact(it.id, it.identityId, it.peerName, it.nickname) })
+        }
+        runtime.transfers.items(chat.installation()?.notificationPreviews == true) { conversation ->
+            dao.conversation(conversation)?.let { labels[it.contactId] }
+        }
+    }
+
+    private fun wantsForeground() = visibleWanted.value || instantWanted.value || transferWanted.value
 
     private suspend fun applyForeground(active: Boolean) {
         foregroundLock.withLock {
@@ -322,19 +366,30 @@ class RoomChatEngine(
     }
 
     override suspend fun sendFile(action: SendFile): Admission<MessageId> = guarded {
-        identityError()?.let { return@guarded it }
-        val contact = fileRecipient(action.conversation) ?: return@guarded rejected(ErrorCode.Unsupported)
+        preparing.update { it + 1 }
+        try {
+            offerFile(action)
+        } finally {
+            // Counted as an offer before it stops being counted as preparing.
+            runCatching { activityState.value = runtime.transfers.activity() }
+            preparing.update { it - 1 }
+        }
+    }
+
+    private suspend fun offerFile(action: SendFile): Admission<MessageId> {
+        identityError()?.let { return it }
+        val contact = fileRecipient(action.conversation) ?: return rejected(ErrorCode.Unsupported)
         val name = FileNames.sanitize(action.name)
         val type = FileNames.mediaType(action.mediaType)
         val limit = fileLimit(name, type)
         val length = action.source?.length() ?: action.bytes.size.toLong()
         if (action.source != null && length > limit.bytes && contact.acceptsTransfers()) {
-            return@guarded sendChunked(action, name, type)
+            return sendChunked(action, name, type)
         }
         // A file given by its source that fits one packet goes the ordinary way.
         val bytes = action.source?.takeIf { length <= limit.bytes }?.readBytes() ?: action.bytes
         if (length > limit.bytes) {
-            return@guarded rejected(
+            return rejected(
                 if (limit.cause == LimitCause.Storage) ErrorCode.StorageUnavailable else ErrorCode.Oversize,
             )
         }
@@ -375,7 +430,7 @@ class RoomChatEngine(
             refused.result
         }
         if (admitted is Admission.Accepted) runtime.onLocalChange()
-        admitted
+        return admitted
     }
 
     private fun sendChunked(action: SendFile, name: String, type: String): Admission<MessageId> {
