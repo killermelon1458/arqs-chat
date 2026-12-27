@@ -99,12 +99,14 @@ class ArqsTransport private constructor(
     private val uploads = HashMap<Double, ARQSClient>()
     private var droppedAt = 0L
     private val pollPace = PollPace()
+    /** Stretches upload time limits after one ran out, as [PollPace.patience] does for downloads. */
+    @Volatile private var uploadPatience = 1
 
     /** A large packet on a slow link gets the time it needs instead of failing over and over. */
     @Synchronized
     private fun uploader(bytes: Int): ARQSClient {
         val make = make ?: return client
-        val seconds = uploadTimeoutSeconds(bytes)
+        val seconds = uploadTimeoutSeconds(bytes) * uploadPatience
         return if (seconds <= BASE_TIMEOUT) client else uploads.getOrPut(seconds) { make(seconds) }
     }
 
@@ -131,7 +133,11 @@ class ArqsTransport private constructor(
         if (packet.from != defaultEndpointId || packet.to == packet.from || packet.base64Body.isEmpty()) {
             return TransportResult.Failed(TransportFailure.Invalid)
         }
-        return attemptMutating(onConnection, ::dropIfStalled) {
+        val stalled = { error: ARQSError ->
+            if (causes(error).any { it is InterruptedIOException }) uploadPatience = minOf(8, uploadPatience * 2)
+            dropIfStalled(error)
+        }
+        return attemptMutating(onConnection, stalled) {
             val result = uploader(packet.base64Body.length).sendPacket(
                 fromEndpointId = packet.from,
                 toEndpointId = packet.to,
@@ -145,6 +151,7 @@ class ArqsTransport private constructor(
             if (result.packetId != packet.id) {
                 throw ARQSProtocolError("Packet ID mismatch: sent ${packet.id}, server echoed ${result.packetId}")
             }
+            uploadPatience = maxOf(1, uploadPatience / 2)
             SubmissionReceipt(submissionOf(result.result), result.expiresAt)
         }
     }
@@ -154,7 +161,10 @@ class ArqsTransport private constructor(
         val started = System.nanoTime()
         val got = try {
             // The wait for something to arrive does not eat into the time to download it.
-            client.pollInbox(waitSeconds, asked, requestTimeout = waitSeconds + BASE_TIMEOUT, maxResponseBytes = responseCapBytes)
+            client.pollInbox(
+                waitSeconds, asked, requestTimeout = waitSeconds + BASE_TIMEOUT * pollPace.patience,
+                maxResponseBytes = responseCapBytes,
+            )
         } catch (e: ARQSError) {
             if (causes(e).any { it is InterruptedIOException }) pollPace.timedOut(asked)
             throw e

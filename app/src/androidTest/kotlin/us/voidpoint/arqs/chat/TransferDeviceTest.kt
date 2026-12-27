@@ -297,6 +297,17 @@ class TransferDeviceTest {
                 finished(id, started)
                 report("sent in ${(System.currentTimeMillis() - started) / 1000}s peakPssKb=$peakKb")
             }
+            // For the screen-off runs, which go on in the app itself once this process has ended.
+            "instant" -> InstantDelivery.remember(context, arguments.getString("on") == "true")
+            "offer" -> {
+                val source = File(files, arguments.getString("file")!!)
+                engine.sendFile(
+                    SendFile(UUID.randomUUID(), conversation().id, source.name, "application/octet-stream",
+                        ByteArray(0), source = source),
+                ).ok()
+                // Long enough for the offer to leave.
+                delay(10_000)
+            }
             // Continues a send that was interrupted: opens the app and waits for it to end.
             "watch" -> {
                 val name = arguments.getString("file")!!

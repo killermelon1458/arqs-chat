@@ -30,4 +30,28 @@ class PollPaceTest {
         }
         assertTrue(run(50_000, 350_000, 16) == 0 to 16)
     }
+
+    /** A link too slow for one packet within the usual 30 seconds still gets it in the end. */
+    @Test fun aVeryWeakLinkIsGivenMoreTimeInsteadOfFailingForEver() {
+        val pace = PollPace()
+        var got = 0
+        var waited = 0L
+        repeat(20) {
+            val asked = minOf(16, pace.most)
+            val millis = asked * 260_000L * 8 / 40 // 40 kilobits a second: 52 s a packet
+            val limit = 30_000L * pace.patience
+            if (millis > limit) {
+                waited += limit
+                pace.timedOut(asked)
+            } else {
+                waited += millis
+                got += asked
+                pace.received(asked, asked, asked * 260_000L, millis)
+            }
+            if (got == 0) assertTrue("nothing after ${waited / 1000} s", waited <= 300_000)
+        }
+        assertTrue("$got", got >= 10)
+        repeat(4) { pace.received(1, 0, 0, 25_000) }
+        assertTrue(pace.patience == 1)
+    }
 }
