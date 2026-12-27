@@ -440,6 +440,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             polling.unlock()
         }
         if (report != null && report !is PollReport.Processed) transfers.linkFailed()
+        if (report is PollReport.Processed && report.deliveries.isEmpty()) transfers.inboxEmpty()
         when (report) {
             is PollReport.PollFailed -> health.failed(
                 RuntimeHealth.Area.Receiving,

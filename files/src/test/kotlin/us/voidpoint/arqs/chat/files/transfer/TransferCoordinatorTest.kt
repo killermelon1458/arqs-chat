@@ -68,12 +68,14 @@ class TransferCoordinatorTest {
     private val b = Side()
 
     /** Controls are reliable; frames go through [deliver], which returns how many copies arrive. */
-    private fun pump(rounds: Int = 200, deliver: (Int) -> Int = { 1 }) {
+    private fun pump(rounds: Int = 200, inboxRead: Boolean = true, deliver: (Int) -> Int = { 1 }) {
         var frames = 0
         repeat(rounds) {
             var moved = false
             for ((from, to) in listOf(a to b, b to a)) {
                 while (from.outbox.isNotEmpty()) { from.outbox.removeFirst()(to); moved = true }
+                // Frames are delivered as they are polled, so between rounds nothing is queued.
+                if (inboxRead) from.coordinator.inboxEmpty()
                 from.coordinator.tick()
                 while (true) {
                     val frame = from.coordinator.poll(CTX) ?: break
@@ -140,6 +142,46 @@ class TransferCoordinatorTest {
         b.restart()
         later()
         assertDelivered(key)
+    }
+
+    @Test
+    fun whatIsStillQueuedIsNeverAskedForAgain() {
+        for (restart in listOf(false, true)) {
+            val before = a.chunksOut
+            val key = start()
+            // Everything the sender uploads waits at the server, and the receiver cannot read it.
+            val queued = mutableListOf<ByteArray>()
+            fun exchange(read: Boolean) = repeat(20) {
+                while (b.outbox.isNotEmpty()) b.outbox.removeFirst()(a)
+                while (a.outbox.isNotEmpty()) a.outbox.removeFirst()(b)
+                if (read) b.coordinator.inboxEmpty()
+                a.coordinator.tick()
+                b.coordinator.tick()
+                while (true) { b.coordinator.poll(CTX)?.let { a.coordinator.onFrame(CTX, it) } ?: break }
+                while (true) {
+                    val frame = a.coordinator.poll(CTX) ?: break
+                    if (String(frame).startsWith("Chunk")) a.chunksOut++
+                    queued += frame
+                }
+            }
+            exchange(read = false)
+            // The manifest is at the head of the queue.
+            b.coordinator.onFrame(CTX, queued.removeAt(0))
+            exchange(read = false)
+            val sent = a.chunksOut
+            if (restart) b.restart()
+            repeat(5) {
+                clock += 60_000
+                exchange(read = false)
+            }
+            assertEquals("restart $restart", sent, a.chunksOut)
+            // One of them is lost; the rest arrive, the inbox runs empty, and only that one is sent again.
+            queued.removeAt(0)
+            queued.forEach { b.coordinator.onFrame(CTX, it) }
+            later()
+            assertDelivered(key)
+            assertEquals("restart $restart", 41, a.chunksOut - before)
+        }
     }
 
     @Test

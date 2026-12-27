@@ -37,6 +37,11 @@ class TransferCoordinator(
     private var heardAt = 0L
     /** How long nothing must be heard before chunks count as lost. */
     private var quiet = FIRST_BACKOFF_MS
+    /**
+     * The last read of the inbox found nothing and no file data has arrived since. Only then is
+     * what is still missing not simply queued at the server or on its way down.
+     */
+    private var drained = false
 
     /** Runs restore work, removes leftovers and re-sends what a crash may have lost. */
     @Synchronized
@@ -59,7 +64,12 @@ class TransferCoordinator(
     private fun resumeActive(record: TransferRecord) {
         val status = engine.status(record.key)
         when {
-            status != null -> if (!record.held) engine.retry(record.key)
+            // A receiver's holes are asked for by the window, once it knows that they are not queued.
+            status != null -> if (!record.held && (record.sending || status.phase != EnginePhase.Receiving &&
+                    status.phase != EnginePhase.Repairing)
+            ) {
+                engine.retry(record.key)
+            }
             record.sending -> startEngine(record, record.chunkSize, record.budget)
             else -> {
                 // The engine lost the transfer: ask the sender for the manifest again.
@@ -368,7 +378,10 @@ class TransferCoordinator(
     @Synchronized
     fun onFrame(context: String, frame: ByteArray): Boolean {
         if (!controls.peerAllowed(context)) return false
-        if (engine.carriesData(frame)) heardAt = now()
+        if (engine.carriesData(frame)) {
+            heardAt = now()
+            drained = false
+        }
         answerEnded(context, frame)
         noteArrivals(context, frame)
         var changed = false
@@ -399,6 +412,8 @@ class TransferCoordinator(
             offer.budget <= maxFrame() && engine.status(offer.key) == null
         if (!expected || !engine.accept(offer, record!!.ref!!)) return engine.reject(offer)
         store.put(record.copy(state = TransferState.Active, budget = offer.budget, chunkSize = offer.chunkSize, updatedAt = now()))
+        // Nothing has been asked for yet, so the first request need not wait for an empty inbox.
+        requested[offer.key] = Asked(0, 0, sent = true)
     }
 
     /** The next frame to seal and send to [context], applying the limits on what a peer can cause. */
@@ -457,12 +472,20 @@ class TransferCoordinator(
     @Synchronized
     fun linkFailed() {
         heardAt = now()
+        drained = false
+    }
+
+    /** A read of the inbox found nothing waiting. */
+    @Synchronized
+    fun inboxEmpty() {
+        drained = true
+        requestChunks()
     }
 
     /**
      * After the network changed: repeat now what is outstanding instead of waiting out a backoff.
-     * Chunks still queued at the server arrive by themselves, so a receiver asks again only if
-     * nothing does for [AFTER_CHANGE_MS].
+     * Chunks still queued at the server arrive by themselves, so a receiver asks again only once its
+     * inbox is empty and nothing has arrived for [AFTER_CHANGE_MS].
      */
     @Synchronized
     fun nudgeNow() {
@@ -471,6 +494,7 @@ class TransferCoordinator(
             pace.attempts = 1
         }
         heardAt = now()
+        drained = false
         quiet = AFTER_CHANGE_MS
         tick()
     }
@@ -555,6 +579,8 @@ class TransferCoordinator(
             val asked = requested[record.key]
             // A new selection would replace one that has not left yet.
             if (asked?.sent == false) continue
+            // After a restart or a pause, what was asked for before may still be queued.
+            if (asked == null && !drained) continue
             val outstanding = maxOf(0, (asked?.target ?: 0) - status.validatedCount)
             if (outstanding > share / 2) continue
             val others = receiving.filter { it.key != record.key }
@@ -576,9 +602,9 @@ class TransferCoordinator(
             val pace = nudges.getOrPut(record.key) { Pace(now(), 1) }
             if (now() - pace.at < backoff(pace.attempts)) continue
             // Asking again for chunks the server still holds only queues them twice, and the sender
-            // gives up after too many repeats. So silence, not slowness, calls for it.
+            // gives up after too many repeats. So an empty inbox and silence, not slowness, call for it.
             if (!record.sending && record.state == TransferState.Active) {
-                if (now() - heardAt < quiet) continue
+                if (!drained || now() - heardAt < quiet) continue
                 quiet = FIRST_BACKOFF_MS
             }
             pace.at = now()

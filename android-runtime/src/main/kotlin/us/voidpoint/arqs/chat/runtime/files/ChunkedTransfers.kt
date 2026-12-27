@@ -188,6 +188,10 @@ class ChunkedTransfers(
         if (used()) synchronized(this) { coordinator.linkFailed() }
     }
 
+    fun inboxEmpty() {
+        if (used()) synchronized(this) { coordinator.inboxEmpty() }
+    }
+
     fun networkChanged() {
         pausedUntil = 0
         if (used()) synchronized(this) { coordinator.nudgeNow() }
