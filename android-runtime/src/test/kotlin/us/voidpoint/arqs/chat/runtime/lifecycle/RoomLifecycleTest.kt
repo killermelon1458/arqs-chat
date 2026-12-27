@@ -47,6 +47,9 @@ import us.voidpoint.arqs.chat.runtime.outbound.RoomOutboundStore
 import us.voidpoint.arqs.chat.runtime.storage.Appearance
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
+import us.voidpoint.arqs.chat.runtime.storage.MessageEntity
+import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.ConversationEntity
 import us.voidpoint.arqs.chat.runtime.storage.EnrollmentStatus
 import us.voidpoint.arqs.chat.runtime.storage.IdentityStatus
@@ -239,6 +242,38 @@ class RoomLifecycleTest {
         assertEquals(RouteState.Revoked, route(peer.route).status)
         assertTrue(trust.revoked.isEmpty())
         assertNotNull("other contact untouched", chat.transportDao().activeRoute(other.contact))
+    }
+
+    /** Bytes this thread allocates while [block] runs; the measure is the JVM's own. */
+    private fun allocated(block: () -> Unit): Long {
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val read = Class.forName("com.sun.management.ThreadMXBean")
+            .getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType)
+        fun now() = read.invoke(bean, Thread.currentThread().id) as Long
+        val before = now()
+        block()
+        return now() - before
+    }
+
+    @Test fun listingAHistoryForDeletionDoesNotLoadItsTexts() {
+        val text = "x".repeat(100_000)
+        chat.inTransaction {
+            repeat(200) {
+                chat.messageDao().insertMessage(
+                    MessageEntity(
+                        messageId = UUID.randomUUID().toString(), conversationId = peer.conversation.toString(),
+                        recipientIdentityId = LOCAL, senderIdentityId = PEER, direction = Direction.Incoming,
+                        contentType = "text/plain", content = text, contentDigest = "d", replyToId = null,
+                        senderTimestampMs = 1, evidence = Evidence.PeerAccepted, sendStatus = null,
+                        retryable = false, failureReason = null, acceptedAtMs = 1, updatedAtMs = 1,
+                    ),
+                )
+            }
+        }
+        var listed = 0
+        val bytes = allocated { listed = RoomLifecycleStore(chat).history(peer.conversation.toString()).size }
+        assertEquals(200, listed)
+        assertTrue("allocated $bytes bytes", bytes < 8_000_000)
     }
 
     @Test fun aJobStillCleaningUpNeverGivesUpRoutesStartedLater() = runBlocking {

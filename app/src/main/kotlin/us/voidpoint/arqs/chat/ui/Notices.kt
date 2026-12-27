@@ -58,6 +58,12 @@ fun Notices(model: AppViewModel) {
     if (diagnostics.linksLeftBehind > 0) {
         Notice("A server link from an earlier pairing may remain (${diagnostics.linksLeftBehind}).", null) {}
     }
+    if (diagnostics.setAsidePairings > 0) {
+        Notice(
+            "Pairings set aside: ${diagnostics.setAsidePairings}. Trust or server links they made may remain.",
+            null,
+        ) {}
+    }
     confirmLost?.let { rows ->
         Confirm(
             "Set aside ${rows.size} saved pairing(s)?",
@@ -70,7 +76,8 @@ fun Notices(model: AppViewModel) {
         Confirm(
             "Set aside this pairing?",
             if (pairing.keyLost) "The pairing is given up and must be started again. A server link it made may remain."
-            else "The stored pairing is moved aside and will not be used.",
+            else "The stored pairing is moved aside and will not be used. Trust it may have created is not " +
+                "revoked, and a server link it made may remain.",
             "Set aside", { model.submit(Command.SetAsidePairing(pairing.rowId, pairing.keyLost)) }, { confirm = null },
         )
     }

@@ -927,9 +927,7 @@ class RoomChatEngine(
             val dao = chat.installationDao()
             val conversation = dao.conversation(conversationId) ?: return@inTransaction
             val shown = command.messages.mapTo(HashSet()) { it.value.toString() }
-            val unread = chat.messageDao().history(conversationId).filter {
-                it.direction == StoredDirection.Incoming && it.evidence != StoredEvidence.Read
-            }
+            val unread = chat.messageDao().unreadIncoming(conversationId)
             var read = 0
             for (row in unread) {
                 if (row.messageId !in shown) continue
@@ -971,6 +969,11 @@ class RoomChatEngine(
         val before = coordinator.session(command.session) ?: return rejected(ErrorCode.Invalid)
         // Without an own endpoint a combined pairing could never be linked.
         if (before.mode == PairingMode.Combined && !enrolled()) return noLink()
+        // Only the same fingerprint's contact may be replaced, as the screens offer it.
+        val replaced = command.replace?.let { chat.installationDao().contact(it.value.toString()) }
+        if (command.replace != null && replaced?.identityId != before.expectedPeerIdentityId) {
+            return rejected(ErrorCode.Invalid)
+        }
         val result = command.replaceIncomplete
             ?.let { coordinator.approveReplacingUnpublished(command.session, command.review, it) }
             ?: coordinator.approvePairing(command.session, command.review, command.replace)
@@ -1157,6 +1160,7 @@ class RoomChatEngine(
                 )
             },
             linksLeftBehind = state.recovery?.let { it.retainedLinkIds.size + it.linkMayRemain.size } ?: 0,
+            setAsidePairings = state.recovery?.quarantined?.size ?: 0,
             connection = connection.value?.problem,
             connectionDetails = connection.value?.details,
             reconnecting = state.reconnecting,

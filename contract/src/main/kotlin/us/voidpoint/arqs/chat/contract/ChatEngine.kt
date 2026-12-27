@@ -259,6 +259,8 @@ data class Diagnostics(
     val held: List<HeldContact> = emptyList(),
     /** Server links that could not or must not be removed and may remain. */
     val linksLeftBehind: Int = 0,
+    /** Unreadable pairings the user moved aside; their links and trust cannot be told. */
+    val setAsidePairings: Int = 0,
     val connection: ConnectionProblem? = null,
     /** Exception types behind an unexplained connection problem, for the user to copy. */
     val connectionDetails: String? = null,

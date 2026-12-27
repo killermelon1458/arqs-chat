@@ -6,6 +6,23 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 
+data class MessageKeyRow(
+    val recipientIdentityId: String,
+    val senderIdentityId: String,
+    val messageId: String,
+    val direction: Direction,
+    val localOrder: Long,
+    val acceptedAtMs: Long,
+)
+
+data class UnreadRow(
+    val localOrder: Long,
+    val messageId: String,
+    val senderIdentityId: String,
+    val updatedAtMs: Long,
+    val failureReason: String?,
+)
+
 @Dao
 interface AppDao {
     @Query("SELECT * FROM installation WHERE id = 1")
@@ -100,6 +117,25 @@ interface MessageDao {
 
     @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY localOrder ASC")
     fun history(conversationId: String): List<MessageEntity>
+
+    /** Which messages a conversation holds, without their texts. */
+    @Query(
+        "SELECT recipientIdentityId, senderIdentityId, id AS messageId, direction, localOrder, acceptedAtMs " +
+            "FROM message WHERE conversationId = :conversationId ORDER BY localOrder ASC",
+    )
+    fun historyKeys(conversationId: String): List<MessageKeyRow>
+
+    @Query(
+        "SELECT localOrder, id AS messageId, senderIdentityId, updatedAtMs, failureReason FROM message " +
+            "WHERE conversationId = :conversationId AND direction = 'Incoming' AND evidence != 'Read'",
+    )
+    fun unreadIncoming(conversationId: String): List<UnreadRow>
+
+    @Query(
+        "SELECT * FROM message WHERE conversationId = :conversationId AND direction = 'Outgoing' " +
+            "AND evidence NOT IN ('PeerAccepted', 'Read')",
+    )
+    fun unconfirmedOutgoing(conversationId: String): List<MessageEntity>
 
     @Query(
         "SELECT * FROM message WHERE conversationId = :conversationId AND localOrder > :afterOrder " +

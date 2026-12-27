@@ -122,9 +122,8 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
             item.conversationId?.let { local[item.dedupeKey] = it }
         }
         for (conversationId in local.values.toSet()) {
-            val halted = messages.history(conversationId).filter {
-                it.direction == Direction.Outgoing && it.recipientIdentityId == recipient && it.messageId in local &&
-                    it.evidence != Evidence.PeerAccepted && it.evidence != Evidence.Read
+            val halted = messages.unconfirmedOutgoing(conversationId).filter {
+                it.recipientIdentityId == recipient && it.messageId in local
             }
             for (row in halted) {
                 messages.updateMessage(
@@ -137,7 +136,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         }
     }
 
-    override fun history(conversationId: String): List<HistoryEntry> = messages.history(conversationId).map {
+    override fun history(conversationId: String): List<HistoryEntry> = messages.historyKeys(conversationId).map {
         HistoryEntry(
             it.recipientIdentityId, it.senderIdentityId, it.messageId, it.direction == Direction.Outgoing, it.localOrder,
         )
@@ -158,7 +157,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
 
     override fun refreshConversation(conversationId: String, clearDraft: Boolean, nowMs: Long) {
         val conversation = app.conversation(conversationId) ?: return
-        val rows = messages.history(conversationId)
+        val rows = messages.historyKeys(conversationId)
         app.updateConversation(
             conversation.copy(
                 draft = if (clearDraft) null else conversation.draft,

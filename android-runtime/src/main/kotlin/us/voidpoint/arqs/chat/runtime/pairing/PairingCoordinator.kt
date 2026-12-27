@@ -279,6 +279,15 @@ class PairingCoordinator(
             return Admission.Rejected(declined())
         }
         if (session.mode == PairingMode.RouteOnly) return exportRepair(session)
+        // What was made for another server or account would name this one beside the old endpoint.
+        if (session.mode != PairingMode.IdentityOnly && (
+                session.origin != origin ||
+                    routes != null && session.localEndpoint != null &&
+                    session.localEndpoint != routes.localEndpoint.toString()
+                )
+        ) {
+            return Admission.Rejected(wrong(ErrorCode.WrongOrigin, "made for another server account"))
+        }
         val initiator = session.role == PairingRole.Initiator
         if (initiator && routes != null && session.mode != PairingMode.IdentityOnly) {
             val expires = session.linkOfferExpiresAt
