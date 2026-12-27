@@ -79,6 +79,8 @@ data class TransferItem(
     /** Running now, so that it can be paused. */
     val moving: Boolean,
     val cancelledByPeer: Boolean,
+    /** When the transfer last moved or ended. */
+    val changedAtMs: Long = 0,
 )
 
 /** How long an unanswered offer keeps the sender running. */
@@ -143,6 +145,35 @@ class ChunkedTransfers(
 
     private val coordinator get() = parts.second
 
+    /**
+     * Told each step of a transfer with no name or content, so that a slow start can be traced on
+     * both devices: queued, offer gone, accepted, first piece sent or received, ended, and a wait
+     * for the send limit.
+     */
+    @Volatile var note: (String) -> Unit = {}
+    private val noted = HashMap<String, Int>()
+    private var limitedNotedAt = 0L
+
+    private fun step(record: TransferRecord, step: Int, what: String) {
+        val key = "${record.key.transferId} $step"
+        if (noted.put(key, step) == null) {
+            note("${if (record.sending) "send" else "receive"} ${record.key.transferId.toString().take(6)}: $what")
+        }
+    }
+
+    private fun trace() {
+        val now = clock()
+        for (record in store.all()) {
+            // Only what is new: history is not traced after a restart.
+            if (now - record.updatedAt >= QUIET_LIMIT_MS) continue
+            step(record, 0, if (record.sending) "offer queued" else "offer received")
+            if (!record.sending && record.state != TransferState.Offered) step(record, 1, "accepted")
+            if (record.sending && record.chunkSends > 0) step(record, 2, "first piece sent")
+            if (!record.sending && record.validatedCount > 0) step(record, 3, "first piece received")
+            if (!record.state.open) step(record, 4, "ended: ${record.state.name}")
+        }
+    }
+
     /** Reads the stored records only, so it costs little and opens nothing. */
     fun activity(): TransferActivity {
         var sending = 0
@@ -187,6 +218,7 @@ class ChunkedTransfers(
                 record.state.open && !record.pausedByUser && record.peerHold == FlowState.Running &&
                     record.stalledUntil == 0L && now - record.updatedAt < QUIET_LIMIT_MS,
                 record.reason == TransferReason.ByPeer,
+                record.updatedAt,
             )
         }
     }
@@ -375,6 +407,7 @@ class ChunkedTransfers(
                     .map { it.key.context }.distinct()
             }
             val sent = send(open)
+            synchronized(this) { trace() }
             if (sent && clock() >= pausedUntil || more) return 0
             // A paused transfer needs no timer: resuming it, or the peer's word, wakes this up.
             return if (store.all().any { it.state.open && !it.pausedByUser && it.peerHold == FlowState.Running }) {
@@ -422,7 +455,13 @@ class ChunkedTransfers(
     private fun next(contexts: List<String>): CarrierPacket? {
         for (context in contexts) {
             val path = path(context) ?: continue
-            if (!outbound.chargeFileSend()) return null
+            if (!outbound.chargeFileSend() && !(noPiecesToSend() && outbound.chargeFileControl())) {
+                if (clock() - limitedNotedAt >= QUIET_LIMIT_MS) {
+                    limitedNotedAt = clock()
+                    note("waiting for the send limit")
+                }
+                return null
+            }
             val frame = coordinator.poll(context)
             val sealed = frame?.let { sealer.seal(context, FileFrame.encodeTransfer(it)) as? SealResult.Sealed }
             if (sealed == null) {
@@ -434,11 +473,20 @@ class ChunkedTransfers(
         return null
     }
 
+    private fun noPiecesToSend() = store.all().none {
+        it.sending && it.state == TransferState.Active && !it.pausedByUser && it.peerHold == FlowState.Running &&
+            it.chunkSends < it.chunkCount
+    }
+
     /** True when the server took the packet. */
     private suspend fun submit(packet: CarrierPacket): Boolean {
         val result = transport.submit(packet) as? TransportResult.Failed
         if (result == null) {
             taken++
+            synchronized(this) {
+                store.all().filter { it.sending && it.state == TransferState.Offered }
+                    .forEach { step(it, 1, "offer sent") }
+            }
             return true
         }
         refused++

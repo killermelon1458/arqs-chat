@@ -264,6 +264,11 @@ class RoomChatEngine(
     }
 
     /** Also drops, on the next call, what has been quiet or unanswered too long. */
+    /** Where the steps of transfers are written, for Diagnostics. */
+    fun noteTransfers(note: (String) -> Unit) {
+        runtime.transfers.note = note
+    }
+
     suspend fun refreshTransferActivity(): TransferActivity = withContext(io) {
         val stored = runtime.transfers.activity()
         stored.copy(sending = stored.sending + preparing.value).also { activityState.value = it }
@@ -1220,6 +1225,9 @@ class RoomChatEngine(
             connectionDetails = connection.value?.details,
             reconnecting = state.reconnecting,
             unreached = runtime.health.unreached,
+            uploadsFailing = runtime.health.uploadsFailing &&
+                (runtime.somethingWaits() || activityState.value.running),
+            uploadsStuck = runtime.health.uploadsStuck,
             limits = deps.limitStore.load().let { set ->
                 LimitSettings(
                     set.packetBytes?.div(1024)?.toInt(), set.sendsPerWindow,

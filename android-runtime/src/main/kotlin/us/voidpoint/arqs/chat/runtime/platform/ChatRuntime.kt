@@ -447,9 +447,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         if (report != null && report !is PollReport.Processed) transfers.linkFailed()
         if (report is PollReport.Processed) answerWanted = false
         if (report is PollReport.Processed && report.deliveries.isEmpty()) transfers.inboxEmpty()
-        if (report is PollReport.PollFailed && report.failure.unanswered && !report.stuck) health.noAnswer()
         when (report) {
-            is PollReport.PollFailed -> health.failed(
+            is PollReport.PollFailed -> if (report.failure.unanswered && !report.stuck) {
+                health.checkUnanswered("the server check failed: ${report.failure.name}")
+            } else health.failed(
                 RuntimeHealth.Area.Receiving,
                 if (report.stuck) "the inbox is stuck: the server's next packet cannot be read"
                 else "the server check failed: ${report.failure.name}",
@@ -538,6 +539,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         val due = nextDueMs() ?: return@withContext
         deps.scheduler.scheduleIn(maxOf(timing.jobFloorMs, due - deps.clock()))
     }
+
+    /** Whether a message is waiting to leave this device. */
+    fun somethingWaits(): Boolean = chat.outboxDao().runnable(Long.MAX_VALUE, 1).isNotEmpty()
 
     /** The earliest persisted deadline of outbound or cleanup work, or null. Past means now. */
     private fun nextDueMs(): Long? {

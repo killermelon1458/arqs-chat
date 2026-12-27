@@ -10,9 +10,13 @@ class SendShare(private val limits: () -> ServerLimits, private val clock: () ->
     private var cap: Int? = null
     private var changedAt = 0L
 
-    /** Takes one place in the current window; false when the share is used up. */
+    /**
+     * Takes one place in the current window; false when the share is used up. [reserve] places more
+     * are open to the small packets that start and steer a transfer, so that a file just sent does
+     * not hold up the next one. They are not given once the server has asked for less.
+     */
     @Synchronized
-    fun take(): Boolean {
+    fun take(reserve: Int = 0): Boolean {
         val now = clock()
         val server = limits()
         while (sent.isNotEmpty() && sent.first() <= now - server.windowMillis) sent.removeFirst()
@@ -22,7 +26,7 @@ class SendShare(private val limits: () -> ServerLimits, private val clock: () ->
                 changedAt = now
             }
         }
-        if (sent.size >= minOf(server.fileSends, cap ?: server.fileSends)) return false
+        if (sent.size >= (cap?.let { minOf(server.fileSends, it) } ?: (server.fileSends + reserve))) return false
         sent.addLast(now)
         return true
     }

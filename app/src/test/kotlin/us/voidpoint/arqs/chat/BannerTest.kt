@@ -33,4 +33,14 @@ class BannerTest {
         assertEquals(Banner.NoServer, state.tick(3_000, true, true, null))
         assertEquals(Banner.Back, state.tick(4_000, true, false, 7))
     }
+
+    @Test
+    fun sendsThatKeepFailingAreSaidAndGreenWaitsForThem() {
+        val banner = BannerState()
+        assertNull(banner.tick(0, true, false, 1, unsent = true, stuck = true))
+        assertEquals(Banner.NoUpload, banner.tick(3_000, true, false, 2, unsent = true, stuck = true))
+        // Checks are answered, but something still waits to be sent.
+        assertEquals(Banner.NoUpload, banner.tick(4_000, true, false, 3, unsent = true))
+        assertEquals(Banner.Back, banner.tick(5_000, true, false, 4))
+    }
 }

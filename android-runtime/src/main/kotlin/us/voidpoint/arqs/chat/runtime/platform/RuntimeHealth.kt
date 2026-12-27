@@ -41,6 +41,24 @@ class RuntimeHealth(private val times: RetryLedger, private val clock: () -> Lon
 
     fun noAnswer() = changing { unanswered++ }
 
+    /** Sends in a row that got no answer. Only a send that works ends this; receiving may go on. */
+    private var unsent = 0
+    val uploadsFailing: Boolean @Synchronized get() = unsent > 0
+    val uploadsStuck: Boolean @Synchronized get() = unsent >= STUCK_SENDS
+
+    /** A send that got no answer. That is the network's doing, so it is never shown as a fault. */
+    fun sendUnanswered(reason: String) = changing {
+        unanswered++
+        unsent++
+        latest = Fault(Area.Sending, reason, clock())
+    }
+
+    /** A check for messages that got no answer. */
+    fun checkUnanswered(reason: String) = changing {
+        unanswered++
+        latest = Fault(Area.Receiving, reason, clock())
+    }
+
     fun failed(area: Area, reason: String) = changing {
         val fault = Fault(area, reason, clock())
         faults[area] = fault
@@ -54,7 +72,10 @@ class RuntimeHealth(private val times: RetryLedger, private val clock: () -> Lon
     }
 
     fun sent() {
-        changing { unanswered = 0 }
+        changing {
+            unanswered = 0
+            unsent = 0
+        }
         stamp(SENT)
         worked(Area.Sending)
     }
@@ -77,9 +98,9 @@ class RuntimeHealth(private val times: RetryLedger, private val clock: () -> Lon
 
     private inline fun changing(block: () -> Unit) {
         val changed = synchronized(this) {
-            val before = Triple(current()?.area, current()?.reason, unreached)
+            val before = listOf(current()?.area, current()?.reason, unreached, uploadsFailing, uploadsStuck)
             block()
-            before != Triple(current()?.area, current()?.reason, unreached)
+            before != listOf(current()?.area, current()?.reason, unreached, uploadsFailing, uploadsStuck)
         }
         if (changed) onChange()
     }
@@ -88,6 +109,7 @@ class RuntimeHealth(private val times: RetryLedger, private val clock: () -> Lon
         const val SENT = "health:sent"
         const val RECEIVED = "health:received"
         const val STAMP_MS = 5_000L
+        const val STUCK_SENDS = 3
 
         /** Exception types and the first place in this app; messages may hold private data. */
         fun describe(error: Throwable): String {

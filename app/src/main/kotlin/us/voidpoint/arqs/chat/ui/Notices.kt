@@ -145,13 +145,15 @@ fun ConnectionNotice(
                 SystemClock.elapsedRealtime(), network,
                 now.unreached || now.connection == ConnectionProblem.Unreachable,
                 listOfNotNull(now.lastSentAt, now.lastReceivedAt).maxOrNull()?.toEpochMilli(),
+                now.uploadsFailing, now.uploadsStuck,
             )
             delay(500)
         }
     }
     banner?.let { NetworkBanner(it) }
     // What the banner does not cover: the server answers, or the fault is not the network's.
-    if (!network || diagnostics.unreached || diagnostics.reconnecting) return
+    // Never two banners at once.
+    if (banner != null || !network || diagnostics.unreached || diagnostics.reconnecting) return
     val connection = diagnostics.connection
     if (connection != null) {
         val known = diagnostics.connectionDetails?.takeIf { details }

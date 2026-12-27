@@ -41,6 +41,8 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     )
         private set
     var message by mutableStateOf<String?>(null)
+    /** What the current message offers to open, only while it is that message. */
+    var opens by mutableStateOf<Pair<String, () -> Unit>?>(null)
     /** Kept in memory only, so rotation preserves it. */
     /** Kept here so that moving between screens does not restart its waits. */
     val banner = us.voidpoint.arqs.chat.ui.logic.BannerState()

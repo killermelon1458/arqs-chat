@@ -160,7 +160,7 @@ fun SettingsScreen(model: AppViewModel) {
             TextButton(onClick = {
                 copyText(
                     context, "Diagnostics",
-                    diagnosticsReport(diagnostics, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE, TransferLog.lines(context)),
+                    diagnosticsReport(diagnostics, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE, TransferLog.lines(context) + TransferLog.steps(context)),
                 )
             }) { Label("Copy diagnostics") }
             TransferLog.lines(context).lastOrNull()?.let { Text("Last transfer stall: $it") }

@@ -40,7 +40,21 @@ fun rememberFileSaver(model: AppViewModel, conversation: ConversationId): (Messa
                     }
                 }.isSuccess
             }
-            model.message = if (saved) "File saved." else "The file could not be saved. Check the free space."
+            val text = if (saved) "File saved." else "The file could not be saved. Check the free space."
+            model.opens = if (!saved) null else text to {
+                // The saved copy, readable and no more, in whatever app the user picks.
+                val view = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                model.opens = null
+                model.message = try {
+                    context.startActivity(view)
+                    null
+                } catch (_: RuntimeException) {
+                    "No app on this device can open that file."
+                }
+            }
+            model.message = text
         }
     }
     return save@{ message ->

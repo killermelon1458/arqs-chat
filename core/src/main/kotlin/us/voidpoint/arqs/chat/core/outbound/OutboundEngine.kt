@@ -207,6 +207,9 @@ class OutboundEngine(
     /** Takes one place in the file share of the send budget; false when it is used up. */
     fun chargeFileSend(): Boolean = fileShare.take()
 
+    /** As [chargeFileSend] for a device with no pieces to send, so only small packets can follow. */
+    fun chargeFileControl(): Boolean = fileShare.take(serverLimits().sendsPerWindow / 10)
+
     /** Gives back a place taken for something that turned out not to be sent. */
     fun refundFileSend() = fileShare.refund()
 

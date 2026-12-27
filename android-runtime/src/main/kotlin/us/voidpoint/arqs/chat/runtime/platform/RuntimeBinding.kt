@@ -138,8 +138,8 @@ internal class ActiveTransport(private val binding: () -> Binding, private val h
             when (it) {
                 is TransportResult.Ok -> health.sent()
                 is TransportResult.Failed -> {
-                    if (it.kind.unanswered) health.noAnswer()
-                    health.failed(RuntimeHealth.Area.Sending, "the server did not take a packet: " + it.kind.name)
+                    val reason = "the server did not take a packet: " + it.kind.name
+                    if (it.kind.unanswered) health.sendUnanswered(reason) else health.failed(RuntimeHealth.Area.Sending, reason)
                 }
             }
         }

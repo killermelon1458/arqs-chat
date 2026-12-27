@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.runtime.LaunchedEffect
+import us.voidpoint.arqs.chat.TransferService
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,6 +46,8 @@ import us.voidpoint.arqs.chat.ui.logic.*
 
 @Composable
 fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(screen.id) { TransferService.clearEnded(appContext, screen.id.value.toString()) }
     var pages by rememberSaveable { mutableIntStateOf(1) }
     val history by remember(screen.id, pages) { pagedHistory(model.engine, screen.id, pages) }
         .collectAsStateWithLifecycle(History())

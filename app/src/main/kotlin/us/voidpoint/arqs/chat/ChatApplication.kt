@@ -9,7 +9,10 @@ import us.voidpoint.arqs.chat.runtime.platform.ChatRuntimeOwner
 /** Holds the one engine and runtime of the process, shared by the UI and scheduled jobs. */
 class ChatApplication : Application(), ChatRuntimeOwner {
     val engine: RoomChatEngine by lazy {
-        AndroidChatEngine.create(this).also { TransferService.follow(this, it) }
+        AndroidChatEngine.create(this).also {
+            it.noteTransfers { line -> TransferLog.step(this, line) }
+            TransferService.follow(this, it)
+        }
     }
 
     override fun chatRuntime(): ChatRuntime = engine.runtime

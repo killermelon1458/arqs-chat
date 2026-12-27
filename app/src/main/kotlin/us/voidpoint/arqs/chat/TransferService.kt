@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat
 
+import android.os.Bundle
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -47,6 +48,8 @@ object TransferLog {
     private const val LINES = "lines"
     private const val RUNNING = "running"
     private const val KEPT = 30
+    private const val STEPS = "steps"
+    private const val KEPT_STEPS = 80
     private const val FOLLOWED = "followed"
 
     private fun preferences(context: Context) =
@@ -61,6 +64,17 @@ object TransferLog {
 
     fun lines(context: Context): List<String> =
         preferences(context).getString(LINES, null)?.split('\n').orEmpty()
+
+    /** The latest transfer steps with their times, kept apart so that they do not push out stalls. */
+    @Synchronized
+    fun step(context: Context, line: String) {
+        val time = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+        val kept = (steps(context) + "$time $line").takeLast(KEPT_STEPS)
+        preferences(context).edit().putString(STEPS, kept.joinToString("\n")).apply()
+    }
+
+    fun steps(context: Context): List<String> =
+        preferences(context).getString(STEPS, null)?.split('\n').orEmpty()
 
     /** Set while a transfer is being held; still set at the next start if the app was killed. */
     fun running(context: Context, on: Boolean) = preferences(context).edit().putBoolean(RUNNING, on).apply()
@@ -281,13 +295,14 @@ class TransferService : Service() {
         /** Distinct from the message and instant delivery notifications. */
         private const val NOTIFICATION = 3
         private const val TICK_MS = 2_000L
-        private const val LINGER_MS = 15_000L
+        private const val LINGER_MS = 12_000L
         private const val PAUSE = "us.voidpoint.arqs.chat.transfer.PAUSE"
         private const val CANCEL = "us.voidpoint.arqs.chat.transfer.CANCEL"
         private const val CONVERSATION = "conversation"
         private const val MESSAGE = "message"
         private const val ENDED_CHANNEL = "transfer-ended"
         private const val ENDED = 4
+        private const val NEWS_MS = 2 * 60_000L
 
         private fun open(context: Context, conversationId: String?): PendingIntent {
             val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -310,7 +325,9 @@ class TransferService : Service() {
             if (after == before) return
             TransferLog.follow(context, after)
             if (engine.onScreen) return
-            for (item in (before - after).mapNotNull { byId[it] }) {
+            // An end found long afterwards, as after the app was stopped, is old news and is not told.
+            val recent = System.currentTimeMillis() - NEWS_MS
+            for (item in (before - after).mapNotNull { byId[it] }.filter { it.changedAtMs >= recent }) {
                 val what = item.name ?: "A file"
                 val person = item.contact
                 val text = when {
@@ -333,6 +350,7 @@ class TransferService : Service() {
                         .setSmallIcon(android.R.drawable.stat_sys_upload_done)
                         .setContentTitle(text)
                         .setAutoCancel(true)
+                        .addExtras(Bundle().apply { putString(CONVERSATION, item.conversationId) })
                         .setVisibility(Notification.VISIBILITY_PRIVATE)
                         .setPublicVersion(
                             Notification.Builder(context, ENDED_CHANNEL)
@@ -343,6 +361,14 @@ class TransferService : Service() {
                         .build(),
                 )
             }
+        }
+
+        /** The user is looking at this chat, so what was told about its files is read. */
+        fun clearEnded(context: Context, conversationId: String) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.activeNotifications
+                .filter { it.id == ENDED && it.notification.extras.getString(CONVERSATION) == conversationId }
+                .forEach { manager.cancel(it.tag, ENDED) }
         }
 
         /** Call once, when the process's engine is made: starts the service whenever it is needed. */

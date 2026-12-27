@@ -269,6 +269,10 @@ data class Diagnostics(
     val reconnecting: Boolean = false,
     /** The server has stopped answering. */
     val unreached: Boolean = false,
+    /** Sends got no answer, something still waits to be sent, and none has worked since. */
+    val uploadsFailing: Boolean = false,
+    /** Several sends in a row got no answer. */
+    val uploadsStuck: Boolean = false,
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
     /** Why messages are not moving now, or null. */

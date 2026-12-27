@@ -175,7 +175,7 @@ fun AlertDialog(
 
 /** A message from the app. It stays until dismissed, so that it can be read and copied. */
 @Composable
-fun NoticeBar(message: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+fun NoticeBar(message: String, onDismiss: () -> Unit, modifier: Modifier = Modifier, open: (() -> Unit)? = null) {
     Surface(
         modifier.fillMaxWidth().padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite },
         color = MaterialTheme.colorScheme.inverseSurface,
@@ -185,10 +185,9 @@ fun NoticeBar(message: String, onDismiss: () -> Unit, modifier: Modifier = Modif
     ) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(message, Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
-            TextButton(
-                onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
-            ) { Label("Dismiss") }
+            val colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary)
+            open?.let { TextButton(it, colors = colors) { Label("Open") } }
+            TextButton(onDismiss, colors = colors) { Label("Dismiss") }
         }
     }
 }

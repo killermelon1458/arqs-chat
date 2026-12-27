@@ -42,6 +42,8 @@ class TransferCoordinator(
      * what is still missing not simply queued at the server or on its way down.
      */
     private var drained = false
+    /** When pieces arrived lately, and how many. */
+    private val arrivals = ArrayDeque<Pair<Long, Int>>()
 
     /** Runs restore work, removes leftovers and re-sends what a crash may have lost. */
     @Synchronized
@@ -543,6 +545,7 @@ class TransferCoordinator(
         val done = if (record.sending) status.phase == EnginePhase.SentComplete || status.phase == EnginePhase.Confirmed else
             status.phase == EnginePhase.Verified || status.phase == EnginePhase.Confirmed
         val progressed = status.validatedCount > record.validatedCount
+        if (progressed && !record.sending) arrivals.addLast(now() to status.validatedCount - record.validatedCount)
         val reason = if (status.paused) TransferReason.Paused else null
         val next = record.copy(
             chunkCount = status.chunkCount,
@@ -571,8 +574,10 @@ class TransferCoordinator(
             .sortedBy { it.createdAt }
         requested.keys.retainAll(receiving.map { it.key }.toSet())
         if (receiving.isEmpty()) return
-        val total = window()
-        val share = maxOf(1, total / receiving.size)
+        // Only what should arrive within a few seconds is queued at the server, so that a message
+        // sent meanwhile is not stuck behind a long line of pieces. A faster link asks for more.
+        while (arrivals.isNotEmpty() && now() - arrivals.first().first >= QUEUE_MS) arrivals.removeFirst()
+        val paced = minOf(window(), maxOf(MIN_QUEUE, arrivals.sumOf { it.second }))
         for (record in receiving) {
             val status = engine.status(record.key) ?: continue
             if (status.restoring || status.phase != EnginePhase.Receiving && status.phase != EnginePhase.Repairing) continue
@@ -581,6 +586,10 @@ class TransferCoordinator(
             if (asked?.sent == false) continue
             // After a restart or a pause, what was asked for before may still be queued.
             if (asked == null && !drained) continue
+            // Choosing again after silence takes the whole window: a few lost pieces asked for
+            // alone, over and over, would look to the sender like a transfer going nowhere.
+            val total = if (asked == null) window() else paced
+            val share = maxOf(1, total / receiving.size)
             val outstanding = maxOf(0, (asked?.target ?: 0) - status.validatedCount)
             if (outstanding > share / 2) continue
             val others = receiving.filter { it.key != record.key }
@@ -701,6 +710,9 @@ class TransferCoordinator(
         const val FIRST_STALL_MS = 60_000L
         const val MAX_STALL_MS = 3_600_000L
         const val REFUSALS_PER_MINUTE = 10
+        /** How far ahead of the link pieces are asked for. */
+        const val QUEUE_MS = 3_000L
+        const val MIN_QUEUE = 4
         const val FIRST_BACKOFF_MS = 30_000L
         const val AFTER_CHANGE_MS = 10_000L
         const val MAX_BACKOFF_MS = 3_600_000L
