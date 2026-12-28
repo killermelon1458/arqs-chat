@@ -285,7 +285,10 @@ fun BubbleBody(
         )
     }
     val reply: (@Composable () -> Unit)? = message.reply?.let { { Quote(it, quoted, onJump, onMenu != null, hold) } }
-    if (photo != null) {
+    // A stored video with a picture of its own stands without a bubble, as a photo does; its name is
+    // in its menu and Info.
+    val still = video?.takeIf { message.attachment != null && it.frame != null }
+    if (photo != null || still != null) {
         Column(horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
             reply?.let {
                 Surface(color = bubbleColor(outgoing, highlighted), shape = MaterialTheme.shapes.large) {
@@ -293,13 +296,17 @@ fun BubbleBody(
                 }
                 Spacer(Modifier.height(2.dp))
             }
-            val ratio = photo.width.toFloat() / photo.height
-            val width = minOf(PHOTO_WIDTH, PHOTO_HEIGHT * ratio)
-            Image(
-                photo, (if (outgoing) "Your photo" else "Received photo"),
-                Modifier.width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.large).then(press),
-                contentScale = ContentScale.Crop,
-            )
+            if (photo != null) {
+                val ratio = photo.width.toFloat() / photo.height
+                val width = minOf(PHOTO_WIDTH, PHOTO_HEIGHT * ratio)
+                Image(
+                    photo, (if (outgoing) "Your photo" else "Received photo"),
+                    Modifier.width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.large).then(press),
+                    contentScale = ContentScale.Crop,
+                )
+            } else if (still != null) {
+                VideoStill(still, message.attachment!!.name, press)
+            }
         }
         return
     }
@@ -307,10 +314,8 @@ fun BubbleBody(
         Column(press.padding(horizontal = 12.dp, vertical = 8.dp)) {
             reply?.invoke()
             val attachment = message.attachment
-            if (attachment != null && video != null) VideoStill(video, attachment.name)
-            // A stored video with a picture of its own reads as one; the name is in its menu and Info.
-            if (attachment != null && video?.frame != null) Unit
-            else if (attachment != null) {
+            if (attachment != null && video != null) VideoStill(video, attachment.name, Modifier.padding(bottom = 6.dp))
+            if (attachment != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null)
                     Column {
@@ -327,12 +332,12 @@ fun BubbleBody(
 
 /** The still of a video with its length; a dark ground when the file gives no picture. */
 @Composable
-private fun VideoStill(video: VideoPreview, name: String) {
+private fun VideoStill(video: VideoPreview, name: String, modifier: Modifier) {
     val frame = video.frame
     val ratio = frame?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
     val width = minOf(PHOTO_WIDTH, PHOTO_HEIGHT * ratio)
     Box(
-        Modifier.padding(bottom = 6.dp).width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.medium)
+        modifier.width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.large)
             .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {

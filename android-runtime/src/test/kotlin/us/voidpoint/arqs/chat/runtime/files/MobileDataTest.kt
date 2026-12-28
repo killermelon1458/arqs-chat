@@ -5,6 +5,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -83,6 +84,18 @@ class MobileDataTest {
         bob.metered = false
         rounds()
         assertEquals("Done", bob.state(id))
+    }
+
+    @Test
+    fun theLocalCheckNoticesWifiThatNoCallbackReported() = runBlocking {
+        pair()
+        bob.metered = true
+        send(3_000_000)
+        rounds(10)
+        assertFalse(bob.runtime.missedWifi())
+        bob.metered = false
+        assertTrue(bob.runtime.missedWifi())
+        assertFalse("told once", bob.runtime.missedWifi())
     }
 
     @Test

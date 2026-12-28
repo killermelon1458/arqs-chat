@@ -108,6 +108,7 @@ private data class Local(
  * call [start] once. Construction does no I/O. Nothing here logs.
  */
 private const val SETTLE_MS = 15_000L
+private const val WIFI_CHECK_MS = 30_000L
 
 class RoomChatEngine(
     private val deps: RuntimeDependencies,
@@ -192,6 +193,7 @@ class RoomChatEngine(
             launch { chat.changes("pairing_session").conflate().collect { isolated { refreshPairings() } } }
             launch { chat.changes("quarantine").conflate().collect { isolated { refreshLosses() } } }
             launch { retryEnrollmentWhileUnconnected() }
+            launch { lookForMissedWifi() }
             isolated { enrollIfNeeded(explicit = false) }
         }
     }
@@ -217,6 +219,13 @@ class RoomChatEngine(
             isolated { enrollIfNeeded(explicit = false) }
             delay(SETTLE_MS)
             local.update { it.copy(reconnecting = false) }
+        }
+    }
+
+    private suspend fun lookForMissedWifi() {
+        while (true) {
+            delay(WIFI_CHECK_MS)
+            isolated { if (runtime.missedWifi()) networkChanged() }
         }
     }
 

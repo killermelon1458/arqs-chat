@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.ui
 
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.view.SurfaceView
@@ -18,6 +20,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -108,6 +113,41 @@ private fun newPlayer(context: android.content.Context, file: File, shows: Playi
     return player
 }
 
+private const val CONTROLS_MS = 5_000L
+
+/** A media session for this player alone. [wanted] hears what a button asked for. */
+private fun mediaButtons(context: android.content.Context, player: ExoPlayer, wanted: (Boolean) -> Unit): MediaSession {
+    val session = MediaSession(context, "video")
+    fun report() = session.setPlaybackState(
+        PlaybackState.Builder()
+            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE)
+            .setState(
+                if (player.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                player.currentPosition, 1f,
+            ).build(),
+    )
+    session.setCallback(object : MediaSession.Callback() {
+        override fun onPlay() {
+            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+            wanted(true)
+            player.play()
+        }
+
+        override fun onPause() {
+            wanted(false)
+            player.pause()
+        }
+    })
+    player.addListener(object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            report()
+        }
+    })
+    report()
+    session.isActive = true
+    return session
+}
+
 /** A full screen player. Back closes it, and leaving the screen releases the player. */
 @Composable
 fun VideoViewer(
@@ -134,7 +174,9 @@ fun VideoViewer(
         val exploring = rememberTouchExploration()
         val trouble = if (missing) "This file is no longer stored here."
         else videoTrouble(shows.failed, shows.pictureUnplayable, shows.soundUnplayable)
-        val visible = shown || exploring || !shows.playing || missing || shows.failed
+        // A finger on the controls, or selected text in them, keeps them up.
+        var held by remember { mutableStateOf(false) }
+        val visible = shown || held || exploring || missing || shows.failed
 
         val owner = LocalLifecycleOwner.current
         var started by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
@@ -159,12 +201,15 @@ fun VideoViewer(
                 made?.playWhenReady = wanted
                 made?.prepare()
                 player = made
+                // Headphone and Bluetooth buttons reach the player through this while it is open.
+                val session = made?.let { mediaButtons(context, it) { play -> wanted = play } }
                 onDispose {
                     made?.let {
                         position = it.currentPosition
                         wanted = wanted && it.playWhenReady
                         it.release()
                     }
+                    session?.release()
                     player = null
                     shows.playing = false
                 }
@@ -179,9 +224,10 @@ fun VideoViewer(
                 delay(250)
             }
         }
-        LaunchedEffect(shown, shows.playing, exploring) {
-            if (shown && shows.playing && !exploring) {
-                delay(3_000)
+        // Every press of a control starts the time again.
+        LaunchedEffect(shown, held, exploring, shows.playing) {
+            if (shown && !held && !exploring) {
+                delay(CONTROLS_MS)
                 shown = false
             }
         }
@@ -217,6 +263,10 @@ fun VideoViewer(
             shows.playing, shows.position, shows.duration, shows.seekable && !shows.failed,
             blocked = missing || shows.failed,
             onTap = { shown = !visible },
+            onHeld = {
+                if (held && !it) shown = true
+                held = it
+            },
             onPlayPause = {
                 player?.let {
                     wanted = !it.playWhenReady || it.playbackState == Player.STATE_ENDED
@@ -250,6 +300,13 @@ fun VideoViewer(
     }
 }
 
+/** Reports whether a finger is on this, without taking the touch from what is inside. */
+private fun Modifier.touching(changed: (Boolean) -> Unit) = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) changed(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed })
+    }
+}
+
 /** The controls lie on top of the picture, so that showing or hiding them does not move it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -269,15 +326,30 @@ fun VideoScreen(
     onOpenElsewhere: () -> Unit,
     actions: PhotoActions,
     onClose: () -> Unit,
+    onHeld: (Boolean) -> Unit = {},
     picture: @Composable () -> Unit,
 ) {
     val tap by rememberUpdatedState(onTap)
+    val focus = LocalFocusManager.current
+    // Selecting text gives its container the focus.
+    var topFocus by remember { mutableStateOf(false) }
+    var bottomFocus by remember { mutableStateOf(false) }
+    var topTouch by remember { mutableStateOf(false) }
+    var bottomTouch by remember { mutableStateOf(false) }
+    val selecting = controls && (topFocus || bottomFocus)
+    val held = selecting || controls && (topTouch || bottomTouch)
+    val report by rememberUpdatedState(onHeld)
+    LaunchedEffect(held) { report(held) }
+    val selected by rememberUpdatedState(selecting)
     val scrim = Color.Black.copy(alpha = 0.65f)
     val insets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
     var dragged by remember { mutableStateOf<Float?>(null) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
-            Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tap() } },
+            // A tap beside selected text lets it go, as elsewhere, before it does anything else.
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                detectTapGestures { if (selected) focus.clearFocus() else tap() }
+            },
             contentAlignment = Alignment.Center,
         ) { picture() }
         // What still plays is left in view; only its trouble is named, under the title.
@@ -303,6 +375,7 @@ fun VideoScreen(
         if (!controls) return@Box
         Row(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().background(scrim)
+                .onFocusChanged { topFocus = it.hasFocus }.touching { topTouch = it }
                 .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -315,6 +388,7 @@ fun VideoScreen(
         }
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(scrim)
+                .onFocusChanged { bottomFocus = it.hasFocus }.touching { bottomTouch = it }
                 .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
         ) {
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {

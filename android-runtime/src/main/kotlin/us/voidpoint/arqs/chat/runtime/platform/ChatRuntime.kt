@@ -434,6 +434,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
      * the old network end, and transfers ask again for what they lack. Blocking.
      */
     fun networkChanged() {
+        seenMetered = deps.metered()
         answerWanted = true
         transports.reconnect()
         if (ready()) {
@@ -444,6 +445,19 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     }
 
     @Volatile private var answerWanted = false
+    @Volatile private var seenMetered = deps.metered()
+
+    /**
+     * A local check, sending nothing, for a change to Wi-Fi that Android's callbacks did not report.
+     * True once, when something waits for Wi-Fi and the network has stopped being mobile data since
+     * it was last looked at.
+     */
+    fun missedWifi(): Boolean {
+        val mobile = deps.metered()
+        val was = seenMetered
+        seenMetered = mobile
+        return was && !mobile && wantsWifi()
+    }
 
     /** Submits what is due. Without a usable enrollment nothing is attempted or counted. */
     suspend fun drain() = withContext(deps.io) {
