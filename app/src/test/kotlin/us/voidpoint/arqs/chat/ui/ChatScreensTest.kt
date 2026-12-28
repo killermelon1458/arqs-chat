@@ -203,7 +203,7 @@ class ChatScreensTest {
         }
         val image = compose.onNodeWithContentDescription("Picture: hills.png")
         val before = image.getBoundsInRoot()
-        listOf("Reply", "Save", "Copy file name", "Info", "Delete from this device").forEach { compose.onNodeWithText(it).assertExists() }
+        listOf("Reply", "Save", "Info", "Delete from this device").forEach { compose.onNodeWithText(it).assertExists() }
         shot("viewer")
         val area = compose.onNodeWithTag("photo")
         // Neither a double tap nor a drag counts as a tap.

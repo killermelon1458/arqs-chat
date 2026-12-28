@@ -319,7 +319,7 @@ fun BubbleBody(
                     }
                 }
             } else {
-                MessageText(message, selectable = onMenu != null)
+                MessageText(message, inChat = onMenu != null)
             }
         }
     }
@@ -354,7 +354,7 @@ private fun VideoStill(video: VideoPreview, name: String) {
 }
 
 @Composable
-private fun MessageText(message: Message, selectable: Boolean) {
+private fun MessageText(message: Message, inChat: Boolean) {
     val outgoing = message.direction == Direction.Outgoing
     val selected = LocalSelectedText.current
     val uri = LocalUriHandler.current
@@ -365,7 +365,7 @@ private fun MessageText(message: Message, selectable: Boolean) {
     val shown = buildAnnotatedString {
         append(message.text)
         links.forEach { link ->
-            if (selectable) addLink(
+            if (inChat) addLink(
                 LinkAnnotation.Url(link.url, linkStyle) { if (!held[0]) runCatching { uri.openUri(link.url) } },
                 link.start, link.end,
             )
@@ -376,10 +376,8 @@ private fun MessageText(message: Message, selectable: Boolean) {
     val described = if (links.isNotEmpty()) Modifier else Modifier.semantics {
         contentDescription = (if (outgoing) "You: " else "Received: ") + message.text
     }
-    if (!selectable) {
-        Label(shown, described)
-        return
-    }
+    // The copy beside an open menu can be selected too; its links are not live, and its selection is
+    // its own window's.
     OwnSelection(
         Modifier.pointerInput(Unit) {
             awaitEachGesture {
@@ -393,7 +391,8 @@ private fun MessageText(message: Message, selectable: Boolean) {
                 } while (!held[0] && event.changes.any { it.pressed })
             }
         }.onFocusChanged {
-            if (it.hasFocus) selected.value = message.id
+            if (!inChat) Unit
+            else if (it.hasFocus) selected.value = message.id
             else if (selected.value == message.id) selected.value = null
         },
     ) { Label(shown, described) }

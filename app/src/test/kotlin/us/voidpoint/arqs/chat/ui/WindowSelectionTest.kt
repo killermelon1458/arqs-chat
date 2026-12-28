@@ -3,6 +3,13 @@ package us.voidpoint.arqs.chat.ui
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.unit.IntRect
+import java.time.Instant
+import java.util.UUID
+import us.voidpoint.arqs.chat.contract.Direction
+import us.voidpoint.arqs.chat.contract.Message
+import us.voidpoint.arqs.chat.contract.MessageId
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import org.junit.Assert.assertEquals
@@ -38,6 +45,21 @@ class WindowSelectionTest {
         }
         hold("Popup")
         rule.onNodeWithText("Popup").assertExists()
+    }
+
+    @Test fun holdingAMessageBesideItsMenuSelectsAndKeepsTheMenu() {
+        var closed = false
+        val message = Message(
+            MessageId(UUID.randomUUID()), Direction.Incoming, "Beside", 1, Instant.EPOCH, null, null, null, false,
+        )
+        rule.setContent {
+            MessageMenu(IntRect(0, 0, 200, 60), false, emptyList(), { closed = true }) {
+                BubbleBody(message, false, null, null, {}, null, {})
+            }
+        }
+        rule.onNodeWithContentDescription("Received: Beside").performTouchInput { longClick() }
+        rule.waitForIdle()
+        assertEquals(false, closed)
     }
 
     @Test fun holdingTextInAViewerOpensItsMenu() {

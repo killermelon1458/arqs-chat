@@ -1,7 +1,5 @@
 package us.voidpoint.arqs.chat.ui
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,6 +7,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -78,9 +82,12 @@ fun MessageMenuContent(
 ) {
     val view = LocalView.current
     val first = remember { FocusRequester() }
+    val close by rememberUpdatedState(onDismiss)
     Layout(
         modifier = Modifier.fillMaxSize()
-            .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close menu", onClick = onDismiss),
+            // A tap outside the actions closes. Letting go after a hold, which selects text, does not.
+            .pointerInput(Unit) { detectTapGestures(onLongPress = {}, onTap = { close() }) }
+            .semantics { onClick("Close menu") { close(); true } },
         content = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
