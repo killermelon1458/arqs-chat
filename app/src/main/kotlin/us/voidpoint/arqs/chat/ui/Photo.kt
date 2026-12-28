@@ -39,7 +39,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -87,7 +86,7 @@ fun PhotoViewer(
     val full by produceState<ImageBitmap?>(null, messageKey(message)) {
         value = model.engine.fileBytes(conversation, message.id, message.direction)?.let { decodeImage(it, 4096) }
     }
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Window(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var shown by rememberSaveable { mutableStateOf(true) }
         val exploring = rememberTouchExploration()
         val visible = shown || exploring

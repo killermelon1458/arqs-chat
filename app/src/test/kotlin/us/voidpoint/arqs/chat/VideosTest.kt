@@ -1,6 +1,8 @@
 package us.voidpoint.arqs.chat
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -11,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +24,7 @@ import org.robolectric.annotation.Config
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.OpenFileProvider
 import us.voidpoint.arqs.chat.ui.readVideoPreview
+import us.voidpoint.arqs.chat.ui.firstLit
 import us.voidpoint.arqs.chat.ui.logic.*
 
 @RunWith(RobolectricTestRunner::class)
@@ -60,6 +64,18 @@ class VideosTest {
     fun aDamagedFileGivesNoPictureAndNoCrash() = runBlocking {
         val file = File.createTempFile("broken", ".mp4").apply { writeText("not a video"); deleteOnExit() }
         assertNull(readVideoPreview(file).frame)
+    }
+
+    @Test
+    fun aBlackOpeningIsPassedOverForALaterPicture() {
+        fun picture(colour: Int) = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(colour) }
+        val black = picture(Color.BLACK)
+        val red = picture(Color.RED)
+        val asked = mutableListOf<Long>()
+        assertSame(red, firstLit(10_000) { asked += it; if (it < 2_000_000) black else red })
+        assertEquals(listOf(-1L, 1_000_000L, 2_500_000L), asked)
+        assertNull(firstLit(10_000) { black })
+        assertSame(red, firstLit(null) { red })
     }
 
     @Test

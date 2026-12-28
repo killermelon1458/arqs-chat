@@ -46,6 +46,16 @@ class CopyableTextTest {
         )
     }
 
+    /** A window made without them would use the text menu of the window behind, and crash. */
+    @Test fun everyWindowIsMadeByWindowOrAlertDialog() {
+        val bare = Regex("""import androidx\.compose\.ui\.window\.(Dialog|Popup)$|material3\.AlertDialog\b|material3\.\*[\s\S]*ModalBottomSheet\(""", RegexOption.MULTILINE)
+        assertEquals(
+            emptyList<String>(),
+            File("src/main/kotlin").walk().filter { it.extension == "kt" && it.name != "Copyable.kt" }
+                .filter { bare.containsMatchIn(it.readText()) }.map { it.name }.toList(),
+        )
+    }
+
     /** The line numbers of Label calls outside the places that may use it. */
     private fun strayLabels(source: String): List<Int> {
         fun end(from: Int, open: Char, close: Char): Int {

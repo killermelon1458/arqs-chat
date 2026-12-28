@@ -40,18 +40,18 @@ private fun preview(file: File): VideoPreview {
         val height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) ?: 0
         if (width in 1..MOST_SIDE && height in 1..MOST_SIDE) {
             val scale = minOf(1f, PREVIEW_SIDE.toFloat() / maxOf(width, height))
-            val still = if (Build.VERSION.SDK_INT >= 27) {
+            fun at(timeUs: Long): Bitmap? = if (Build.VERSION.SDK_INT >= 27) {
                 reader.getScaledFrameAtTime(
-                    -1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                     maxOf(1, (width * scale).toInt()), maxOf(1, (height * scale).toInt()),
                 )
             } else {
-                reader.frameAtTime?.let {
+                reader.getFrameAtTime(timeUs)?.let {
                     val by = minOf(1f, PREVIEW_SIDE.toFloat() / maxOf(it.width, it.height))
                     Bitmap.createScaledBitmap(it, maxOf(1, (it.width * by).toInt()), maxOf(1, (it.height * by).toInt()), true)
                 }
             }
-            frame = still?.asImageBitmap()
+            frame = firstLit(duration, ::at)?.asImageBitmap()
         }
     } catch (_: Throwable) {
         // A damaged or unknown file, running out of memory included: there is just no picture.
@@ -59,6 +59,25 @@ private fun preview(file: File): VideoPreview {
         runCatching { reader.release() }
     }
     return VideoPreview(frame, duration)
+}
+
+/**
+ * The opening picture, or when that is nearly black one from further in. Null when every one tried
+ * is, which shows the name instead.
+ */
+fun firstLit(durationMs: Long?, frameAt: (timeUs: Long) -> Bitmap?): Bitmap? {
+    val later = durationMs?.let { length -> listOf(10, 25, 50).map { length * 1000 * it / 100 } }.orEmpty()
+    return (listOf(-1L) + later).firstNotNullOfOrNull { time -> frameAt(time)?.takeUnless(::nearlyBlack) }
+}
+
+private fun nearlyBlack(picture: Bitmap): Boolean {
+    var lit = 0
+    for (column in 0 until 16) for (row in 0 until 16) {
+        val colour = picture.getPixel(column * picture.width / 16, row * picture.height / 16)
+        if (maxOf(colour shr 16 and 255, colour shr 8 and 255, colour and 255) > 40) lit++
+    }
+    // Fewer than one point in fifty stands out from black.
+    return lit * 50 < 256
 }
 
 /** The preview of a message's video, or null when there is nothing to play yet. */

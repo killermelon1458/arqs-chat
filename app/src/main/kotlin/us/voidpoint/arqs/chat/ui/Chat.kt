@@ -271,6 +271,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 message, gate.live,
                 onReply = { model.edit(screen.id, composer.text, message.id) },
                 onCopy = { copyText(context, "Message", message.text) },
+                onCopyName = { message.attachment?.let { copyText(context, "File name", it.name) } },
                 onSave = { save(message) },
                 onInfo = { info = key },
                 onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },

@@ -307,8 +307,10 @@ fun BubbleBody(
         Column(press.padding(horizontal = 12.dp, vertical = 8.dp)) {
             reply?.invoke()
             val attachment = message.attachment
-            if (attachment != null && video != null) VideoStill(video)
-            if (attachment != null) {
+            if (attachment != null && video != null) VideoStill(video, attachment.name)
+            // A stored video with a picture of its own reads as one; the name is in its menu and Info.
+            if (attachment != null && video?.frame != null) Unit
+            else if (attachment != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null)
                     Column {
@@ -325,7 +327,7 @@ fun BubbleBody(
 
 /** The still of a video with its length; a dark ground when the file gives no picture. */
 @Composable
-private fun VideoStill(video: VideoPreview) {
+private fun VideoStill(video: VideoPreview, name: String) {
     val frame = video.frame
     val ratio = frame?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
     val width = minOf(PHOTO_WIDTH, PHOTO_HEIGHT * ratio)
@@ -336,7 +338,7 @@ private fun VideoStill(video: VideoPreview) {
     ) {
         if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Icon(
-            Icons.Default.PlayArrow, "Play video",
+            Icons.Default.PlayArrow, "Play video, $name",
             Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(8.dp),
             tint = Color.White,
         )

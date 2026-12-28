@@ -13,7 +13,10 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.runtime.*
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuDropdownProvider
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
@@ -27,6 +30,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 /*
  * The two ways to put words on screen; CopyableTextTest enforces it. [Text] can be selected and
@@ -158,6 +163,33 @@ private fun Unselected(content: @Composable () -> Unit) {
     if (LocalInSelection.current) DisableSelection(content) else content()
 }
 
+/** A full screen or floating window of its own. */
+@Composable
+fun Window(
+    onDismissRequest: () -> Unit,
+    properties: DialogProperties = DialogProperties(),
+    content: @Composable () -> Unit,
+) = Dialog(onDismissRequest, properties) {
+    OwnTextMenu {
+        // Nor may its text join the selection of the window behind, for the same reason.
+        DisableSelection {
+            CompositionLocalProvider(LocalInSelection provides false, LocalOwnSelection provides {}, content = content)
+        }
+    }
+}
+
+/**
+ * Every window needs a text menu of its own. What is composed in a new window would otherwise use the
+ * one of the window behind, which cannot place itself by text in another window and crashes the app.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OwnTextMenu(content: @Composable () -> Unit) = CompositionLocalProvider(
+    LocalTextContextMenuToolbarProvider provides null,
+    LocalTextContextMenuDropdownProvider provides null,
+    content = content,
+)
+
 /** A dialog is its own window, so it has its own selection. */
 @Composable
 fun AlertDialog(
@@ -169,8 +201,8 @@ fun AlertDialog(
     text: @Composable (() -> Unit)? = null,
 ) = androidx.compose.material3.AlertDialog(
     onDismissRequest, confirmButton, modifier, dismissButton,
-    title = title?.let { { Selectable { it() } } },
-    text = text?.let { { Selectable { it() } } },
+    title = title?.let { { OwnTextMenu { Selectable { it() } } } },
+    text = text?.let { { OwnTextMenu { Selectable { it() } } } },
 )
 
 /** A message from the app. It stays until dismissed, so that it can be read and copied. */

@@ -17,7 +17,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -39,10 +38,12 @@ fun messageActions(
     onCancelSending: () -> Unit,
     onDelete: () -> Unit,
     onResend: () -> Unit = {},
+    onCopyName: () -> Unit = {},
 ): List<MessageAction> = buildList {
     add(MessageAction("Reply", run = onReply))
     if (message.attachment == null) add(MessageAction("Copy", run = onCopy))
     if (message.attachment?.available == true) add(MessageAction("Save", run = onSave))
+    if (message.attachment != null) add(MessageAction("Copy file name", run = onCopyName))
     add(MessageAction("Info", run = onInfo))
     if (message.direction == Direction.Outgoing && message.retryable) add(MessageAction("Retry", sendAllowed, onRetry))
     if (message.unconfirmed) add(MessageAction("Send again", sendAllowed, onResend))
@@ -62,7 +63,7 @@ fun MessageMenu(
     onDismiss: () -> Unit,
     bubble: @Composable () -> Unit,
 ) {
-    Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
+    Window(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         MessageMenuContent(anchor, outgoing, actions, onDismiss, bubble)
     }
 }
