@@ -48,6 +48,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Read-only, and only through a grant for one file the user chose to open elsewhere. -->
+        <provider
+            android:name=".ui.OpenFileProvider"
+            android:authorities="${applicationId}.open"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <service
             android:name=".InstantDeliveryService"
             android:exported="false"

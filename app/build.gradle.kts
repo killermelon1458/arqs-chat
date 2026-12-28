@@ -53,6 +53,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // Plays videos from the app's own files; the core player only, with our own controls.
+    implementation("androidx.media3:media3-exoplayer:1.10.1")
     // QR display and scanning (ZXing only, no Google Play services).
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 

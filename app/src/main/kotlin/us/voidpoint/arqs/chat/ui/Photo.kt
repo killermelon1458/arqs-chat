@@ -112,7 +112,7 @@ fun PhotoViewer(
 
 /** Whether a screen reader is exploring by touch; the controls then stay. */
 @Composable
-private fun rememberTouchExploration(): Boolean {
+internal fun rememberTouchExploration(): Boolean {
     val context = LocalContext.current
     val manager = remember { context.getSystemService(AccessibilityManager::class.java) }
     var exploring by remember { mutableStateOf(manager.isTouchExplorationEnabled) }
@@ -208,7 +208,7 @@ fun PhotoViewerContent(
 }
 
 @Composable
-private fun RowScope.Control(label: String, icon: ImageVector, onClick: () -> Unit) {
+internal fun RowScope.Control(label: String, icon: ImageVector, onClick: () -> Unit) {
     Column(
         Modifier.weight(1f).clickable(role = Role.Button, onClick = onClick).heightIn(min = 56.dp).padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

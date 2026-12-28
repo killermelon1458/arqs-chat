@@ -1,5 +1,9 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.background
 import us.voidpoint.arqs.chat.contract.TransferHold
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +100,7 @@ fun MessageBubble(
     avatar: AvatarRef? = null,
     name: String = "",
     photo: ImageBitmap? = null,
+    video: VideoPreview? = null,
     quoted: Quoted? = null,
     onOpenPhoto: () -> Unit = {},
     onDownload: () -> Unit = {},
@@ -131,7 +136,7 @@ fun MessageBubble(
             }
             if (!outgoing && picture != PictureSlot.None) beside()
             Box(Modifier.weight(1f, fill = false)) {
-                BubbleBody(message, highlighted, photo, quoted, onJump, onMenu, onOpenPhoto)
+                BubbleBody(message, highlighted, photo, quoted, onJump, onMenu, onOpenPhoto, video)
             }
             if (outgoing && picture != PictureSlot.None) beside()
         }
@@ -226,6 +231,7 @@ fun BubbleBody(
     onJump: (MessageId) -> Unit,
     onMenu: ((IntRect) -> Unit)?,
     onOpenPhoto: () -> Unit,
+    video: VideoPreview? = null,
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val haptic = LocalHapticFeedback.current
@@ -248,7 +254,7 @@ fun BubbleBody(
     val text = message.attachment == null
     fun menuKey(event: KeyEvent): Boolean {
         val pressed = event.key == Key.Menu || (event.isShiftPressed && event.key == Key.F10) ||
-            (photo == null && (event.key == Key.Enter || event.key == Key.DirectionCenter))
+            (photo == null && video == null && (event.key == Key.Enter || event.key == Key.DirectionCenter))
         if (pressed && event.type == KeyEventType.KeyUp) open()
         return pressed
     }
@@ -270,10 +276,10 @@ fun BubbleBody(
                 onClick(label = actionsLabel(message)) { open(); true }
             }
         else -> placed.combinedClickable(
-            onClickLabel = if (photo != null) "Open photo" else null,
+            onClickLabel = if (photo != null) "Open photo" else if (video != null) "Play video" else null,
             onLongClickLabel = actionsLabel(message),
             onLongClick = hold,
-            onClick = { if (photo != null) onOpenPhoto() },
+            onClick = { if (photo != null || video != null) onOpenPhoto() },
         )
     }
     val reply: (@Composable () -> Unit)? = message.reply?.let { { Quote(it, quoted, onJump, onMenu != null, hold) } }
@@ -299,6 +305,7 @@ fun BubbleBody(
         Column(press.padding(horizontal = 12.dp, vertical = 8.dp)) {
             reply?.invoke()
             val attachment = message.attachment
+            if (attachment != null && video != null) VideoStill(video)
             if (attachment != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null)
@@ -310,6 +317,34 @@ fun BubbleBody(
             } else {
                 MessageText(message, selectable = onMenu != null)
             }
+        }
+    }
+}
+
+/** The still of a video with its length; a dark ground when the file gives no picture. */
+@Composable
+private fun VideoStill(video: VideoPreview) {
+    val frame = video.frame
+    val ratio = frame?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
+    val width = minOf(PHOTO_WIDTH, PHOTO_HEIGHT * ratio)
+    Box(
+        Modifier.padding(bottom = 6.dp).width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.medium)
+            .background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Icon(
+            Icons.Default.PlayArrow, "Play video",
+            Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(8.dp),
+            tint = Color.White,
+        )
+        video.durationMs?.let {
+            Text(
+                formatDuration(it),
+                Modifier.align(Alignment.BottomEnd).padding(6.dp).background(Color.Black.copy(alpha = 0.6f))
+                    .padding(horizontal = 4.dp),
+                color = Color.White, style = MaterialTheme.typography.labelSmall,
+            )
         }
     }
 }

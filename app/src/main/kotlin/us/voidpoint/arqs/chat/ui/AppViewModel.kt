@@ -54,6 +54,9 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     val photos = LoadCache<PhotoKey, ImageBitmap>(12) { key ->
         engine.fileBytes(key.conversation, key.message, key.direction)?.let { decodeImage(it, 1024) }
     }
+    val videos = LoadCache<PhotoKey, VideoPreview>(24) { key ->
+        engine.file(key.conversation, key.message, key.direction)?.let { readVideoPreview(it) }
+    }
     val screen get() = stack.last()
 
     private val composers = mutableMapOf<ConversationId, Composer>()

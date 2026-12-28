@@ -215,6 +215,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     onJump = { jumpTo = it.value.toString() },
                                     onMenu = { held = key to it },
                                     photo = rememberPhoto(model, screen.id, message),
+                                    video = rememberVideo(model, screen.id, message),
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
                                     onOpenPhoto = { viewing = key },
                                     onDownload = {
@@ -275,12 +276,16 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
             BubbleBody(
                 message, false, rememberPhoto(model, screen.id, message),
                 quotedPhoto(model, screen.id, shown.messages, message), {}, null, {},
+                video = rememberVideo(model, screen.id, message),
             )
         }
     }
     find(info)?.let { MessageInfoDialog(it) { info = null } }
     find(viewing)?.let { message ->
-        PhotoViewer(
+        val viewer: @Composable (AppViewModel, ConversationId, Message, PhotoActions, () -> Unit) -> Unit =
+            if (canPlay(message)) { m, c, shownMessage, actions, close -> VideoViewer(m, c, shownMessage, actions, close) }
+            else { m, c, shownMessage, actions, close -> PhotoViewer(m, c, shownMessage, actions, close) }
+        viewer(
             model, screen.id, message,
             PhotoActions(
                 onReply = { viewing = null; model.edit(screen.id, composer.text, message.id) },
