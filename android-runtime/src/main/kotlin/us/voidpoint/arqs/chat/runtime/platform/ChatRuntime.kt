@@ -328,6 +328,18 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     // Work
 
     /** Recovery, cleanup, publication, route checks, deferred reprocessing and notifications. */
+    private fun advertiseFeatures() {
+        val features = deps.features.joinToString(",")
+        if (deps.downloads.advertised == features) return
+        chat.inTransaction {
+            val dao = chat.installationDao()
+            dao.installation()?.let {
+                dao.updateInstallation(it.copy(displayNameRevision = it.displayNameRevision + 1))
+            }
+        }
+        deps.downloads.advertised = features
+    }
+
     suspend fun maintain(): MaintenanceReport? = withContext(deps.io) {
         maintaining.withLock {
             maintenanceRequested = false
@@ -347,6 +359,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(Unit) { lifecycleEngine.recover() }
             step(0) { lifecycleEngine.runCleanup() }
             val allowed = step(false) { pendingRoutesGivenUp() }
+            // A new own revision makes the profile, which names the features, go to every contact again.
+            step(Unit) { advertiseFeatures() }
             // Approved identities get their contact before routes or deferred input need it.
             val recovery = step(null) { current.coordinator.publishRecovered() }
             recovery?.let { publication = it }

@@ -22,6 +22,8 @@ interface DownloadStore {
     /** Whether the other device was last told that this send waits for Wi-Fi. */
     fun announced(message: String): Boolean
     fun setAnnounced(message: String, waiting: Boolean)
+    /** The features contacts were last told this app has, so that an update tells them again. */
+    var advertised: String?
 
     fun limits(conversation: String): DownloadLimits = chats()[conversation] ?: global()
 }
@@ -34,6 +36,7 @@ class MemoryDownloadStore(private var all: DownloadLimits = DownloadLimits(Downl
     private val confirmed = HashSet<String>()
     private val waiting = HashSet<String>()
     private val announced = HashSet<String>()
+    override var advertised: String? = null
 
     @Synchronized override fun global() = all
     @Synchronized override fun chats(): Map<String, DownloadLimits> = HashMap(own)
@@ -83,6 +86,10 @@ class PreferenceDownloadStore(context: Context) : DownloadStore {
     override fun confirmed(message: String) = preferences.contains(CONFIRMED + message)
     override fun markAutomatic(message: String) = preferences.edit().putBoolean(AUTOMATIC + message, true).apply()
     override fun markConfirmed(message: String) = preferences.edit().putBoolean(CONFIRMED + message, true).apply()
+
+    override var advertised: String?
+        get() = preferences.getString("features", null)
+        set(value) = preferences.edit().putString("features", value).apply()
 
     override fun waiting(message: String) = preferences.contains(WAITING + message)
     override fun setWaiting(message: String, waiting: Boolean) = set(WAITING + message, waiting)
