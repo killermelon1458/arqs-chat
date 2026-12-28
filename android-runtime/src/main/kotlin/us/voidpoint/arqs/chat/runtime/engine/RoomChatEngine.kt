@@ -198,6 +198,10 @@ class RoomChatEngine(
 
     private var settling: Job? = null
 
+    /** Bumped when what a transfer waits for changes without anything in the database changing. */
+    private val waits = MutableStateFlow(0L)
+    private fun waitsChanged() = waits.update { it + 1 }
+
     /**
      * The default network changed, a VPN included. Errors are not shown while the app reconnects;
      * one that persists appears when [SETTLE_MS] has passed.
@@ -207,6 +211,7 @@ class RoomChatEngine(
         settling?.cancel()
         local.update { it.copy(reconnecting = true) }
         connection.value = null
+        waitsChanged()
         settling = scope.launch {
             isolated { runtime.networkChanged() }
             isolated { enrollIfNeeded(explicit = false) }
@@ -331,7 +336,9 @@ class RoomChatEngine(
     ) { views.contact(id, it) }
 
     override fun history(id: ConversationId, window: HistoryWindow): Flow<Load<MessagePage>> =
-        observe(chat.changes("message", "message_tombstone", "file_transfer", "chunk_transfer")) { Load.Data(views.history(id, window)) }
+        observe(
+            combine(chat.changes("message", "message_tombstone", "file_transfer", "chunk_transfer"), waits) { _, _ -> },
+        ) { Load.Data(views.history(id, window)) }
 
     override fun search(query: SearchQuery): Flow<Load<SearchPage>> =
         observe(chat.changes("message", "contact")) { Load.Data(views.search(query)) }
@@ -603,18 +610,21 @@ class RoomChatEngine(
                 .also { runtime.onLocalChange() }
             is Command.SetDownloadLimits -> {
                 deps.downloads.save(command.conversation?.value?.toString(), command.limits)
+                waitsChanged()
                 refresh()
                 runtime.onLocalChange()
                 Admission.Accepted(Unit)
             }
             is Command.UseMobileData -> {
                 deps.downloads.markConfirmed(command.message.value.toString())
+                waitsChanged()
                 refresh()
                 runtime.onLocalChange()
                 Admission.Accepted(Unit)
             }
             is Command.WaitForWifi -> {
                 val result = runtime.transfers.waitForWifi(command.conversation.value, command.message.value)
+                waitsChanged()
                 refresh()
                 runtime.onLocalChange()
                 result
