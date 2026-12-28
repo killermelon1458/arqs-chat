@@ -63,9 +63,11 @@ suspend fun decodeImage(bytes: ByteArray, maxSide: Int): ImageBitmap? = withCont
 @Composable
 fun rememberPhoto(model: AppViewModel, conversation: ConversationId, message: Message): ImageBitmap? {
     val attachment = message.attachment
+    // A video is never a picture, and need not be read into memory to find that out.
+    val video = canPlay(message)
     val key = PhotoKey(conversation, message.id, message.direction)
     val photo by produceState(model.photos.peek(key), key, attachment?.available) {
-        value = if (attachment?.available == true) model.photos.get(key) else null
+        value = if (attachment?.available == true && !video) model.photos.get(key) else null
     }
     return photo
 }

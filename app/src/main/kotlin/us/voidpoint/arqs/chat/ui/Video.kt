@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -134,7 +135,7 @@ fun VideoViewer(
         val exploring = rememberTouchExploration()
         val trouble = if (missing) "This file is no longer stored here."
         else videoTrouble(shows.failed, shows.pictureUnplayable, shows.soundUnplayable)
-        val visible = shown || exploring || !shows.playing || trouble != null
+        val visible = shown || exploring || !shows.playing || missing || shows.failed
 
         val owner = LocalLifecycleOwner.current
         var started by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
@@ -214,7 +215,8 @@ fun VideoViewer(
         }
         VideoScreen(
             attachment.name, attachment.size, visible, trouble,
-            shows.playing, shows.position, shows.duration, shows.seekable && trouble == null,
+            shows.playing, shows.position, shows.duration, shows.seekable && !shows.failed,
+            blocked = missing || shows.failed,
             onTap = { shown = !visible },
             onPlayPause = {
                 player?.let {
@@ -238,7 +240,8 @@ fun VideoViewer(
                 key(current) {
                     AndroidView(
                         { SurfaceView(it).also(current::setVideoSurfaceView) },
-                        Modifier.aspectRatio(shows.ratio).testTag("video"),
+                        // Unclipped, the surface clears the whole window and the chat shows through.
+                        Modifier.aspectRatio(shows.ratio).clipToBounds().testTag("video"),
                     )
                 }
             } else if (!missing && trouble == null && started) {
@@ -260,6 +263,7 @@ fun VideoScreen(
     position: Long,
     duration: Long,
     seekable: Boolean,
+    blocked: Boolean,
     onTap: () -> Unit,
     onPlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -277,7 +281,17 @@ fun VideoScreen(
             Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tap() } },
             contentAlignment = Alignment.Center,
         ) { picture() }
-        if (trouble != null) {
+        // What still plays is left in view; only its trouble is named, under the title.
+        if (trouble != null && !blocked) {
+            Text(
+                trouble,
+                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(top = 76.dp).background(scrim).padding(12.dp),
+                color = Color.White, textAlign = TextAlign.Center,
+            )
+        }
+        if (trouble != null && blocked) {
             Column(
                 Modifier.align(Alignment.Center).fillMaxWidth().background(scrim).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
