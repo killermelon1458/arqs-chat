@@ -302,6 +302,7 @@ class TransferService : Service() {
         private const val MESSAGE = "message"
         private const val ENDED_CHANNEL = "transfer-ended"
         private const val ENDED = 4
+        private const val DELAYED = 5
         private const val NEWS_MS = 2 * 60_000L
 
         private fun open(context: Context, conversationId: String?): PendingIntent {
@@ -361,6 +362,24 @@ class TransferService : Service() {
                         .build(),
                 )
             }
+        }
+
+        /** Android stopped a download that had waited for Wi-Fi before it was done. */
+        fun delayed(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(ENDED_CHANNEL, "Finished and failed files", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+            manager.notify(
+                DELAYED,
+                Notification.Builder(context, ENDED_CHANNEL)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Android is delaying a download")
+                    .setContentText("Open ARQS Chat to finish it now.")
+                    .setAutoCancel(true)
+                    .setContentIntent(open(context, null))
+                    .build(),
+            )
         }
 
         /** The user is looking at this chat, so what was told about its files is read. */

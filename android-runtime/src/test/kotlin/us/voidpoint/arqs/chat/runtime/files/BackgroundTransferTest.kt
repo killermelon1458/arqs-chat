@@ -4,6 +4,9 @@ import org.junit.Assert.assertNotEquals
 import us.voidpoint.arqs.chat.contract.DownloadLimits
 import java.util.UUID
 import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -25,8 +28,8 @@ import us.voidpoint.arqs.chat.runtime.platform.harness.connect
 class BackgroundTransferTest {
     private val network = Network()
     private val nodes = mutableListOf<Node>()
-    private fun node(quietRounds: Int = 0) =
-        Node(network, CHAT_FEATURES, quietRounds = quietRounds).also { nodes += it }
+    private fun node(quietRounds: Int = 0, resumeRounds: Int = quietRounds) =
+        Node(network, CHAT_FEATURES, quietRounds = quietRounds, resumeRounds = resumeRounds).also { nodes += it }
 
     @After fun tearDown() = runBlocking {
         nodes.forEach {
@@ -138,6 +141,32 @@ class BackgroundTransferTest {
         bob.downloads.markConfirmed(id.toString())
         repeat(120) { bob.now += 2_000; alice.now += 2_000; alice.runtime.sync(); bob.runtime.sync() }
         assertEquals("Done", bob.state(id))
+    }
+
+    @Test
+    fun aDownloadHeldForHoursIsAskedForByTheSystemAndEndsInOneBackgroundRunOnWifi() = runBlocking {
+        val alice = node()
+        val bob = node(resumeRounds = 20)
+        bob.downloads.save(null, DownloadLimits(wifi = 1L shl 30, mobile = 1L shl 20))
+        val id = offer(alice, bob, 4_000_000)
+        alice.runtime.sync(); bob.runtime.sync()
+        bob.runtime.pumpTransfers()
+        bob.metered = true
+        repeat(20) { alice.runtime.sync(); bob.runtime.sync() }
+        assertTrue("the system was asked to wait for Wi-Fi", bob.scheduler.awaitingWifi)
+        assertTrue(bob.runtime.wantsWifi())
+        assertFalse("still on mobile data", bob.runtime.wifiDownloadDelayed())
+
+        bob.now += 6 * 3_600_000L
+        alice.now += 6 * 3_600_000L
+        bob.metered = false
+        assertTrue(bob.runtime.wifiDownloadDelayed())
+        val run = async(Dispatchers.Default) { bob.runtime.sync() }
+        // The other device is woken a little later, and answers as often as it is asked.
+        delay(2_000)
+        while (run.isActive) { alice.now += 2_000; bob.now += 2_000; alice.runtime.sync(); delay(100) }
+        assertEquals("Done", bob.state(id))
+        assertFalse("nothing left to wait for", bob.scheduler.awaitingWifi)
     }
 
     @Test

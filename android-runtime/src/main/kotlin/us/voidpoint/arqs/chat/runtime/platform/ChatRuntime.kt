@@ -86,6 +86,8 @@ data class RuntimeTiming(
     val linkConfirmMs: Long = 60_000,
     /** How many waits in a row with nothing arriving a background job sits out during a transfer. */
     val backgroundQuietRounds: Int = 120,
+    /** The same while a download that waited for Wi-Fi is starting again. */
+    val resumeQuietRounds: Int = 600,
 )
 
 class RuntimeDependencies(
@@ -503,7 +505,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             currentCoroutineContext().ensureActive()
             val wait = pumpTransfers() ?: break
             if (wait > 0) {
-                if (quiet >= timing.backgroundQuietRounds || !transfers.activity().running) break
+                // A download that waited for Wi-Fi looks stale until its first piece is back, and the
+                // other device may take a while to be woken.
+                val resuming = transfers.resumingOnWifi()
+                val patience = if (resuming) timing.resumeQuietRounds else timing.backgroundQuietRounds
+                if (quiet >= patience || !resuming && !transfers.activity().running) break
                 delay(wait)
             }
             val report = receive(0) as? PollReport.Processed
@@ -517,7 +523,24 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     }
 
     /** One transfer step; see [ChunkedTransfers.pump]. */
-    suspend fun pumpTransfers(): Long? = withContext(deps.io) { if (ready()) transfers.pump() else null }
+    suspend fun pumpTransfers(): Long? = withContext(deps.io) {
+        if (!ready()) return@withContext null
+        transfers.pump().also {
+            val wanted = transfers.wantsWifi()
+            if (wanted != wifiAsked) {
+                wifiAsked = wanted
+                deps.scheduler.awaitWifi(wanted)
+            }
+        }
+    }
+
+    @Volatile private var wifiAsked = false
+
+    /** Whether a download is unfinished that may not go on over mobile data. */
+    fun wantsWifi(): Boolean = ready() && transfers.wantsWifi()
+
+    /** Whether such a download could be going on now. */
+    fun wifiDownloadDelayed(): Boolean = ready() && transfers.resumingOnWifi()
 
     private suspend fun CoroutineScope.transferLoop() {
         while (isActive) {
@@ -539,6 +562,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         deps.scheduler.ensurePeriodic()
         // Nothing can run without the identity, so due work must not keep waking the process.
         if (!ready()) return@withContext
+        deps.scheduler.awaitWifi(transfers.wantsWifi())
         val due = nextDueMs() ?: return@withContext
         deps.scheduler.scheduleIn(maxOf(timing.jobFloorMs, due - deps.clock()))
     }

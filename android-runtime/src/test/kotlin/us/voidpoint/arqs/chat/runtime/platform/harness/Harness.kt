@@ -48,6 +48,8 @@ internal class FakeScheduler : WorkScheduler {
     override fun ensurePeriodic() { periodic++ }
     override fun scheduleIn(delayMs: Long) { delays += delayMs }
     override fun cancel() { cancels++ }
+    var awaitingWifi = false
+    override fun awaitWifi(wanted: Boolean) { awaitingWifi = wanted }
 }
 
 internal class FakeSink : NotificationSink {
@@ -78,6 +80,7 @@ internal class Node(
     private val heap: Long? = null,
     /** Zero, so that a background pass ends as soon as a transfer has to wait. */
     private val quietRounds: Int = 0,
+    private val resumeRounds: Int = quietRounds,
 ) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
@@ -192,7 +195,7 @@ internal class Node(
             notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, limitStore = limitStore, downloads = downloads, metered = { metered },
             limits = Limits(user = limitStore::load).also { limits = it },
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
-            timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds),
+            timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds, resumeQuietRounds = resumeRounds),
             fileLimits = FileLimits(
                 { limits.current().packetBytes },
                 heap?.let(FileLimits::memoryPayload) ?: FileLimits.DEFAULT_MEMORY_PAYLOAD,

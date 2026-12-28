@@ -93,7 +93,8 @@ fun attachmentNote(message: Message): String? {
                 null -> if (transfer.fraction >= 1f) endingText(outgoing) else
                     if (outgoing) "Sending, $percent%." else "Receiving, $percent%."
                 TransferHold.Queued -> "Waiting for other downloads."
-                TransferHold.WaitingForWifi -> "Waiting for Wi-Fi: over your mobile data limit, $percent%."
+                TransferHold.WaitingForWifi -> "Waiting for Wi-Fi: over your mobile data limit, $percent%. It goes on by itself, " +
+                    "though Android may delay it while the app is closed."
                 TransferHold.ByYou -> "Paused, $percent%."
                 TransferHold.ByBoth -> "Paused by both of you, $percent%. Each of you has to resume."
                 TransferHold.ByThem -> "Paused by the other person, $percent%."

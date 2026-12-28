@@ -16,4 +16,6 @@ class ChatApplication : Application(), ChatRuntimeOwner {
     }
 
     override fun chatRuntime(): ChatRuntime = engine.runtime
+
+    override fun downloadDelayed() = TransferService.delayed(this)
 }

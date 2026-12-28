@@ -422,6 +422,23 @@ class ChunkedTransfers(
         return size > downloads.limits(row(key)?.conversationId ?: return false).mobile
     }
 
+    /** An accepted download, open and not paused, that is over the limit for mobile data. */
+    private fun heldOnMobile(record: TransferRecord): Boolean {
+        if (record.sending || !record.state.open || record.pausedByUser) return false
+        if (record.state == TransferState.Offered && !record.queued) return false
+        val id = record.key.transferId.toString()
+        if (!downloads.automatic(id) || downloads.confirmed(id)) return false
+        return record.size > downloads.limits(row(record.key)?.conversationId ?: return false).mobile
+    }
+
+    @Synchronized
+    fun wantsWifi(): Boolean = used() && store.all().any(::heldOnMobile)
+
+    /** Such a download on a network it may use, with nothing from the other person holding it. */
+    @Synchronized
+    fun resumingOnWifi(): Boolean = used() && !metered() &&
+        store.all().any { heldOnMobile(it) && it.peerHold == FlowState.Running }
+
     private fun event(block: () -> Unit) {
         block()
         history()
