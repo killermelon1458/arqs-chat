@@ -2,7 +2,7 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.20.0 (2026-12-27)
+## 0.20.0 (2026-12-27, `1837b38`)
 
 - Videos show a still and their length in the chat and play full screen, with seek and rotation. A video this phone cannot play says so and offers another app or Save.
 - A download waiting for Wi-Fi goes on by itself when Wi-Fi returns, also with the app in the background. Android may delay it; a notification says so if it cuts the run short.
