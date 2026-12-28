@@ -2,6 +2,13 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.21.0 (2026-12-28)
+
+- Holding text in a popup, a photo or video viewer or the message menu no longer crashes the app.
+- A file held back on mobile data shows "Waiting for Wi-Fi" and goes on by itself on Wi-Fi, for downloads and sends. The mobile data question also offers "Wait for Wi-Fi".
+- A stored video shows only its still and length, and a black opening is passed over for the still.
+- Every file's menu has "Copy file name".
+
 ## 0.20.0 (2026-12-27, `1837b38`)
 
 - Videos show a still and their length in the chat and play full screen, with seek and rotation. A video this phone cannot play says so and offers another app or Save.
