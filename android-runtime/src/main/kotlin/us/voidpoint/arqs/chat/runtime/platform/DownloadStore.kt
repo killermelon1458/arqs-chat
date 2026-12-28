@@ -16,6 +16,12 @@ interface DownloadStore {
     fun confirmed(message: String): Boolean
     fun markAutomatic(message: String)
     fun markConfirmed(message: String)
+    /** A download not yet accepted that starts by itself once the network allows it. */
+    fun waiting(message: String): Boolean
+    fun setWaiting(message: String, waiting: Boolean)
+    /** Whether the other device was last told that this send waits for Wi-Fi. */
+    fun announced(message: String): Boolean
+    fun setAnnounced(message: String, waiting: Boolean)
 
     fun limits(conversation: String): DownloadLimits = chats()[conversation] ?: global()
 }
@@ -26,6 +32,8 @@ class MemoryDownloadStore(private var all: DownloadLimits = DownloadLimits(Downl
     private val own = HashMap<String, DownloadLimits>()
     private val automatic = HashSet<String>()
     private val confirmed = HashSet<String>()
+    private val waiting = HashSet<String>()
+    private val announced = HashSet<String>()
 
     @Synchronized override fun global() = all
     @Synchronized override fun chats(): Map<String, DownloadLimits> = HashMap(own)
@@ -40,6 +48,14 @@ class MemoryDownloadStore(private var all: DownloadLimits = DownloadLimits(Downl
     @Synchronized override fun confirmed(message: String) = message in confirmed
     @Synchronized override fun markAutomatic(message: String) { automatic += message }
     @Synchronized override fun markConfirmed(message: String) { confirmed += message }
+    @Synchronized override fun waiting(message: String) = message in waiting
+    @Synchronized override fun setWaiting(message: String, waiting: Boolean) {
+        if (waiting) this.waiting += message else this.waiting -= message
+    }
+    @Synchronized override fun announced(message: String) = message in announced
+    @Synchronized override fun setAnnounced(message: String, waiting: Boolean) {
+        if (waiting) announced += message else announced -= message
+    }
 }
 
 class PreferenceDownloadStore(context: Context) : DownloadStore {
@@ -68,7 +84,17 @@ class PreferenceDownloadStore(context: Context) : DownloadStore {
     override fun markAutomatic(message: String) = preferences.edit().putBoolean(AUTOMATIC + message, true).apply()
     override fun markConfirmed(message: String) = preferences.edit().putBoolean(CONFIRMED + message, true).apply()
 
+    override fun waiting(message: String) = preferences.contains(WAITING + message)
+    override fun setWaiting(message: String, waiting: Boolean) = set(WAITING + message, waiting)
+    override fun announced(message: String) = preferences.contains(ANNOUNCED + message)
+    override fun setAnnounced(message: String, waiting: Boolean) = set(ANNOUNCED + message, waiting)
+
+    private fun set(key: String, on: Boolean) =
+        preferences.edit().apply { if (on) putBoolean(key, true) else remove(key) }.apply()
+
     private companion object {
+        const val WAITING = "waiting:"
+        const val ANNOUNCED = "told:"
         const val GLOBAL = "global"
         const val CHAT = "chat:"
         const val AUTOMATIC = "auto:"

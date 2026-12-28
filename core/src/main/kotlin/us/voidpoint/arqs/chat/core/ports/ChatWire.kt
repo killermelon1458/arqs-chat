@@ -25,7 +25,9 @@ sealed interface ChatContent {
      * with every change, because messages may arrive out of order. Only sent to "pause1" contacts.
      */
     data class FileFlow(val transferId: UUID, val seq: Long, val state: State) : ChatContent {
-        enum class State(val wire: String) { Running("running"), Paused("paused"), Stalled("stalled") }
+        enum class State(val wire: String) { Running("running"), Paused("paused"), Stalled("stalled"),
+            /** The sender waits for Wi-Fi. Only sent to "wifi1" contacts. */
+            WaitingForWifi("waiting_wifi") }
     }
 
     /** Either side of a file says it has stopped. */
@@ -52,7 +54,7 @@ interface ChatCodec {
 }
 
 /** Features this build advertises to its contacts. */
-val CHAT_FEATURES: List<String> = listOf("file1", "avatar1", "tacr1", "pause1")
+val CHAT_FEATURES: List<String> = listOf("file1", "avatar1", "tacr1", "pause1", "wifi1")
 
 /** Start of every binary application payload; JSON events start with `{`. */
 private val FILE_FRAME_MAGIC = byteArrayOf(0, 'A'.code.toByte(), 'C'.code.toByte(), 'F'.code.toByte())

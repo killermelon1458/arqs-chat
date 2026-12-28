@@ -62,8 +62,11 @@ data class TransferRecord(
     val held: Boolean get() = pausedByUser || peerHold != FlowState.Running || stalledUntil != 0L
 }
 
-/** What one side tells the other: it goes on, its user paused it, or it waits at the resend limit. */
-enum class FlowState { Running, Paused, Stalled }
+/**
+ * What one side tells the other: it goes on, its user paused it, it waits at the resend limit, or
+ * its sender waits for Wi-Fi.
+ */
+enum class FlowState { Running, Paused, Stalled, WaitingForWifi }
 
 /** Durable. [put] replaces by key and must be committed when it returns. */
 interface TransferStore {
@@ -81,8 +84,11 @@ interface TransferControls {
     fun accept(key: TransferKey, maxFrame: Long)
     fun cancel(key: TransferKey)
     fun flow(key: TransferKey, state: FlowState, seq: Long) = Unit
-    /** True while a download should not be asked for, as for one that waits for Wi-Fi. */
+    /** True while no file data should be asked for or sent, as for a transfer that waits for Wi-Fi. */
     fun waiting(key: TransferKey): Boolean = false
+    /** What [announce] last recorded for a transfer this side sends, kept across restarts. */
+    fun announced(key: TransferKey): Boolean = false
+    fun announce(key: TransferKey, waiting: Boolean) = Unit
     /** The chat still shows this transfer, so how it ended is kept. */
     fun shown(key: TransferKey): Boolean = false
 }

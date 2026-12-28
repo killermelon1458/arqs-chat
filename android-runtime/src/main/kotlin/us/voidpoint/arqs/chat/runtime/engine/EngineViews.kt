@@ -169,14 +169,19 @@ internal class EngineViews(
             val fraction = if (phase == TransferPhase.Done) 1f else
                 if (it.chunkCount > 0) (moved.toFloat() / it.chunkCount).coerceIn(0f, 1f) else 0f
             val hold = when {
+                phase == TransferPhase.Offered && waitsForWifi(file.relationshipId, file.messageId, it.size) ->
+                    TransferHold.WaitingForWifi
                 phase == TransferPhase.Offered && !it.sending && it.ref != null -> TransferHold.Queued
+                phase == TransferPhase.Offered && it.peerHold == FlowState.WaitingForWifi.name ->
+                    TransferHold.TheyWaitForWifi
                 phase != TransferPhase.Active -> null
                 it.pausedByUser && it.peerHold == FlowState.Paused.name -> TransferHold.ByBoth
                 it.pausedByUser -> TransferHold.ByYou
-                !it.sending && waitsForWifi(file.relationshipId, file.messageId, it.size) -> TransferHold.WaitingForWifi
+                waitsForWifi(file.relationshipId, file.messageId, it.size) -> TransferHold.WaitingForWifi
                 it.stalledUntil != 0L -> TransferHold.Stalled
                 it.peerHold == FlowState.Paused.name -> TransferHold.ByThem
                 it.peerHold == FlowState.Stalled.name -> TransferHold.TheyStalled
+                it.peerHold == FlowState.WaitingForWifi.name -> TransferHold.TheyWaitForWifi
                 else -> null
             }
             val retryAt = it.stalledUntil.takeIf { _ -> hold == TransferHold.Stalled }?.let(Instant::ofEpochMilli)

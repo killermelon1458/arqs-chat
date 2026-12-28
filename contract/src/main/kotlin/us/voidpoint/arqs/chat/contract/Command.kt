@@ -35,6 +35,8 @@ sealed interface Command<T> {
     data class SetDownloadLimits(val conversation: ConversationId?, val limits: DownloadLimits?) : Command<Unit>
     /** Lets a download that waits for Wi-Fi go on over mobile data. */
     data class UseMobileData(val conversation: ConversationId, val message: MessageId) : Command<Unit>
+    /** Leaves a download that was not started until a network other than mobile data is there. */
+    data class WaitForWifi(val conversation: ConversationId, val message: MessageId) : Command<Unit>
     /**
      * Deletes one message, or with neither [message] nor [order] the whole history. An ID alone does
      * not name a message: the other side chooses its own and may reuse ours, so [order] (the

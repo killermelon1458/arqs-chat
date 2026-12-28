@@ -447,6 +447,8 @@ class RoomChatEngine(
         val source = action.source ?: return rejected(ErrorCode.Invalid)
         require(action.caption == null || action.caption?.conversation == action.conversation)
         val outbound = runtime.outbound
+        // Before the send, so that nothing of it is ever held that was agreed to.
+        if (action.mobileData) deps.downloads.markConfirmed(action.requestId.toString())
         val result = runtime.transfers.send(action.conversation.value, action.requestId, name, type, source) {
             action.caption?.let { outbound.send(it) }
         }
@@ -610,6 +612,12 @@ class RoomChatEngine(
                 refresh()
                 runtime.onLocalChange()
                 Admission.Accepted(Unit)
+            }
+            is Command.WaitForWifi -> {
+                val result = runtime.transfers.waitForWifi(command.conversation.value, command.message.value)
+                refresh()
+                runtime.onLocalChange()
+                result
             }
             is Command.ConfirmDelete -> runtime.lifecycle
                 .deleteHistory(

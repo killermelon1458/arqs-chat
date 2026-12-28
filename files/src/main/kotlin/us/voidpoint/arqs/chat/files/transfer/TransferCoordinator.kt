@@ -235,7 +235,8 @@ class TransferCoordinator(
         // After a long pause the expiry starts over; other messages from a peer extend nothing.
         val next = record.copy(
             peerHold = state, peerFlowSeq = seq,
-            updatedAt = if (record.peerHold == FlowState.Paused) now() else record.updatedAt,
+            updatedAt = if (record.peerHold == FlowState.Paused || record.peerHold == FlowState.WaitingForWifi) now()
+            else record.updatedAt,
         )
         store.put(next)
         requested.remove(key)
@@ -263,6 +264,7 @@ class TransferCoordinator(
     private fun ownFlow(record: TransferRecord) = when {
         record.pausedByUser -> FlowState.Paused
         record.stalledUntil != 0L -> FlowState.Stalled
+        record.sending && controls.waiting(record.key) -> FlowState.WaitingForWifi
         else -> FlowState.Running
     }
 
@@ -365,6 +367,8 @@ class TransferCoordinator(
                 )
                 store.put(active)
                 startEngine(active, active.chunkSize, budget)
+                // Said again: the other side may have had this before the offer it belongs to.
+                if (controls.waiting(key)) tell(store.get(key)!!)
             }
             // The receiver lost the manifest; poll() spaces the repeats.
             TransferState.Active, TransferState.Done -> engine.retry(key)
@@ -456,7 +460,7 @@ class TransferCoordinator(
     }
 
     private fun allowed(record: TransferRecord, frame: OutgoingFrame): Boolean = when (frame.kind) {
-        FrameKind.Chunk -> !record.held && chunkAllowed(record, frame.chunkIndex ?: -1)
+        FrameKind.Chunk -> !record.held && !(record.sending && controls.waiting(record.key)) && chunkAllowed(record, frame.chunkIndex ?: -1)
         FrameKind.Request -> !record.held
         FrameKind.Manifest, FrameKind.Complete, FrameKind.CompleteAck ->
             due(replies, record.key to frame.kind)
@@ -528,6 +532,7 @@ class TransferCoordinator(
         startQueued()
         dropOrphans()
         tellCancelled()
+        announceWaits()
         for (record in store.all()) {
             if (record.state == TransferState.Tombstone || (!record.state.open && !record.cleanup)) {
                 // Why a shown transfer stopped is kept, so that nothing late can start it again.
@@ -552,13 +557,24 @@ class TransferCoordinator(
             val status = if (record.state == TransferState.Active) engine.status(record.key) else null
             val current = if (status != null) observe(record, status) else record
             // A pause lasts until its user ends it.
-            val paused = current.pausedByUser || current.peerHold != FlowState.Running
+            val paused = current.pausedByUser || current.peerHold != FlowState.Running || controls.waiting(current.key)
             if (current.state.open && !paused && now() - current.updatedAt >= EXPIRY_MS) {
                 fail(current, TransferReason.Expired)
             }
         }
         requestChunks()
         nudge()
+    }
+
+    /** Tells the receiver when what this side sends starts or stops waiting for Wi-Fi. */
+    private fun announceWaits() {
+        for (record in store.all()) {
+            if (!record.sending || !record.state.open || !controls.peerAllowed(record.key.context)) continue
+            val waiting = controls.waiting(record.key)
+            if (waiting == controls.announced(record.key)) continue
+            controls.announce(record.key, waiting)
+            tell(record)
+        }
     }
 
     private fun observe(record: TransferRecord, status: EngineStatus): TransferRecord {

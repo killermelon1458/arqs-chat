@@ -504,6 +504,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         while (true) {
             currentCoroutineContext().ensureActive()
             val wait = pumpTransfers() ?: break
+            // What a send that waited for Wi-Fi has to say leaves in this run too.
+            if (transfers.resumingOnWifi()) drain()
             if (wait > 0) {
                 // A download that waited for Wi-Fi looks stale until its first piece is back, and the
                 // other device may take a while to be woken.

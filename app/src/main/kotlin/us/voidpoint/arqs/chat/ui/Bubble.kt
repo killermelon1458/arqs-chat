@@ -164,7 +164,9 @@ fun MessageBubble(
             }
             if (transfer?.phase == TransferPhase.Offered) {
                 Row {
-                    if (!outgoing && transfer.hold != TransferHold.Queued) {
+                    if (!outgoing && transfer.hold != TransferHold.Queued &&
+                        transfer.hold != TransferHold.WaitingForWifi
+                    ) {
                         // The tap shows at once, and cannot be repeated while the answer is on its way.
                         var tapped by remember(message.id) { mutableStateOf(false) }
                         if (tapped) LaunchedEffect(message.id) { delay(3_000); tapped = false }

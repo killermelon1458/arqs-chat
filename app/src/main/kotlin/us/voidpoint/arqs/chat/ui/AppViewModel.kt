@@ -134,10 +134,11 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         viewModelScope.launch { engine.submit(Command.SaveDraft(id, draft)) }
     }
 
-    fun send(id: ConversationId) {
+    /** [mobileData] records that the user agreed to send an attachment over mobile data. */
+    fun send(id: ConversationId, mobileData: Boolean = false) {
         val composer = composer(id)
         if (composer.inFlight) return
-        attachments[id]?.let { return sendWithAttachment(id, composer, it) }
+        attachments[id]?.let { return sendWithAttachment(id, composer, it, mobileData) }
         if (composer.text.isBlank()) return
         val action = composer.pending
             ?.takeIf { it.text == composer.text && it.replyTo == composer.replyTo }
@@ -164,7 +165,9 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     }
 
     /** The text, if any, is its own message; the engine queues both or neither. */
-    private fun sendWithAttachment(id: ConversationId, composer: Composer, attachment: PendingAttachment) {
+    private fun sendWithAttachment(
+        id: ConversationId, composer: Composer, attachment: PendingAttachment, mobileData: Boolean,
+    ) {
         if (!attachment.ready) return
         val source = attachment.source
         val bytes = if (source == null) checkNotNull(attachment.bytes) else ByteArray(0)
@@ -178,7 +181,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         composer.inFlight = true
         viewModelScope.launch {
             try {
-                val action = SendFile(attachment.id, id, attachment.name, attachment.mediaType, bytes, caption, source)
+                val action = SendFile(attachment.id, id, attachment.name, attachment.mediaType, bytes, caption, source, mobileData)
                 when (val result = engine.sendFile(action)) {
                     is Admission.Accepted -> {
                         if (attachments[id]?.id == attachment.id) attachments.remove(id)

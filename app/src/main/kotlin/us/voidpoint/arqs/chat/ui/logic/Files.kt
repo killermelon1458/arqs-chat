@@ -85,6 +85,10 @@ fun attachmentNote(message: Message): String? {
         val percent = (transfer.fraction * 100).toInt()
         return when (transfer.phase) {
             TransferPhase.Offered -> when {
+                transfer.hold == TransferHold.WaitingForWifi ->
+                    if (outgoing) "Waiting for Wi-Fi: over your mobile data limit."
+                    else "Waiting for Wi-Fi. It downloads by itself."
+                transfer.hold == TransferHold.TheyWaitForWifi -> "The sender is waiting for Wi-Fi."
                 outgoing -> "Waiting for them to download it."
                 transfer.hold == TransferHold.Queued -> "Waiting for other downloads. It starts by itself."
                 else -> "Not downloaded yet."
@@ -95,6 +99,7 @@ fun attachmentNote(message: Message): String? {
                 TransferHold.Queued -> "Waiting for other downloads."
                 TransferHold.WaitingForWifi -> "Waiting for Wi-Fi: over your mobile data limit, $percent%. It goes on by itself, " +
                     "though Android may delay it while the app is closed."
+                TransferHold.TheyWaitForWifi -> "The sender is waiting for Wi-Fi, $percent%."
                 TransferHold.ByYou -> "Paused, $percent%."
                 TransferHold.ByBoth -> "Paused by both of you, $percent%. Each of you has to resume."
                 TransferHold.ByThem -> "Paused by the other person, $percent%."
@@ -151,7 +156,7 @@ fun canCancelFile(message: Message): Boolean {
 fun cancelLabel(message: Message): String = when {
     message.attachment?.transfer == null -> "Cancel sending"
     message.direction == Direction.Incoming && message.attachment?.transfer?.phase == TransferPhase.Offered &&
-        message.attachment?.transfer?.hold != TransferHold.Queued -> "Decline"
+        message.attachment?.transfer?.hold.let { it == null || it == TransferHold.TheyWaitForWifi } -> "Decline"
     else -> "Cancel"
 }
 

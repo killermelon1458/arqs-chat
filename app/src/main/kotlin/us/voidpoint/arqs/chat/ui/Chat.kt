@@ -70,7 +70,9 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val limits = diagnostics.chatDownloads[screen.id] ?: diagnostics.downloads
     var mobile by remember { mutableStateOf<MobileAsk?>(null) }
     mobile?.let { ask ->
-        Confirm("Use mobile data?", ask.question, ask.confirm, { ask.then(); mobile = null }, { mobile = null })
+        MobileDataDialog(
+            ask.question, { ask.useMobile(); mobile = null }, { ask.wait(); mobile = null }, { mobile = null },
+        )
     }
     val save = rememberFileSaver(model, screen.id)
     val list = rememberLazyListState()
@@ -165,9 +167,12 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
                     onSend = {
                         if (pending != null && asksForMobileData(metered(appContext), pending.size, limits)) {
-                            mobile = MobileAsk("Send ${formatSize(pending.size)} on mobile data?", "Send") {
-                                model.send(screen.id)
-                            }
+                            // Sent without the agreement, it is held until Wi-Fi by itself.
+                            mobile = MobileAsk(
+                                "Send ${formatSize(pending.size)} on mobile data?",
+                                { model.send(screen.id, mobileData = true) },
+                                { model.send(screen.id) },
+                            )
                         } else {
                             model.send(screen.id)
                         }
@@ -222,11 +227,13 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                         val size = message.attachment?.size ?: 0
                                         if (asksForMobileData(metered(appContext), size, limits)) {
                                             mobile = MobileAsk(
-                                                "Download ${formatSize(size)} on mobile data?", "Download",
-                                            ) {
-                                                model.submit(Command.UseMobileData(screen.id, message.id))
-                                                model.submit(Command.DownloadFile(screen.id, message.id))
-                                            }
+                                                "Download ${formatSize(size)} on mobile data?",
+                                                {
+                                                    model.submit(Command.UseMobileData(screen.id, message.id))
+                                                    model.submit(Command.DownloadFile(screen.id, message.id))
+                                                },
+                                                { model.submit(Command.WaitForWifi(screen.id, message.id)) },
+                                            )
                                         } else {
                                             model.submit(Command.DownloadFile(screen.id, message.id))
                                         }
@@ -500,7 +507,24 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
     }
 }
 
-private class MobileAsk(val question: String, val confirm: String, val then: () -> Unit)
+private class MobileAsk(val question: String, val useMobile: () -> Unit, val wait: () -> Unit)
+
+@Composable
+fun MobileDataDialog(question: String, onUseMobile: () -> Unit, onWait: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Use mobile data?") },
+        text = { Text(question) },
+        // One under another: the three do not fit beside each other on a narrow screen.
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = onUseMobile) { Label("Use mobile data") }
+                TextButton(onClick = onWait) { Label("Wait for Wi-Fi") }
+                TextButton(onClick = onCancel) { Label("Cancel") }
+            }
+        },
+    )
+}
 
 private fun metered(context: Context): Boolean =
     context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true

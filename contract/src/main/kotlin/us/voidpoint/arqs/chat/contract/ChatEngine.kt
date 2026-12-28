@@ -168,8 +168,10 @@ enum class TransferPhase { Offered, Active, Done, Failed, Cancelled }
 
 /** Why an unfinished transfer is not moving. */
 enum class TransferHold {
-    /** Started by itself and now over the limit for mobile data; it goes on over Wi-Fi. */
+    /** Over the limit for mobile data and not confirmed for it; it goes on over Wi-Fi. */
     WaitingForWifi,
+    /** The sender waits for Wi-Fi. */
+    TheyWaitForWifi,
     /** Asked for while too many downloads were running; it starts by itself. */
     Queued,
     /** This user paused it; it waits for [Command.ResumeFile]. */
@@ -213,6 +215,8 @@ class SendFile(
     val caption: SendText? = null,
     /** For a file too large to hand over as bytes: its content, which the engine copies. [bytes] is then empty. */
     val source: java.io.File? = null,
+    /** The user agreed to use mobile data for all of it. */
+    val mobileData: Boolean = false,
 )
 
 data class Draft(val text: String, val replyTo: MessageId?)

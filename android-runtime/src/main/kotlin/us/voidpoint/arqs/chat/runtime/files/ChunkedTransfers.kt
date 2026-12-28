@@ -197,11 +197,13 @@ class ChunkedTransfers(
                 paused++
                 continue
             }
-            if (record.state == TransferState.Offered) {
+            if (record.state == TransferState.Offered && waitsForWifi(record.key, record.size)) {
+                held++
+            } else if (record.state == TransferState.Offered) {
                 // A queued download keeps the service too, so that it starts without the app open.
                 if (record.sending && now - record.createdAt < OFFER_HOLD_MS || record.queued) offered++
             } else if (record.peerHold != FlowState.Running || record.stalledUntil != 0L ||
-                !record.sending && waitsForWifi(record.key, record.size)
+                waitsForWifi(record.key, record.size)
             ) {
                 held++
             } else if (now - record.updatedAt < QUIET_LIMIT_MS) {
@@ -227,7 +229,8 @@ class ChunkedTransfers(
                 if (record.chunkCount > 0) (part.toFloat() / record.chunkCount).coerceIn(0f, 1f) else 0f,
                 record.state,
                 record.state.open && !record.pausedByUser && record.peerHold == FlowState.Running &&
-                    record.stalledUntil == 0L && now - record.updatedAt < QUIET_LIMIT_MS,
+                    record.stalledUntil == 0L && now - record.updatedAt < QUIET_LIMIT_MS &&
+                    !waitsForWifi(record.key, record.size),
                 record.reason == TransferReason.ByPeer,
                 record.updatedAt,
             )
@@ -397,6 +400,10 @@ class ChunkedTransfers(
         if (coordinator.onFrame(context, bytes)) history()
     }
 
+    /**
+     * A new offer within this network's limit starts at once. On mobile data one within the Wi-Fi
+     * limit is noted instead, and starts when the network allows.
+     */
     @Synchronized
     private fun startFresh() {
         for (key in fresh.toList()) {
@@ -404,30 +411,62 @@ class ChunkedTransfers(
             val record = store.get(key)?.takeIf { !it.sending && it.state == TransferState.Offered } ?: continue
             val conversation = row(key)?.conversationId ?: continue
             val limits = downloads.limits(conversation)
-            val most = if (metered()) limits.mobile else limits.wifi
-            if (most == DownloadLimits.NEVER || record.size > most) continue
+            val mobile = metered()
+            val now = record.size <= (if (mobile) limits.mobile else limits.wifi)
+            if (!now && !(mobile && record.size <= limits.wifi)) continue
             // However high the limit, a file that would take much of what is free waits to be asked for.
             val promised = store.all().filter { !it.sending && it.state.open && (it.state != TransferState.Offered || it.queued) }
                 .sumOf { it.size }
             if (record.size > (space.availableForFiles(files.directory) - promised) / 10) continue
-            downloads.markAutomatic(key.transferId.toString())
-            download(UUID.fromString(conversation), key.transferId)
+            val id = key.transferId.toString()
+            downloads.markAutomatic(id)
+            if (now) download(UUID.fromString(conversation), key.transferId) else downloads.setWaiting(id, true)
         }
     }
 
-    /** True for a download that started by itself and may not go on over mobile data. */
+    /** Starts the downloads that were waiting for a network they may use. */
+    @Synchronized
+    private fun startWaiting() {
+        for (record in store.all()) {
+            val id = record.key.transferId.toString()
+            if (record.sending || record.state != TransferState.Offered || !downloads.waiting(id)) continue
+            if (waitsForWifi(record.key, record.size)) continue
+            // Tried once: a refusal, such as for lack of space, leaves it to be asked for by hand.
+            downloads.setWaiting(id, false)
+            val conversation = row(record.key)?.conversationId ?: continue
+            download(UUID.fromString(conversation), record.key.transferId)
+        }
+    }
+
+    /** The user's choice to leave a download until Wi-Fi, whatever the limits say. */
+    @Synchronized
+    fun waitForWifi(conversationId: UUID, id: UUID): Admission<Unit> {
+        val row = incoming(conversationId, id) ?: return rejected(ErrorCode.Invalid)
+        val key = TransferKey(row.relationshipId, id)
+        store.get(key)?.takeIf { it.state == TransferState.Offered } ?: return rejected(ErrorCode.Invalid)
+        downloads.markAutomatic(id.toString())
+        downloads.setWaiting(id.toString(), true)
+        return Admission.Accepted(Unit)
+    }
+
+    /**
+     * True for a transfer over the mobile limit that may not go on over mobile data: a send not
+     * confirmed for it, or a download that started by itself or was left for Wi-Fi.
+     */
     fun waitsForWifi(key: TransferKey, size: Long): Boolean {
         val id = key.transferId.toString()
-        if (!metered() || !downloads.automatic(id) || downloads.confirmed(id)) return false
+        if (!metered() || downloads.confirmed(id)) return false
+        val record = store.get(key) ?: return false
+        if (!record.sending && !downloads.automatic(id)) return false
         return size > downloads.limits(row(key)?.conversationId ?: return false).mobile
     }
 
-    /** An accepted download, open and not paused, that is over the limit for mobile data. */
+    /** An open transfer, not paused by this user, that is waiting or may have to. */
     private fun heldOnMobile(record: TransferRecord): Boolean {
-        if (record.sending || !record.state.open || record.pausedByUser) return false
-        if (record.state == TransferState.Offered && !record.queued) return false
+        if (!record.state.open || record.pausedByUser) return false
         val id = record.key.transferId.toString()
-        if (!downloads.automatic(id) || downloads.confirmed(id)) return false
+        if (!record.sending && record.state == TransferState.Offered && !record.queued && !downloads.waiting(id)) return false
+        if (downloads.confirmed(id) || !record.sending && !downloads.automatic(id)) return false
         return record.size > downloads.limits(row(record.key)?.conversationId ?: return false).mobile
     }
 
@@ -456,6 +495,7 @@ class ChunkedTransfers(
             var more = false
             val open = synchronized(this) {
                 startFresh()
+                startWaiting()
                 repeat(WORK_STEPS) { more = parts.first.work() }
                 if (clock() - tickedAt !in 0 until TICK_MS) {
                     tickedAt = clock()
@@ -536,7 +576,7 @@ class ChunkedTransfers(
 
     private fun noPiecesToSend() = store.all().none {
         it.sending && it.state == TransferState.Active && !it.pausedByUser && it.peerHold == FlowState.Running &&
-            it.chunkSends < it.chunkCount
+            !waitsForWifi(it.key, it.size) && it.chunkSends < it.chunkCount
     }
 
     /** True when the server took the packet. */
@@ -659,7 +699,12 @@ class ChunkedTransfers(
 
     private val controls = object : TransferControls {
         override fun waiting(key: TransferKey): Boolean =
-            store.get(key)?.let { !it.sending && waitsForWifi(key, it.size) } == true
+            store.get(key)?.let { waitsForWifi(key, it.size) } == true
+
+        override fun announced(key: TransferKey) = downloads.announced(key.transferId.toString())
+
+        override fun announce(key: TransferKey, waiting: Boolean) =
+            downloads.setAnnounced(key.transferId.toString(), waiting)
 
         override fun peerAllowed(context: String) = path(context) != null
 
@@ -678,9 +723,12 @@ class ChunkedTransfers(
 
         override fun flow(key: TransferKey, state: FlowState, seq: Long) {
             val contact = chat.installationDao().contactByRelationship(key.context) ?: return
-            if (contact.features?.split(',')?.contains("pause1") != true) return
+            val features = contact.features?.split(',').orEmpty()
+            if ("pause1" !in features) return
+            // An app from before waiting sends is told of a pause, which ends the same way.
+            val said = if (state == FlowState.WaitingForWifi && "wifi1" !in features) FlowState.Paused else state
             // Its own subject per change: a newer one must not be swallowed by an unsent older one.
-            val content = ChatContent.FileFlow(key.transferId, seq, ChatContent.FileFlow.State.valueOf(state.name))
+            val content = ChatContent.FileFlow(key.transferId, seq, ChatContent.FileFlow.State.valueOf(said.name))
             outbound.control(UUID.fromString(contact.conversationId), "flow$seq:${key.transferId}", content)
         }
 
