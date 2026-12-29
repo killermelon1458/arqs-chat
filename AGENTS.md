@@ -81,8 +81,10 @@ The owner wants to be involved only where a person is really needed. He is annoy
 **Devices: standing permission.** The S7, S21 and Tab S6 are there to be used. If a device is plugged in and not reserved, use it. This covers every checkout and every ARQS Chat build, with no approval for each one. It replaces the lines in the device handoff that ask for the owner's approval of builds and devices.
 
 - Prefer real devices to the emulator.
+- **Keep development going.** If devices are unavailable, or the checkout fails, use the emulator for whatever it can cover, without asking. Follow Gateway's memory rules and shut it down when done. Go back to real devices when they work again, and repeat the tests that need them. Say in the report what ran where.
+- If the checkout says to contact the Obtuse coordinator, do not force or retry it. Record the problem in the stage report, tell the owner once, and continue on the emulator.
 - The tablet is a normal pool device. The owner reserves it when he wants it.
-- If a device is busy or reclaimed, wait, retry, or do other work. Do not ask the owner.
+- If a device is busy or reclaimed, retry later and meanwhile use the devices that are free, the emulator, or do other work. Do not ask the owner.
 - ARQS Chat holds only test data. Update in place when that works. If it does not, or a test needs a clean install, uninstall or clear ARQS Chat on any of the three and say so in the report. If that removes the tablet's link to the owner's phone, tell him he needs to pair again.
 - Everything else on the devices stays off limits: other apps, personal data, accounts, lock screens, resets and device settings. The checkout's technical rules still apply.
 
