@@ -352,3 +352,43 @@ Record separate development acceptance, independent security/durability findings
 The app can guarantee its own cryptographic validation, independent recipient encryption, local member consent checks, authenticated local evidence and durable behavior within documented limits, once implemented and validated. It cannot guarantee real-world identity without the user's trust decision, universal receipt, simultaneous group activation/termination, shared history consistency, availability, secrecy from a participating recipient or a metadata-invisible relay. Communicate these limitations plainly; do not invent programmatic proof of human trust or consensus.
 
 Initial decisions deliberately favor simplicity and reuse: small rosters fixed at creation, a fresh ID for each creation, direct votes, a suggested starting name with local renaming, bounded setup, per-recipient retries, groups that shrink but never grow, and no history forwarding. The coordinator may refine internal storage/implementation details; changes to wire semantics, consent requirements, privacy, durability guarantees or user-visible scope require explicit review and documentation.
+
+## 16. Implementation record
+
+This copy in the repository is the working version of the plan.
+
+### Stage 3: foundation and membership (2026-12-29)
+
+Base: `task/SECFIX` at `c03b796` (0.23.0). Branch: `task/GROUPS`. Not reviewed, not merged, no APK.
+
+**Reference vector.** The group ID in section 4 was reproduced with `sha256sum` and by the code. A second vector, also computed with `sha256sum`, is in `GroupWireTest`.
+
+**Frozen.** The seven wire types and field order of section 7 (`ChatCodec`, fixtures in `GroupWireTest`), the engine contract additions (`ChatEngine.kt`, `Command.kt`) and database version 6 (`MIGRATION_5_6`). Version 6 has not shipped, so stage 4 may still extend that migration.
+
+**Where the plan and the code differ.** None of these changes a wire byte, consent, privacy or who receives a message.
+
+| Plan | Code | What was done |
+| --- | --- | --- |
+| Section 2: database version 5 | Correct, but `ChatDatabase.VERSION` still said 4 (unused) | Now 6 |
+| Section 5: routes may be missing | The outbox cannot hold an item for a contact without a route | `group_outbound` records what is owed; the outbox takes it when a route exists |
+| Section 10: prefer extending conversation tables | `conversation` belongs to exactly one contact | Separate group tables |
+| `member_names`: at most 128 bytes each | A published name may be 256 bytes | Longer names are shortened in the invitation |
+| Section 6.4: refuse excess safely | Replay protection consumes a refused envelope; it is not offered again | Counted in `Diagnostics.refusedGroupEvents`; the sender's setup expires |
+| `group.end.v1` carries no descriptor | An end may arrive before the proposal | Stored as an early event and checked against the roster when the proposal arrives |
+
+The three added protected fields (`kind`, `name`, `member_names`) work as written.
+
+**Internal choices.** Besides the limits of section 6.4: at most 8 early group IDs from one sender, and 32 remembered control events per member and group. An event nobody acknowledges is given up after 14 days. Nothing but an acknowledgement is sent to a contact that has not advertised `group1`.
+
+**Gate.** `RuntimeDependencies.groups` is false, and nothing in the app sets it. While false, `group1` is not advertised, group commands are refused and received group events have no effect. Stage 5 adds the switch for the test build.
+
+**Left for stage 4.**
+
+- Messages, receipts, replies and per-recipient delivery. Received `group.text.v1` and group receipts have no effect yet.
+- `LeaveGroup` (refused as unsupported), and section 9.3: warnings and ends on block or removal, identity replacement. A blocked or untrusted member already stops activation and is sent nothing.
+- Groups of a replaced local identity are kept in the database but not shown.
+- Message identity: an outgoing group message needs one history row for several recipients, while `message` is keyed by recipient, sender and ID.
+
+**Left for stage 5.** Screens, invitation notifications, `ScenarioEngine` and demo group behaviour, the test-build switch, and an update from an installed older version on a device.
+
+**Limitations.** A clock set far forward expires pending setups early; one set back delays expiry. Records of control events are kept like message deduplication records and are not pruned.
