@@ -990,7 +990,12 @@ class RoomChatEngine(
         }
         // The server may have been changed while the request was in flight.
         val current = chat.transportDao().activeServer()
-        if (current?.id != server.id || current.origin != server.origin) return@withLock
+        // Away and back again keeps the row and address but not the account this answer belongs to.
+        if (current?.id != server.id || current.origin != server.origin ||
+            current.credentialRef != server.credentialRef
+        ) {
+            return@withLock
+        }
         connection.value = (result as? EnrollmentResult.Failed)?.let { failed ->
             val name = failed.detail?.substringBefore('\n')
             ConnectionProblem.entries.firstOrNull { it.name == name }?.let {
@@ -1000,7 +1005,7 @@ class RoomChatEngine(
         when (result) {
             is EnrollmentResult.Success -> {
                 val stored = try {
-                    credentials.put(current.credentialRef, result.outcome.config.apiKey)
+                    credentials.put(server.credentialRef, result.outcome.config.apiKey)
                     true
                 } catch (_: Exception) {
                     false
