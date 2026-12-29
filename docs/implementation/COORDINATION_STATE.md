@@ -109,3 +109,4 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 - 2026-12-28: the owner confirmed on real devices with 0.21.0: copying from Message info, saving, "Never" for one device, and a 12-minute background wait for Wi-Fi.
 - 2026-12-28: released 0.22.0 (`0017d4b`, `task/SECFIX`): Wi-Fi return detection, video player controls and media buttons, videos without a bubble. Part B not started.
 - 0.20.0 (`1837b38`, branch `task/SECFIX`): video playback and background resume of downloads held for Wi-Fi; 788 tests (1 skipped). Emulator only. Next: the mobile-data gaps the owner found in 0.19.0, as their own release. Part B (security) not started.
+- 2026-12-28: stage 1 of the security, playback and group chat assignment (findings 21 and 9) is on `task/SECFIX` at `10dcefb` (fix `4836600`); 816 tests (1 skipped). Not device tested, no release; ships with stage 2 (playback), which is next. Reported in Agent Exchange.
