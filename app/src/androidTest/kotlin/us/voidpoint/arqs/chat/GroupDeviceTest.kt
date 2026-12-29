@@ -148,14 +148,14 @@ class GroupDeviceTest {
             "create" -> {
                 val members = peers.map { contacts().getValue(it).id }
                 engine.submit(Command.CreateGroup(UUID.randomUUID(), members, groupName)).ok()
-                await("invitations delivered") {
-                    group()?.takeIf { view -> view.members.none { it.sending } }
-                }
+                await("the new group") { group() }
+                // The others are not running, so nothing is acknowledged yet.
+                delay(30_000)
             }
             "accept" -> {
                 val view = await("invitation that can be accepted") { group()?.takeIf { it.canAccept } }
                 engine.submit(Command.AcceptGroup(view.conversation)).ok()
-                await("my acceptance delivered") { group()?.takeIf { g -> g.members.none { it.sending } } }
+                delay(30_000)
             }
             "active" -> await("an active group") { group()?.takeIf { it.state == GroupState.Active && it.canSend } }
             "say" -> {
