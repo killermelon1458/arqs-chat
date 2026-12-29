@@ -297,7 +297,8 @@ class OutboundEngine(
             val item = store.item(id) ?: continue
             val unknown = item.lastError == TransportFailure.Uncertain.name
             if (item.state != OutboundState.Waiting || !unknown && item.lastError != TransportFailure.Temporary.name) continue
-            val due = if (unknown) maxOf(now, item.updatedAtMs + 60_000) else now
+            // Due as of when it was written, so that it goes ahead of what was written after it.
+            val due = if (unknown) maxOf(now, item.updatedAtMs + 60_000) else minOf(now, item.createdAtMs)
             if ((item.nextAttemptAtMs ?: due) > due) store.updateItem(item.copy(nextAttemptAtMs = due))
             // The packet keeps its own time, which would otherwise put the item back to waiting.
             val packet = store.packets(id).lastOrNull() ?: continue

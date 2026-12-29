@@ -1083,20 +1083,25 @@ class RoomChatEngineTest {
     @Test fun textsWrittenWhileALinkIsMissingArriveInOrderWhenItReturns() = runBlocking<Unit> {
         val (alice, bob) = connected()
         val listed = network.links.links.toList()
+        // A text that failed once, and is still backing off when the link goes.
+        alice.offline = true
+        alice.send("zero")
+        await { alice.messages().any { it.sendStatus == SendStatus.Waiting } }
+        alice.offline = false
         network.links.links.clear()
         alice.checkLinks()
         await { alice.engine.conversations.value.single().route == Route.Unavailable }
         alice.send("one")
         alice.send("two")
-        await { alice.messages().count { it.sendStatus == SendStatus.Waiting } == 2 }
+        await { alice.messages().count { it.sendStatus == SendStatus.Waiting } == 3 }
         network.links.links += listed
         alice.checkLinks()
         await { alice.engine.conversations.value.single().route == Route.Active }
         alice.send("three")
 
         await { bob.engine.conversations.value.singleOrNull()?.preview == "three" }
-        await { bob.messages().size == 3 }
-        assertEquals(listOf("one", "two", "three"), bob.messages().map { it.text }.reversed())
+        await { bob.messages().size == 4 }
+        assertEquals(listOf("zero", "one", "two", "three"), bob.messages().map { it.text }.reversed())
     }
 
     @Test fun trustThatNothingShowsIsListedUntilTheUserDecides() = runBlocking<Unit> {

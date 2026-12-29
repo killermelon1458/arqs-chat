@@ -818,7 +818,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             }
             if (live) {
                 deps.retries.remove(key)
-                if (route.status == RouteState.Unavailable) lifecycleEngine.linkReturned(route.linkId)
+                // Earlier texts still backing off are due again too, so that all go as written.
+                if (route.status == RouteState.Unavailable && lifecycleEngine.linkReturned(route.linkId)) {
+                    engine.retryNow()
+                }
                 continue
             }
             if (route.status == RouteState.Unavailable) continue
