@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.contacts
 
+import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import us.voidpoint.arqs.chat.contract.ChatError
 import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.NextAction
@@ -129,8 +130,9 @@ class ContactPublisher(
             val route = transport.activeRoute(contact.id)
             // A route to another endpoint belongs to the old keys. Between the same endpoints the
             // relay keeps one link, and retiring its row would forbid adopting that link again.
+            // The old link is revoked as well, from a cleanup record saved with this change.
             if (route != null && route.remoteEndpoint != identity.offeredEndpoint) {
-                transport.retireRoute(route.id, now, now)
+                RoomLifecycleStore(chatStore).replaceRoute(route.id, now)
             }
         }
         ensureConversation(updated)

@@ -543,6 +543,11 @@ class ContactPublicationTest {
             assertEquals(replaced.relationshipId!!.toHex(), after.relationshipId)
             assertTrue(after.updatedAtMs > before.updatedAtMs)
             assertNull(bob.chatStore.transportDao().activeRoute(after.id))
+            // The old link is queued for revocation, and still is after the restart.
+            assertEquals(
+                1,
+                bob.chatStore.transportDao().dueCleanup(Long.MAX_VALUE, 100).count { it.targetKind.endsWith("Link") },
+            )
 
             assertEquals(Route.Active, bob.routeResult(replaced).ok().route)
             assertEquals(1L, bob.chatStore.transportDao().activeRoute(after.id)!!.generation)

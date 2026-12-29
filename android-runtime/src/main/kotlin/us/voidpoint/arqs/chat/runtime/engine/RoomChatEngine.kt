@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
+import kotlinx.coroutines.flow.flow
 import us.voidpoint.arqs.chat.files.transfer.TransferKey
 import us.voidpoint.arqs.chat.runtime.platform.RuntimeHealth
 import java.io.IOException
@@ -112,6 +113,9 @@ private data class Local(
  */
 private const val SETTLE_MS = 15_000L
 private const val WIFI_CHECK_MS = 30_000L
+
+/** How often an open chat is read again although nothing was written. */
+private const val HISTORY_RECHECK_MS = 60_000L
 
 class RoomChatEngine(
     private val deps: RuntimeDependencies,
@@ -356,9 +360,14 @@ class RoomChatEngine(
     override fun history(id: ConversationId, window: HistoryWindow): Flow<Load<MessagePage>> =
         observe(
             combine(
-                chat.changes("message", "message_tombstone", "file_transfer", "chunk_transfer", "group_delivery", "group_member"),
+                chat.changes(
+                    "message", "message_tombstone", "file_transfer", "chunk_transfer", "group_delivery", "group_member",
+                    "route",
+                ),
                 waits,
-            ) { _, _ -> },
+                // What can be sent again also changes by time alone, when a packet expires at the server.
+                flow { while (true) { emit(Unit); delay(HISTORY_RECHECK_MS) } },
+            ) { _, _, _ -> },
         ) { Load.Data(views.history(id, window)) }
 
     override fun search(query: SearchQuery): Flow<Load<SearchPage>> =
