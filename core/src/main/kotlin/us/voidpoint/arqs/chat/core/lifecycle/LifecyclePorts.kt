@@ -154,6 +154,9 @@ interface LifecycleStore {
     fun activeServer(): ActiveServer?
 
     /** Retires the server record, keeping it and its credential reference for cleanup. */
+    /** No link of this server's account can be revoked any more; none is tried again. */
+    fun abandonLinks(serverId: Int, nowMs: Long)
+
     fun retireServer(serverId: Int, nowMs: Long)
 
     /** Inserts the job, or makes an existing one due again with nothing given up yet. */

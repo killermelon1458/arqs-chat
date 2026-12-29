@@ -656,7 +656,8 @@ class InboundAcceptor(
             }
         return when (active.status) {
             RouteState.Missing, RouteState.Pending -> RouteUnavailableException()
-            RouteState.Disconnected, RouteState.CleanupPending, RouteState.Revoked -> PermanentRejectException()
+            RouteState.Disconnected, RouteState.CleanupPending, RouteState.Revoked, RouteState.Unrevocable ->
+                PermanentRejectException()
             // What still arrives over an unlisted link was sent by the peer it names; only sending pauses.
             RouteState.Active, RouteState.Unavailable -> when {
                 route == null -> RouteUnavailableException()

@@ -50,6 +50,8 @@ enum class RouteState {
     Revoked,
     /** The server stopped listing the link. The route is kept, and resumes if the same link returns. */
     Unavailable,
+    /** The account that owns the link lost its key: nothing can ever revoke it. Kept for the record. */
+    Unrevocable,
 }
 
 enum class Direction {

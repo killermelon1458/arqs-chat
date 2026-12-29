@@ -70,7 +70,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     }
 
     override fun retireRoutes(contactId: String, nowMs: Long): List<String> {
-        val ids = ids("SELECT id FROM route WHERE contactId = ? AND status != 'Revoked' ORDER BY id", contactId)
+        val ids = ids("SELECT id FROM route WHERE contactId = ? AND status NOT IN ('Revoked', 'Unrevocable') ORDER BY id", contactId)
         for (id in ids) setRoute(id, RouteState.CleanupPending, nowMs)
         return ids
     }
@@ -200,6 +200,11 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     }
 
     override fun activeServer(): ActiveServer? = transport.activeServer()?.let { ActiveServer(it.id, it.origin) }
+
+    override fun abandonLinks(serverId: Int, nowMs: Long) {
+        val ids = ids("SELECT id FROM route WHERE serverId = ? AND status != 'Revoked' ORDER BY id", serverId.toString())
+        for (id in ids) setRoute(id, RouteState.Unrevocable, nowMs)
+    }
 
     override fun retireServer(serverId: Int, nowMs: Long) {
         transport.server(serverId)?.let {

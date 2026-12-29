@@ -184,6 +184,7 @@ class LifecycleEngine(
             if (credentialLost) {
                 store.jobs().filter { it.kind == CleanupKind.Link && store.route(it.target)?.serverId == server.id }
                     .forEach { store.completeJob(it, now) }
+                store.abandonLinks(server.id, now)
             } else {
                 store.schedule(CleanupJob(CleanupKind.ServerSessions, "", server.origin), now)
             }

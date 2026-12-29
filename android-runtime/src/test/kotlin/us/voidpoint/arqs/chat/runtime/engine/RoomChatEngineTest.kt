@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.engine
 
+import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
@@ -212,6 +213,8 @@ private class Device(private val network: Network, private val groups: Boolean =
     suspend fun ready() = await { engine.loaded.value }
 
     /** What the runtime's deferred ledger records when received data is dropped. */
+    fun pendingLinkCleanups() = chatStore.transportDao().dueCleanup(Long.MAX_VALUE, Int.MAX_VALUE)
+        .count { it.targetKind.endsWith(CleanupKind.Link.name) }
     fun dropReceivedData() = DeferredLedger(chatStore, System::currentTimeMillis).refused("0".repeat(64))
 
     /** Read receipts that could still be sent. */
@@ -498,6 +501,10 @@ class RoomChatEngineTest {
         await { alice.engine.conversations.value.singleOrNull()?.route != Route.Active }
         assertEquals("before the loss", alice.messages().single().text)
 
+        // Disconnecting must not bring back cleanup at the account whose key is gone.
+        alice.engine.submit(Command.Disconnect(alice.engine.conversations.value.single().contact)).ok()
+        delay(500)
+        assertEquals(0, alice.pendingLinkCleanups())
         alice.engine.setForeground(true)
         alice.catchUp()
         bob.catchUp()
