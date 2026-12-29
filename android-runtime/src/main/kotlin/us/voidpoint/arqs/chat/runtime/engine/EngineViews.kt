@@ -2,6 +2,8 @@ package us.voidpoint.arqs.chat.runtime.engine
 
 import java.time.Instant
 import java.util.UUID
+import us.voidpoint.arqs.chat.contract.GroupSupport
+import us.voidpoint.arqs.chat.core.ports.GROUP_FEATURE
 import us.voidpoint.arqs.chat.contract.Cancelled
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.files.transfer.TransferReason
@@ -59,6 +61,7 @@ internal class EngineViews(
                 outgoingEvidence = last?.takeIf { it.direction == StoredDirection.Outgoing }
                     ?.let { Evidence.valueOf(it.evidence.name) },
                 acceptsFiles = contact.acceptsFiles(),
+                groupSupport = contact.groupSupport(),
             )
         }
     }
@@ -279,3 +282,9 @@ internal fun ContactEntity.acceptsAvatar(): Boolean = features?.split(',')?.cont
 internal fun ContactEntity.acceptsTransfers(): Boolean = features?.split(',')?.contains("tacr1") == true
 
 internal fun ContactEntity.acceptsFiles(): Boolean = features?.split(',')?.contains("file1") == true
+
+internal fun ContactEntity.groupSupport(): GroupSupport = when {
+    features == null -> GroupSupport.Unknown
+    features.split(',').contains(GROUP_FEATURE) -> GroupSupport.Yes
+    else -> GroupSupport.No
+}

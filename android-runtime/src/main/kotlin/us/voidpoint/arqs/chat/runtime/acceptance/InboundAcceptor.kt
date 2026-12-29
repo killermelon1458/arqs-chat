@@ -22,6 +22,7 @@ import us.voidpoint.arqs.chat.files.FileNames
 import us.voidpoint.arqs.chat.runtime.files.ChunkedTransfers
 import us.voidpoint.arqs.chat.files.FileLimits
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
+import us.voidpoint.arqs.chat.runtime.groups.GroupCoordinator
 import us.voidpoint.arqs.chat.runtime.files.StorageSpace
 import us.voidpoint.arqs.chat.runtime.files.isNoSpace
 import us.voidpoint.arqs.chat.runtime.lifecycle.LocalPictures
@@ -124,6 +125,8 @@ class InboundAcceptor(
         { _, _, _ -> },
     /** Events of chunked transfers; without it offers have no app effect. */
     private val transfers: ChunkedTransfers? = null,
+    /** Group events; without it they have no app effect. */
+    private val groups: GroupCoordinator? = null,
     /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
     private val onPeerTraffic: (relationshipId: String) -> Unit = {},
 ) : InboundAcceptance {
@@ -540,6 +543,11 @@ class InboundAcceptor(
             is ChatContent.FileOffer ->
                 applyOffer(local, contact, message.relationshipId.toHex(), event, content, hex(payload))
             is ChatContent.FileAccept, is ChatContent.FileFlow -> Unit
+            is ChatContent.GroupInvite, is ChatContent.GroupVote, is ChatContent.GroupEnd,
+            is ChatContent.GroupControlAck,
+            -> groups?.receive(local, sender, event, payload, hex(payload))
+            // Group messages and their receipts are not implemented yet.
+            is ChatContent.GroupText, is ChatContent.GroupReceipt -> Unit
         }
     }
 
@@ -908,7 +916,10 @@ class InboundAcceptor(
                             armRefusal(ReceiptKind.valueOf(refused), sender, id, contact.conversationId)
                         }
                     }
-                } else if (event != null && event.content is ChatContent.Text) {
+                } else if (event != null && event.content !is ChatContent.Text) {
+                    // Only a group control event is remembered; anything else is unknown to it.
+                    groups?.duplicate(local, sender, event, hex(payload))
+                } else if (event != null) {
                     val id = event.id.toString()
                     val messages = store.messageDao()
                     if (messages.tombstone(local, sender, id) == null &&

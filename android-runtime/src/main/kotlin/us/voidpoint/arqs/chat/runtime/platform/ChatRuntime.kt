@@ -34,6 +34,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
 import us.voidpoint.arqs.chat.core.inbound.InboundLimits
 import us.voidpoint.arqs.chat.core.ports.CHAT_FEATURES
+import us.voidpoint.arqs.chat.core.ports.GROUP_FEATURE
+import us.voidpoint.arqs.chat.runtime.groups.GroupCoordinator
 import us.voidpoint.arqs.chat.files.FileLimits
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
 import us.voidpoint.arqs.chat.runtime.files.StorageSpace
@@ -121,7 +123,14 @@ class RuntimeDependencies(
     val responseCapBytes: Long = FileLimits.DEFAULT_RESPONSE_CAP,
     /** What this build advertises to contacts; see [CHAT_FEATURES]. */
     val features: List<String> = CHAT_FEATURES,
+    /**
+     * Group chats, and the "group1" feature that goes with them. Off in ordinary builds until the
+     * integrated feature has been reviewed.
+     */
+    val groups: Boolean = false,
 ) {
+    val advertised: List<String> = if (groups) features + GROUP_FEATURE else features
+
     /** Route-only repair stays off until its release gate passes; only tests may set this. */
     internal var routeOnlyEnabled: Boolean = false
 }
@@ -190,7 +199,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         E2eeOutboundSealer(deps.e2ee),
         createChatCodec(),
         deps.clock,
-        features = deps.features,
+        features = deps.advertised,
         serverLimits = deps.limits::current,
         filesInFlight = FileLimits.IN_FLIGHT_PER_CONTACT,
     )
@@ -200,6 +209,12 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         chat, files, engine, E2eeOutboundSealer(deps.e2ee), ActiveTransport(::binding, health), deps.fileLimits,
         deps.storageSpace, deps.clock, ::localIdentity, deps.limits, deps.downloads, deps.metered,
     )
+    /** Group membership; inert while groups are off. */
+    val groupChats = GroupCoordinator(chat, engine, deps.clock, deps.groups)
+
+    /** The local identity for a user action on a group, or null while it is not usable. */
+    fun groupIdentity(): String? = if (ready()) localIdentity() else null
+
     private val transferWake = Channel<Unit>(Channel.CONFLATED)
     private val maintenanceWake = Channel<Unit>(Channel.CONFLATED)
 
@@ -270,6 +285,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 onFileRefused = { peer, id, reason -> engine.refuseFile(peer, id, reason) },
                 pictures = pictures,
                 transfers = transfers,
+                groups = groupChats,
             )
         }
         // A receive side that cannot be built must not stop sending, and must not go unsaid.
@@ -329,7 +345,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     /** Recovery, cleanup, publication, route checks, deferred reprocessing and notifications. */
     private fun advertiseFeatures() {
-        val features = deps.features.joinToString(",")
+        val features = deps.advertised.joinToString(",")
         if (deps.downloads.advertised == features) return
         chat.inTransaction {
             val dao = chat.installationDao()
@@ -373,6 +389,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             val deferred = step(0) { current.acceptor?.reprocessDeferred()?.accepted ?: 0 }
             step(0) { lifecycleEngine.publishOwnName() }
             step(0) { publishOwnAvatar() }
+            // After publication, so a new pairing can complete a waiting group.
+            step(Unit) { groupChats.advance(localIdentity()); groupChats.pump(localIdentity()) }
             step(Unit) { mergeDelivered() }
             step(Unit) { failStaleFiles() }
             step(Unit) { notifications.publish() }
@@ -461,7 +479,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     /** Submits what is due. Without a usable enrollment nothing is attempted or counted. */
     suspend fun drain() = withContext(deps.io) {
-        if (ready() && binding().transport != null) engine.drain()
+        if (ready() && binding().transport != null) {
+            isolated(RuntimeHealth.Area.Sending) { groupChats.pump(localIdentity()) }
+            engine.drain()
+        }
     }
 
     /**
@@ -610,6 +631,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             outbox.runnable(Long.MAX_VALUE, 1).firstOrNull()?.let { due += it.nextAttemptAtMs ?: now }
             outbox.pendingReceipts(Long.MAX_VALUE, 1).firstOrNull()?.let { due += it.nextAttemptAtMs ?: now }
         }
+        groupChats.nextDeadlineMs(localIdentity())?.let { due += it }
         lifecycleStore.transaction { lifecycleStore.jobs() }
             .filter { it.nextAttemptAtMs != CleanupJob.PARKED }
             .forEach { due += it.nextAttemptAtMs ?: now }

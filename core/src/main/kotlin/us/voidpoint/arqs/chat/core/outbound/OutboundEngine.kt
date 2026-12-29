@@ -41,6 +41,16 @@ private const val REFUSED = "refused:"
 private const val LOST = "stored-bytes-missing"
 private val RUNNABLE = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
 
+/** Outbox key prefix of a group control event that waits for the peer's acknowledgement. */
+const val GROUP_EVENT_KEY = "group:"
+/** Outbox key prefix of a group control acknowledgement. */
+const val GROUP_ACK_KEY = "groupack:"
+private const val ACK_REPEAT_MS = 60_000L
+/** Failures that end with the contact's situation, so the same event may be tried again. */
+private val PATH_FAILURES = setOf(
+    ErrorCode.Blocked, ErrorCode.RouteUnavailable, ErrorCode.VerificationRequired, ErrorCode.ReplacementRequired,
+).map { it.name }
+
 /**
  * Durable outbound workflow. Admission, evidence merge and triggers are blocking store calls;
  * [drain] and [retry] submit to the transport. Use one instance per database: it serializes
@@ -166,6 +176,41 @@ class OutboundEngine(
             newItem(OutboundKind.Control, conversationId, path, "$subject#${queued.size}-$now", bytes, now),
         )
         Admission.Accepted(Unit)
+    }
+
+    /**
+     * Gives one group event, whose bytes the caller keeps, to the outbox once. Repeating it changes
+     * nothing unless the contact's binding changed or the send failed for a reason that has passed.
+     * [repeat] sends it again, as an acknowledgement is when the peer asks again.
+     */
+    suspend fun queueEvent(conversationId: UUID, key: String, payload: ByteArray, repeat: Boolean = false): Admission<Unit> =
+        sending.withLock {
+            var resend: Pair<String, OutboundPath>? = null
+            val result: Admission<Unit> = store.transaction {
+                val path = when (val found = store.path(conversationId)) {
+                    is PathResult.Ready -> found.path
+                    is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+                }
+                val now = clock()
+                val current = store.itemByKey(path.recipient, OutboundKind.Control, key)
+                if (current == null) {
+                    store.insertItem(newItem(OutboundKind.Control, conversationId, path, key, payload, now))
+                } else if (current.payload != null) {
+                    val last = store.packets(current.id).lastOrNull()?.lastSubmittedAtMs
+                    val again = repeat && current.state !in RUNNABLE && (last == null || now - last >= ACK_REPEAT_MS)
+                    val recovered = current.state == OutboundState.Failed && current.lastError in PATH_FAILURES
+                    if (!pinned(current, path) || again || recovered) resend = current.id to path
+                }
+                Admission.Accepted(Unit)
+            }
+            resend?.let { (id, path) -> requeue(id, path, PacketOrigin.Rearm) }
+            result
+        }
+
+    /** Ends the delivery of a group event: it was acknowledged, or nothing waits for it any more. */
+    fun settleEvent(recipient: String, key: String, reason: String) = store.transaction {
+        val item = store.itemByKey(recipient, OutboundKind.Control, key) ?: return@transaction
+        if (item.state != OutboundState.Terminal) finish(item, reason, clock())
     }
 
     /**
@@ -480,7 +525,9 @@ class OutboundEngine(
     fun onPeerCommunication(sender: String, relationshipId: String): Int = store.transaction {
         val now = clock()
         var queued = 0
-        for (item in store.items(sender, OutboundKind.Message)) {
+        val unconfirmed = store.items(sender, OutboundKind.Message) +
+            store.items(sender, OutboundKind.Control).filter { it.key.startsWith(GROUP_EVENT_KEY) }
+        for (item in unconfirmed) {
             if (item.state != OutboundState.Sent && item.state != OutboundState.ConfirmationUnknown) continue
             if (item.relationshipId != relationshipId || item.postExpiryCount >= policy.maxPostExpiry) continue
             val last = item.lastPostExpiryAtMs
@@ -499,8 +546,10 @@ class OutboundEngine(
             }
             val path = (store.path(item.conversationId) as? PathResult.Ready)?.path ?: continue
             if (path.recipient != sender || !pinned(item, path)) continue
-            val message = store.message(sender, UUID.fromString(item.key)) ?: continue
-            if (delivered(message)) continue
+            if (item.kind == OutboundKind.Message) {
+                val message = store.message(sender, UUID.fromString(item.key)) ?: continue
+                if (delivered(message)) continue
+            }
             // The same sealed bytes under a new packet ID: the recipient deduplicates them.
             store.insertPacket(newPacket(item.id, packet.number + 1, path, packet.envelope, origin, now))
             val updated = item.copy(

@@ -97,6 +97,60 @@ data class ConversationSummary(
     val outgoingEvidence: Evidence?,
     /** The contact's build has said that it can receive files. */
     val acceptsFiles: Boolean = false,
+    val groupSupport: GroupSupport = GroupSupport.Unknown,
+)
+
+/** What a contact's build has said about group chats. [Unknown] until it has said anything. */
+enum class GroupSupport { Unknown, No, Yes }
+
+/** [Invited] and [Waiting] are a pending setup; [Waiting] means this user has agreed. */
+enum class GroupState { Invited, Waiting, Active, Declined, Cancelled, Expired }
+
+enum class GroupAnswer { None, Accepted, Declined, Cancelled, Left }
+
+/** What this device still needs before it can join a group with this member. */
+enum class GroupRequirement { Ready, NotPaired, Blocked, SupportUnknown, NeedsUpdate }
+
+data class GroupMemberView(
+    val fingerprint: String,
+    /** Null for this user and for someone this device is not paired with. */
+    val contact: ContactId?,
+    /** The local label, or a fingerprint prefix; for this user, the own display name. */
+    val label: String,
+    /** A name the creator sent for someone not paired here. Show it as unconfirmed. */
+    val invitedName: String?,
+    val isSelf: Boolean,
+    val isCreator: Boolean,
+    /** Only what this device heard from the member directly. */
+    val answer: GroupAnswer,
+    val requirement: GroupRequirement,
+    /** An event of this group has not been acknowledged by this member. */
+    val sending: Boolean,
+)
+
+data class GroupView(
+    val conversation: ConversationId,
+    val title: String,
+    /** The user's own name for the group, if any. */
+    val localName: String?,
+    val state: GroupState,
+    val createdByYou: Boolean,
+    val members: List<GroupMemberView>,
+    /** Set while the setup is pending. */
+    val expiresAt: Instant?,
+    val canAccept: Boolean,
+    val muted: Boolean,
+    val unread: Int,
+)
+
+/** One intended recipient of a sent group message. */
+data class RecipientDelivery(
+    /** Full fingerprint. */
+    val member: String,
+    val label: String,
+    val evidence: Evidence,
+    val sendStatus: SendStatus?,
+    val leftBeforeArrival: Boolean,
 )
 
 data class ContactView(
@@ -145,6 +199,10 @@ data class Message(
      * under the same ID.
      */
     val unconfirmed: Boolean = false,
+    /** In a group, the full fingerprint of who wrote it; null in a direct chat. */
+    val sender: String? = null,
+    /** In a group, one entry for each intended recipient of an outgoing message. */
+    val deliveries: List<RecipientDelivery> = emptyList(),
 )
 
 /** Why a file was not kept, or why its recipient refused it. */
@@ -296,6 +354,8 @@ data class Diagnostics(
     /** For every chat without its own, and those that have their own, by conversation. */
     val downloads: DownloadLimits = DownloadLimits(),
     val chatDownloads: Map<ConversationId, DownloadLimits> = emptyMap(),
+    /** Group invitations and early group events refused because a limit was reached. */
+    val refusedGroupEvents: Int = 0,
     /** Saved pairings whose protection key is lost, which the user may set aside together. */
     val lostKeyPairings: Set<String> = emptySet(),
     /** Why messages are not moving now, or null. */
@@ -353,11 +413,23 @@ class AvatarInput(bytes: ByteArray) {
     fun copyBytes(): ByteArray = data.copyOf()
 }
 
-data class SendText(val requestId: UUID, val conversation: ConversationId, val text: String, val replyTo: MessageId?)
+data class SendText(
+    val requestId: UUID,
+    val conversation: ConversationId,
+    val text: String,
+    val replyTo: MessageId?,
+    /** In a group, who wrote [replyTo]: IDs are unique only per sender. */
+    val replySender: String? = null,
+)
 
 private val NO_PENDING_PAIRINGS: StateFlow<List<SessionId>> = MutableStateFlow(emptyList())
 
+private val NO_GROUPS: StateFlow<List<GroupView>> = MutableStateFlow(emptyList())
+
 interface ChatEngine {
+    /** False in a build that does not offer group chats. */
+    val groupsAvailable: Boolean get() = false
+    val groups: StateFlow<List<GroupView>> get() = NO_GROUPS
     /** Uses the app's own key and setup against its server. Changes nothing. */
     suspend fun checkOwnConnection(): OwnConnection = OwnConnection(false, "This build can't check it.")
 

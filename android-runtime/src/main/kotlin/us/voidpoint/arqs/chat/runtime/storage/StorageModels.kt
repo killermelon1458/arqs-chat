@@ -165,6 +165,8 @@ data class InstallationEntity(
     val updatedAtMs: Long,
     @ColumnInfo(defaultValue = "0") val avatarRevision: Long = 0,
     @ColumnInfo(defaultValue = "0") val shareAvatar: Boolean = false,
+    /** Group invitations or early events refused because a limit was reached. */
+    @ColumnInfo(defaultValue = "0") val groupRefusals: Int = 0,
 )
 
 @Entity(

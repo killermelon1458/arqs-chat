@@ -81,6 +81,8 @@ internal class Node(
     /** Zero, so that a background pass ends as soon as a transfer has to wait. */
     private val quietRounds: Int = 0,
     private val resumeRounds: Int = quietRounds,
+    /** A build with group chats on. */
+    private val groups: Boolean = false,
 ) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
@@ -192,7 +194,7 @@ internal class Node(
     private fun newRuntime(credentials: (String) -> String? = { "key" }) = ChatRuntime(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
-            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, limitStore = limitStore, downloads = downloads, metered = { metered },
+            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, groups = groups, limitStore = limitStore, downloads = downloads, metered = { metered },
             limits = Limits(user = limitStore::load).also { limits = it },
             transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds, resumeQuietRounds = resumeRounds),
@@ -212,7 +214,7 @@ internal class Node(
         runtime = newRuntime()
     }
 
-    fun contactId(peer: Node) = "contact-${peer.identity}"
+    fun contactId(peer: Node) = UUID.nameUUIDFromBytes("contact-${peer.identity}".toByteArray()).toString()
     fun conversationId(peer: Node): UUID = UUID.nameUUIDFromBytes((identity + peer.identity).toByteArray())
     fun history(peer: Node) = chat.messageDao().history(conversationId(peer).toString())
     fun outbox(peer: Node) = chat.outboxDao().outboxFor(peer.identity, "Message")

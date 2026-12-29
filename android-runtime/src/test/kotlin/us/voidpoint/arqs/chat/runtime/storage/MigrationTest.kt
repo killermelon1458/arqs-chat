@@ -27,9 +27,9 @@ class MigrationTest {
     private fun e2ee(chat: ChatStore) =
         ChatE2ee(ChatE2eeSecurityStore(chat), protector, ApplicationContext.of(APPLICATION_CONTEXT))
 
-    /** Creates the version 1 tables from the exported schema of the released build. */
-    private fun createVersionOne(db: SQLiteDatabase) {
-        val path = "us.voidpoint.arqs.chat.runtime.storage.ChatDatabase/1.json"
+    /** Creates the tables of [version] from the exported schema of that build. */
+    private fun createVersion(db: SQLiteDatabase, version: Int) {
+        val path = "us.voidpoint.arqs.chat.runtime.storage.ChatDatabase/$version.json"
         val schema = JSONObject(File("schemas/$path").readText()).getJSONObject("database")
         val entities = schema.getJSONArray("entities")
         for (i in 0 until entities.length()) {
@@ -43,7 +43,7 @@ class MigrationTest {
         }
         val setup = schema.getJSONArray("setupQueries")
         for (i in 0 until setup.length()) db.execSQL(setup.getString(i))
-        db.version = 1
+        db.version = version
     }
 
     @Test
@@ -57,12 +57,13 @@ class MigrationTest {
         val file = context.getDatabasePath(name)
         file.parentFile!!.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
-            createVersionOne(db)
+            createVersion(db, 1)
             db.execSQL("ATTACH DATABASE '${scratch.file.absolutePath}' AS scratch")
             val extra = db.rawQuery(
                 "SELECT name, sql FROM scratch.sqlite_master WHERE type = 'table' AND name NOT IN " +
                     "(SELECT name FROM main.sqlite_master) AND name NOT LIKE 'sqlite_%' " +
-                    "AND name NOT IN ('file_transfer', 'chunk_transfer', 'room_table_modification_log')",
+                    "AND name NOT IN ('file_transfer', 'chunk_transfer', 'room_table_modification_log', " +
+                    "'group_chat', 'group_member', 'group_event', 'group_outbound')",
                 null,
             ).use { c -> generateSequence { if (c.moveToNext()) c.getString(0) to c.getString(1) else null }.toList() }
             for ((table, sql) in extra) {
@@ -87,7 +88,8 @@ class MigrationTest {
         }
 
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
             assertEquals("Me", chat.installation()!!.displayName)
@@ -105,6 +107,45 @@ class MigrationTest {
             database.close()
             context.deleteDatabase(name)
             scratch.close()
+        }
+    }
+
+    /** The released versions 0.12.0 to 0.23.0 use version 5. */
+    @Test
+    fun versionFiveHistoriesAndQueuedWorkSurviveTheGroupTables() {
+        val name = "migration-${UUID.randomUUID()}"
+        val file = context.getDatabasePath(name)
+        file.parentFile!!.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            createVersion(db, 5)
+            db.execSQL(
+                "INSERT INTO installation VALUES (1,'Available','Active','Me',NULL,4,'System',NULL,1,1,NULL,9,2,1)",
+            )
+            db.execSQL(
+                "INSERT INTO message (id,conversationId,recipientIdentityId,senderIdentityId,direction," +
+                    "contentType,content,contentDigest,replyToId,senderTimestampMs,evidence,sendStatus," +
+                    "retryable,failureReason,acceptedAtMs,updatedAtMs) VALUES ('m','v','p','me','Outgoing'," +
+                    "'text.v1','kept','d',NULL,1,'Queued','Queued',0,NULL,1,1)",
+            )
+            db.execSQL(
+                "INSERT INTO outbox (id,kind,conversationId,recipientIdentityId,routeId,relationshipId," +
+                    "generation,dedupeKey,payload,contentDigest,state,attemptCount,nextAttemptAtMs,lastError," +
+                    "terminalReason,createdAtMs,updatedAtMs,postExpiryCount,lastPostExpiryAtMs) VALUES " +
+                    "('o','Message','v','p','r','rel',0,'m',X'7B7D',NULL,'Pending',0,NULL,NULL,NULL,1,1,0,NULL)",
+            )
+        }
+        val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
+            .addMigrations(MIGRATION_5_6).allowMainThreadQueries().build()
+        try {
+            val chat = ChatStore(database)
+            assertEquals(0, chat.installation()!!.groupRefusals)
+            assertEquals("nothing is sent again", 4L, chat.installation()!!.displayNameRevision)
+            assertEquals("kept", chat.messageDao().history("v").single().content)
+            assertEquals(OutboxState.Pending, chat.outboxDao().outbox("o")!!.state)
+            assertEquals(emptyList<GroupEntity>(), chat.groupDao().groups("me"))
+        } finally {
+            database.close()
+            context.deleteDatabase(name)
         }
     }
 }

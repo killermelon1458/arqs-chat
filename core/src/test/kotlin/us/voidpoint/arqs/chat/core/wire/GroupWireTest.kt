@@ -46,7 +46,15 @@ class GroupWireTest {
         assertEquals(vector, GroupDescriptor.create(one, listOf(three, one, two), nonce)!!.groupId)
     }
 
-    /** Computed with sha256sum over the serialization written out by hand, not by this code. */
+    /** The expected ID was computed with sha256sum over the serialization written out by hand. */
+    @Test
+    fun aSecondVectorWithFourMembers() {
+        val four = GroupDescriptor.create(
+            two, listOf("f".repeat(64), three, one, two), UUID.fromString("9b2d7c3a-0f4e-4a71-8c25-6d1e9f0a2b34"),
+        )!!
+        assertEquals("b8461551e8de3a3f21a726e7572578eb3a519ed5b5135a1796dbe9cd31673b78", four.groupId)
+    }
+
     @Test
     fun anotherCreatorOrNonceGivesAnotherGroup() {
         val other = GroupDescriptor.create(two, listOf(one, two, three), nonce)!!

@@ -7,6 +7,7 @@ import us.voidpoint.arqs.chat.core.ports.CodecError
 import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
 import us.voidpoint.arqs.chat.core.ports.GROUP_CONTROL_MAX_BYTES
+import us.voidpoint.arqs.chat.core.ports.GROUP_MAX_MEMBERS
 import us.voidpoint.arqs.chat.core.ports.GROUP_NAME_MAX_BYTES
 import us.voidpoint.arqs.chat.core.ports.GroupDescriptor
 import us.voidpoint.arqs.chat.core.ports.GroupReply

@@ -23,8 +23,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PairingSessionEntity::class,
         FileTransferEntity::class,
         ChunkTransferEntity::class,
+        GroupEntity::class,
+        GroupMemberEntity::class,
+        GroupEventEntity::class,
+        GroupOutboundEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -42,8 +46,10 @@ abstract class ChatDatabase : RoomDatabase() {
 
     abstract fun transferDao(): TransferDao
 
+    abstract fun groupDao(): GroupDao
+
     companion object {
-        const val VERSION: Int = 4
+        const val VERSION: Int = 6
         const val DATABASE_NAME: String = "arqs-chat.db"
     }
 }
@@ -111,5 +117,57 @@ val MIGRATION_4_5: Migration = object : Migration(4, 5) {
         // chunkSends was a count of sends and is now one past the highest index sent.
         db.execSQL("UPDATE `chunk_transfer` SET `chunkSends` = 0")
         db.execSQL("UPDATE `installation` SET `displayNameRevision` = `displayNameRevision` + 1")
+    }
+}
+
+/** Additive: group chats. Nothing is advertised or changed for contacts while groups are off. */
+val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `installation` ADD COLUMN `groupRefusals` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `group_chat` (`groupId` TEXT NOT NULL, `conversationId` " +
+                "TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `creator` TEXT NOT NULL, `nonce` TEXT " +
+                "NOT NULL, `members` TEXT NOT NULL, `suggestedName` TEXT, `localName` TEXT, `state` " +
+                "TEXT NOT NULL, `createRequestId` TEXT, `muted` INTEGER NOT NULL, `unreadCount` " +
+                "INTEGER NOT NULL, `draft` TEXT, `draftReplyTo` TEXT, `lastMessageAtMs` INTEGER, " +
+                "`createdAtMs` INTEGER NOT NULL, `deadlineMs` INTEGER NOT NULL, `updatedAtMs` INTEGER " +
+                "NOT NULL, PRIMARY KEY(`groupId`))",
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_group_chat_conversationId` ON `group_chat` " +
+                "(`conversationId`)",
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_group_chat_createRequestId` ON `group_chat` " +
+                "(`createRequestId`)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `group_member` (`groupId` TEXT NOT NULL, `fingerprint` " +
+                "TEXT NOT NULL, `invitedName` TEXT, `decision` TEXT, `exit` TEXT, `updatedAtMs` " +
+                "INTEGER NOT NULL, PRIMARY KEY(`groupId`, `fingerprint`))",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `group_event` (`senderIdentityId` TEXT NOT NULL, `eventId` " +
+                "TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, `digest` TEXT " +
+                "NOT NULL, `payload` BLOB, `receivedAtMs` INTEGER NOT NULL, `expiresAtMs` INTEGER NOT " +
+                "NULL, PRIMARY KEY(`senderIdentityId`, `eventId`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_group_event_groupId` ON `group_event` (`groupId`)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `group_outbound` (`recipientIdentityId` TEXT NOT NULL, " +
+                "`eventId` TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, " +
+                "`kind` TEXT NOT NULL, `forEventId` TEXT, `payload` BLOB NOT NULL, `state` TEXT NOT " +
+                "NULL, `createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY " +
+                "KEY(`recipientIdentityId`, `eventId`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_group_outbound_state` ON `group_outbound` (`state`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_group_outbound_groupId` ON `group_outbound` " +
+                "(`groupId`)",
+        )
     }
 }

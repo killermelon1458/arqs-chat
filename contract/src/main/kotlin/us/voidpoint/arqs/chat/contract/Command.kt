@@ -1,6 +1,22 @@
 package us.voidpoint.arqs.chat.contract
 
 sealed interface Command<T> {
+    /**
+     * Creates a group with these contacts and this user. Repeating [requestId] makes no second group.
+     * [name] is suggested to the others and each may change it for themselves.
+     */
+    data class CreateGroup(val requestId: java.util.UUID, val members: List<ContactId>, val name: String?) :
+        Command<ConversationId>
+    data class AcceptGroup(val conversation: ConversationId) : Command<Unit>
+    data class DeclineGroup(val conversation: ConversationId) : Command<Unit>
+    /** Ends a pending setup: by its creator, or by someone who had accepted. */
+    data class CancelGroup(val conversation: ConversationId) : Command<Unit>
+    /** Leaves an active group, which the others carry on. */
+    data class LeaveGroup(val conversation: ConversationId) : Command<Unit>
+    /** Local only. Null restores the starting title. */
+    data class RenameGroup(val conversation: ConversationId, val name: String?) : Command<Unit>
+    /** Sends again what members have not acknowledged. */
+    data class RetryGroup(val conversation: ConversationId) : Command<Unit>
     data class Initialize(val displayName: String) : Command<OperationId>
     data class SetServer(val httpsOrigin: String) : Command<OperationId>
     data class ConfirmServerSwitch(val httpsOrigin: String) : Command<OperationId>

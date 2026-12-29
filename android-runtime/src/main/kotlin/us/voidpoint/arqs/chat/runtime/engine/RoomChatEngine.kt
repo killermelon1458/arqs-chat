@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteException
 import kotlinx.coroutines.Job
 import us.voidpoint.arqs.chat.core.limits.LimitValues
 import us.voidpoint.arqs.chat.contract.IncompletePairing
+import us.voidpoint.arqs.chat.contract.GroupView
 import us.voidpoint.arqs.chat.contract.LimitSettings
 import java.net.URI
 import java.time.Instant
@@ -83,6 +84,7 @@ private const val MAX_BYTES_IN_MEMORY = 48L * 1024 * 1024
 
 private val SNAPSHOT_TABLES = arrayOf(
     "installation", "contact", "conversation", "message", "file_transfer", "chunk_transfer", "server", "route", "cleanup_task",
+    "group_chat", "group_member", "group_outbound",
 )
 
 /** State that is not in the database. */
@@ -162,6 +164,9 @@ class RoomChatEngine(
     override val diagnostics: StateFlow<Diagnostics> = diagnosticsState.asStateFlow()
     override val pendingPairings: StateFlow<List<SessionId>> = pendingState.asStateFlow()
     override val confirmedPairings: StateFlow<List<SessionId>> = confirmedState.asStateFlow()
+    private val groupState = MutableStateFlow<List<GroupView>>(emptyList())
+    override val groups: StateFlow<List<GroupView>> = groupState.asStateFlow()
+    override val groupsAvailable: Boolean get() = deps.groups
 
     /** False until the stored state has been read; [installation] means nothing before that. */
     val loaded: StateFlow<Boolean> = loadedState.asStateFlow()
@@ -590,6 +595,17 @@ class RoomChatEngine(
                 scope.launch { isolated { enrollIfNeeded(explicit = true) } }
                 operation()
             }
+            is Command.CreateGroup -> group { local ->
+                runtime.groupChats.create(local, command.requestId, command.members.map { it.value.toString() }, command.name)
+            }
+            is Command.AcceptGroup -> group { runtime.groupChats.accept(it, command.conversation.value.toString()) }
+            is Command.DeclineGroup -> group { runtime.groupChats.decline(it, command.conversation.value.toString()) }
+            is Command.CancelGroup -> group { runtime.groupChats.cancel(it, command.conversation.value.toString()) }
+            is Command.RenameGroup ->
+                group { runtime.groupChats.rename(it, command.conversation.value.toString(), command.name) }
+            is Command.RetryGroup -> group { runtime.groupChats.retry(it, command.conversation.value.toString()) }
+            // Leaving an active group comes with group messages.
+            is Command.LeaveGroup -> rejected(ErrorCode.Unsupported)
             is Command.SetOwnName -> runtime.lifecycle.setOwnName(command.name).also { if (it is Admission.Accepted) kick() }
             is Command.SetOwnAvatar ->
                 runtime.pictures.setOwn(command.avatar).also { if (it is Admission.Accepted) kick() }
@@ -689,6 +705,11 @@ class RoomChatEngine(
             is Command.SetAsidePairing -> setAside(command)
             is Command.SetAsideLostKeyPairings -> setAsideLostKeys(command)
         }
+    }
+
+    private suspend fun <T : Any> group(block: suspend (local: String) -> Admission<T>): Admission<T> {
+        val local = runtime.groupIdentity() ?: return rejected(ErrorCode.KeyUnavailable)
+        return block(local).also { if (it is Admission.Accepted) runtime.onLocalChange() }
     }
 
     // Setup
@@ -1249,8 +1270,11 @@ class RoomChatEngine(
             )
         } ?: defaultPreferences()
         conversationState.value = summaries
+        groupState.value = state.fingerprint?.takeIf { identity == IdentityStatus.Available }
+            ?.let(runtime.groupChats::views).orEmpty()
         diagnosticsState.value = Diagnostics(
             held = views.held(),
+            refusedGroupEvents = row?.groupRefusals ?: 0,
             enrollment = enrollment,
             lastActivity = summaries.mapNotNull { it.updatedAt }.maxOrNull(),
             error = state.enrollmentError,
