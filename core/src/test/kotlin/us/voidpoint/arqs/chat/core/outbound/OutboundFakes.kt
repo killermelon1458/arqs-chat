@@ -82,6 +82,18 @@ internal class MemoryStore : OutboundStore {
         inside { items.values.find { it.recipient == recipient && it.kind == kind && it.key == key } }
     override fun items(recipient: String, kind: OutboundKind) =
         inside { items.values.filter { it.recipient == recipient && it.kind == kind } }
+    override fun resendable(
+        recipient: String, relationshipId: String, maxRepeats: Int, repeatedBefore: Long, limit: Int,
+    ): List<String> = inside {
+        items.values.filter {
+            it.recipient == recipient && it.relationshipId == relationshipId &&
+                it.state in setOf(OutboundState.Sent, OutboundState.ConfirmationUnknown) &&
+                (it.kind == OutboundKind.Message ||
+                    it.kind == OutboundKind.Control && it.key.startsWith(GROUP_EVENT_KEY)) &&
+                it.postExpiryCount < maxRepeats &&
+                (it.lastPostExpiryAtMs == null || it.lastPostExpiryAtMs!! <= repeatedBefore)
+        }.sortedBy { it.createdAtMs }.take(limit).map { it.id }
+    }
     override fun insertItem(item: OutboundItem) = inside {
         check(!failItemInsert) { "injected storage failure" }
         check(itemByKey(item.recipient, item.kind, item.key) == null)

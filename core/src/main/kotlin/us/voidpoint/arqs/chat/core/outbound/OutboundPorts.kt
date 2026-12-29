@@ -29,6 +29,14 @@ interface OutboundStore {
     fun insertItem(item: OutboundItem)
     fun updateItem(item: OutboundItem)
 
+    /**
+     * IDs of texts and group events to [recipient] under [relationshipId] that were sent, are not
+     * confirmed and have repeats left, oldest first.
+     */
+    fun resendable(
+        recipient: String, relationshipId: String, maxRepeats: Int, repeatedBefore: Long, limit: Int,
+    ): List<String>
+
     /** IDs of Pending, Waiting or Sending items due at [nowMs], oldest due first. */
     fun runnable(nowMs: Long, limit: Int): List<String>
 

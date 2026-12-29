@@ -23,6 +23,8 @@ data class UnreadRow(
     val failureReason: String?,
 )
 
+data class OutboxKey(val conversationId: String?, val dedupeKey: String)
+
 @Dao
 interface AppDao {
     @Query("SELECT * FROM installation WHERE id = 1")
@@ -267,6 +269,36 @@ interface OutboxDao {
             "COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
     )
     fun runnable(nowMs: Long, limit: Int): List<OutboxItemEntity>
+
+    /** Sent but unreceipted texts and group events that may still be repeated; no payloads are read. */
+    @Query(
+        "SELECT id FROM outbox WHERE recipientIdentityId = :recipient AND relationshipId = :relationshipId " +
+            "AND state IN ('Sent', 'ConfirmationUnknown') " +
+            "AND (kind = 'Message' OR (kind = 'Control' AND dedupeKey LIKE :eventPrefix || '%')) " +
+            "AND postExpiryCount < :maxRepeats " +
+            "AND (lastPostExpiryAtMs IS NULL OR lastPostExpiryAtMs <= :repeatedBefore) " +
+            "ORDER BY createdAtMs ASC LIMIT :limit",
+    )
+    fun resendable(
+        recipient: String, relationshipId: String, eventPrefix: String, maxRepeats: Int, repeatedBefore: Long,
+        limit: Int,
+    ): List<String>
+
+    /** What disabling a contact stops, without the payloads: scheduled sends and unreceipted files. */
+    @Query(
+        "SELECT conversationId, dedupeKey FROM outbox WHERE recipientIdentityId = :recipient AND kind = 'Message' " +
+            "AND (state IN ('Pending', 'Waiting', 'Sending') OR (substr(payload, 1, 1) = X'00' " +
+            "AND state NOT IN ('Terminal', 'Failed')))",
+    )
+    fun haltable(recipient: String): List<OutboxKey>
+
+    @Query(
+        "UPDATE outbox SET state = 'Failed', nextAttemptAtMs = NULL, lastError = :reason, updatedAtMs = :nowMs " +
+            "WHERE recipientIdentityId = :recipient AND kind = 'Message' " +
+            "AND (state IN ('Pending', 'Waiting', 'Sending') OR (substr(payload, 1, 1) = X'00' " +
+            "AND state NOT IN ('Terminal', 'Failed')))",
+    )
+    fun halt(recipient: String, reason: String, nowMs: Long)
 
     @Query("SELECT * FROM outbox WHERE recipientIdentityId = :recipientIdentityId AND kind = :kind ORDER BY createdAtMs ASC")
     fun outboxFor(recipientIdentityId: String, kind: String): List<OutboxItemEntity>

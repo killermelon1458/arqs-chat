@@ -43,6 +43,9 @@ private val RUNNABLE = setOf(OutboundState.Pending, OutboundState.Waiting, Outbo
 
 /** Outbox key prefix of a group control event that waits for the peer's acknowledgement. */
 const val GROUP_EVENT_KEY = "group:"
+
+/** The most that one sign of life from a peer has repeated; the next one takes up the rest. */
+private const val MAX_RESENDS_AT_ONCE = 200
 /** Outbox key prefix of a group control acknowledgement. */
 const val GROUP_ACK_KEY = "groupack:"
 private const val ACK_REPEAT_MS = 60_000L
@@ -555,13 +558,11 @@ class OutboundEngine(
     fun onPeerCommunication(sender: String, relationshipId: String): Int = store.transaction {
         val now = clock()
         var queued = 0
-        val unconfirmed = store.items(sender, OutboundKind.Message) +
-            store.items(sender, OutboundKind.Control).filter { it.key.startsWith(GROUP_EVENT_KEY) }
-        for (item in unconfirmed) {
-            if (item.state != OutboundState.Sent && item.state != OutboundState.ConfirmationUnknown) continue
-            if (item.relationshipId != relationshipId || item.postExpiryCount >= policy.maxPostExpiry) continue
-            val last = item.lastPostExpiryAtMs
-            if (last != null && now - last < policy.postExpirySpacingMs) continue
+        val candidates = store.resendable(
+            sender, relationshipId, policy.maxPostExpiry, now - policy.postExpirySpacingMs, MAX_RESENDS_AT_ONCE,
+        )
+        for (id in candidates) {
+            val item = store.item(id) ?: continue
             val packets = store.packets(item.id)
             val packet = packets.lastOrNull() ?: continue
             if (packet.envelope.isEmpty()) continue

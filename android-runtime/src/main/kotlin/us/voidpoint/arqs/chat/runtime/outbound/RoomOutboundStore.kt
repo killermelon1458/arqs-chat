@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.outbound
 
+import us.voidpoint.arqs.chat.core.outbound.GROUP_EVENT_KEY
 import java.util.UUID
 import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.Evidence
@@ -207,6 +208,11 @@ class RoomOutboundStore(
         val stored = outbox.outbox(item.id)?.payload
         check(outbox.updateOutbox(if (row.payload == null) row else row.copy(payload = stored)) == 1)
     }
+
+    override fun resendable(
+        recipient: String, relationshipId: String, maxRepeats: Int, repeatedBefore: Long, limit: Int,
+    ): List<String> =
+        outbox.resendable(recipient, relationshipId, GROUP_EVENT_KEY, maxRepeats, repeatedBefore, limit)
 
     override fun runnable(nowMs: Long, limit: Int): List<String> =
         outbox.runnable(nowMs, limit).map { it.id }

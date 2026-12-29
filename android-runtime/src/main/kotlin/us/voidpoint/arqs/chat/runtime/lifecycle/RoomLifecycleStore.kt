@@ -29,8 +29,6 @@ private const val TARGET = "life."
 private const val GIVEN_UP = "routes-given-up"
 
 /** States in which the outbound workflow still acts on its own. */
-private val SCHEDULED = setOf(OutboxState.Pending, OutboxState.Waiting, OutboxState.Sending)
-
 /** [LifecycleStore] over the shared Room database. Calls block; keep them off the main thread. */
 class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     private val app get() = chat.installationDao()
@@ -129,19 +127,9 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     }
 
     override fun haltMessages(recipient: String, reason: ErrorCode, nowMs: Long) {
-        val local = mutableMapOf<String, String>()
-        for (item in outbox.outboxFor(recipient, "Message")) {
-            // An accepted but unreceipted file is failed too.
-            val unreceiptedFile = item.payload?.firstOrNull() == 0.toByte() &&
-                item.state != OutboxState.Terminal && item.state != OutboxState.Failed
-            if (item.state !in SCHEDULED && !unreceiptedFile) continue
-            outbox.updateOutbox(
-                item.copy(
-                    state = OutboxState.Failed, nextAttemptAtMs = null, lastError = reason.name, updatedAtMs = nowMs,
-                ),
-            )
-            item.conversationId?.let { local[item.dedupeKey] = it }
-        }
+        val local = outbox.haltable(recipient)
+            .mapNotNull { key -> key.conversationId?.let { key.dedupeKey to it } }.toMap()
+        outbox.halt(recipient, reason.name, nowMs)
         for (conversationId in local.values.toSet()) {
             val halted = messages.unconfirmedOutgoing(conversationId).filter {
                 it.recipientIdentityId == recipient && it.messageId in local
