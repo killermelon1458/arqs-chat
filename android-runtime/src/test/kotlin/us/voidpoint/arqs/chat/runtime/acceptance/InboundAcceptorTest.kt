@@ -418,19 +418,31 @@ class InboundAcceptorTest {
                 CarrierEnvelope.REQUIRED_HEADERS, null,
             ),
         )
+        // A text of Alice's own, which the receipt at the very end is about.
+        val sent = UUID.randomUUID()
+        alice.store.messageDao().insertMessage(
+            MessageEntity(
+                messageId = sent.toString(), conversationId = alice.conversationId(carol),
+                recipientIdentityId = carol.identity, senderIdentityId = alice.identity, direction = Direction.Outgoing,
+                contentType = "text.v1", content = "out", contentDigest = "d", replyToId = null,
+                senderTimestampMs = 1, evidence = Evidence.ServerAccepted, sendStatus = SendStatus.ConfirmationUnknown,
+                retryable = true, failureReason = "uncertain", acceptedAtMs = 1, updatedAtMs = 1,
+            ),
+        )
         // More than the largest batch, all ahead of the other contact's text and receipt.
         val queue = (1..9).mapTo(mutableListOf()) { delivery(bob, bob.seal(rel, text(UUID.randomUUID(), "stuck $it"))) }
         queue += delivery(carol, carol.seal(withCarol, text(UUID.randomUUID())))
         queue += delivery(
             carol,
-            carol.seal(withCarol, encode(ChatContent.Receipt(UUID.randomUUID(), ChatContent.Receipt.Kind.Delivered))),
+            carol.seal(withCarol, encode(ChatContent.Receipt(sent, ChatContent.Receipt.Kind.Delivered))),
         )
         val transport = QueueTransport(queue)
         val dispatcher = InboundDispatcher(transport, alice.acceptor, InboundLimits(maxBatch = 8, initialBatch = 4))
 
         repeat(10) { poll(dispatcher) }
 
-        assertEquals(1, alice.history(carol).size)
+        assertEquals(2, alice.history(carol).size)
+        assertEquals(Evidence.PeerAccepted, alice.history(carol).single { it.direction == Direction.Outgoing }.evidence)
         assertTrue(transport.queue.isEmpty())
         assertEquals(DeferredStatus(pending = 9), alice.acceptor.deferredStatus())
         alice.restart()
