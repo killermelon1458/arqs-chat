@@ -382,6 +382,8 @@ The three added protected fields (`kind`, `name`, `member_names`) work as writte
 
 **Gate.** `RuntimeDependencies.groups` is false, and nothing in the app sets it. While false, `group1` is not advertised, group commands are refused and received group events have no effect. Stage 5 adds the switch for the test build.
 
+**Upgrade check.** On the Android 11 emulator the stage 3 debug build was installed over 0.23.0: schema 5 became 6, the integrity check passed and the group tables were added. That installation had never been set up, so keeping existing rows is covered only by `MigrationTest`.
+
 **Left for stage 4.**
 
 - Messages, receipts, replies and per-recipient delivery. Received `group.text.v1` and group receipts have no effect yet.
@@ -389,6 +391,6 @@ The three added protected fields (`kind`, `name`, `member_names`) work as writte
 - Groups of a replaced local identity are kept in the database but not shown.
 - Message identity: an outgoing group message needs one history row for several recipients, while `message` is keyed by recipient, sender and ID.
 
-**Left for stage 5.** Screens, invitation notifications, `ScenarioEngine` and demo group behaviour, the test-build switch, and an update from an installed older version on a device.
+**Left for stage 5.** Screens, invitation notifications, `ScenarioEngine` and demo group behaviour, the test-build switch, and an update on a real device over an installation with history and queued messages.
 
 **Limitations.** A clock set far forward expires pending setups early; one set back delays expiry. Records of control events are kept like message deduplication records and are not pruned.
