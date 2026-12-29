@@ -19,8 +19,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Raise both for every APK given out; see AGENTS.md and CHANGELOG.md.
-        versionCode = 27
-        versionName = "0.25.1"
+        versionCode = 28
+        versionName = "0.25.2"
         buildConfigField("String", "COMMIT", "\"$commit\"")
         // Group chats are off unless -Pgroups is given, until their security review passes.
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())

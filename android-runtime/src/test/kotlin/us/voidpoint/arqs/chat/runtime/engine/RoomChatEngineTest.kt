@@ -804,7 +804,7 @@ class RoomChatEngineTest {
         val token = ForegroundToken(UUID.randomUUID())
         val bobConversation = bob.engine.conversations.value.single().id
         bob.engine.submit(Command.MarkShown(bobConversation, setOf(incoming.id), token)).ok()
-        assertEquals("only the text stays unread", 1, bob.engine.conversations.value.single().unread)
+        assertEquals(0, bob.engine.conversations.value.single().unread)
         await { alice.messages().first().evidence == Evidence.Read }
 
         bob.send("hello alice", incoming.id)

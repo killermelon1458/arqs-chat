@@ -77,6 +77,19 @@ class GroupDeviceTest {
         }
     }
 
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     /** Takes the pairing bytes the host wrote here. */
     private suspend fun incoming(): PairingBytes {
         val file = File(context.filesDir, "pair.in")
@@ -214,6 +227,87 @@ class GroupDeviceTest {
                 val view = await("group") { group() }
                 await("someone left") {
                     history(view.conversation).firstOrNull { it.notice == MessageNotice.MemberLeft }
+                }
+            }
+            // A file to the one peer named. "until": done, pause (the receiver pauses), cancel or block,
+            // where the last two are done here once a tenth has gone.
+            "fileSend" -> {
+                val contact = await("contact") { contacts()[peers.single()] }
+                val name = arguments.getString("file")!!
+                val source = File(context.cacheDir, name)
+                val random = java.util.Random(name.hashCode().toLong())
+                source.outputStream().use { out ->
+                    val block = ByteArray(1 shl 16)
+                    repeat(arguments.getString("mib")!!.toInt() * 16) { random.nextBytes(block); out.write(block) }
+                }
+                report("sha256=${sha256(source)}")
+                val id = engine.sendFile(
+                    SendFile(
+                        UUID.randomUUID(), contact.conversation, name, "application/octet-stream", ByteArray(0),
+                        source = source, mobileData = true,
+                    ),
+                ).ok()
+                source.delete()
+                suspend fun transfer() = history(contact.conversation).single { it.id == id }.attachment!!.transfer!!
+                when (val until = arguments.getString("until")!!) {
+                    "done", "pause" -> await("sent", 900) { transfer().takeIf { it.phase == TransferPhase.Done } }
+                    else -> {
+                        await("a tenth sent", 900) { transfer().takeIf { it.fraction >= 0.1f } }
+                        report("at ${transfer().fraction} ${transfer().phase}")
+                        if (until == "cancel") {
+                            engine.submit(Command.CancelFile(contact.conversation, id)).ok()
+                        } else {
+                            engine.submit(Command.SetBlocked(contact.id, true)).ok()
+                        }
+                        await("cancelled here") { transfer().takeIf { it.phase == TransferPhase.Cancelled } }
+                        // Long enough for anything wrongly still waiting to go out.
+                        delay(60_000)
+                        check(transfer().phase == TransferPhase.Cancelled)
+                    }
+                }
+            }
+            "fileReceive" -> {
+                val contact = await("contact") { contacts()[peers.single()] }
+                val name = arguments.getString("file")!!
+                suspend fun row() = history(contact.conversation)
+                    .lastOrNull { it.direction == Direction.Incoming && it.attachment?.name == name }
+                val id = await("offer") { row() }.id
+                suspend fun transfer() = history(contact.conversation).single { it.id == id }.attachment!!.transfer
+                engine.submit(Command.DownloadFile(contact.conversation, id)).ok()
+                when (arguments.getString("until")!!) {
+                    "pause" -> {
+                        await("a tenth received", 900) { transfer()?.takeIf { it.fraction >= 0.1f } }
+                        engine.submit(Command.PauseFile(contact.conversation, id)).ok()
+                        delay(10_000)
+                        val paused = transfer()!!
+                        check(paused.hold == TransferHold.ByYou) { "not paused: $paused" }
+                        delay(20_000)
+                        check(transfer()!!.fraction == paused.fraction) { "moved while paused" }
+                        report("paused at ${paused.fraction}")
+                        engine.submit(Command.ResumeFile(contact.conversation, id)).ok()
+                    }
+                    "cancel" -> await("cancelled by the sender", 900) {
+                        transfer()?.takeIf { it.phase == TransferPhase.Cancelled }
+                    }
+                    // Nothing tells the receiver of a block: what arrives simply stops.
+                    "block" -> {
+                        var last = -1f
+                        var still = 0
+                        await("nothing more arrives", 900) {
+                            val now = transfer()?.fraction ?: 0f
+                            still = if (now == last && now > 0f) still + 1 else 0
+                            last = now
+                            true.takeIf { still >= 120 }
+                        }
+                        check(transfer()?.phase != TransferPhase.Done) { "the whole file arrived" }
+                        report("stopped at $last")
+                    }
+                }
+                if (arguments.getString("until") in listOf("done", "pause")) {
+                    // A finished file no longer carries a transfer.
+                    await("received", 900) { row()?.takeIf { it.attachment!!.available } }
+                    report("sha256=${sha256(engine.file(contact.conversation, id, Direction.Incoming)!!)}")
+                    delay(8_000)
                 }
             }
             "state" -> report(state())
