@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Intent
 import android.media.AudioAttributes
@@ -31,6 +32,7 @@ class PlaybackDeviceTest {
     private val context = instrumentation.targetContext
     private val playback = Playback.of(context)
     private val manager = context.getSystemService(NotificationManager::class.java)
+    private val wasInBackground = playback.background
 
     private fun <T> onMain(block: () -> T): T {
         var result: T? = null
@@ -83,7 +85,7 @@ class PlaybackDeviceTest {
     @After
     fun clean() {
         onMain {
-            playback.keepInBackground(false)
+            playback.keepInBackground(wasInBackground)
             playback.forget("")
         }
     }
@@ -121,6 +123,34 @@ class PlaybackDeviceTest {
         assertEquals(0, playback.positions.at(clip(3).key))
         onMain { playback.play() }
         await("plays from the start") { playback.view.playing && playback.view.position < 2_000 }
+    }
+
+    /** Removing the app's task is what swiping it out of the recent apps does. */
+    private fun swipeAway() = onMain {
+        context.getSystemService(ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
+    }
+
+    @Test
+    fun swipingTheAppAwayStopsPlayback() {
+        val long = tone(120)
+        for ((order, paused) in listOf(5L to false, 6L to true)) {
+            open()
+            onMain {
+                playback.keepInBackground(true)
+                playback.load(clip(order), long, true)
+            }
+            await("plays") { playback.view.playing && playback.view.position > 2_000 }
+            await("notification") { notice() != null }
+            if (paused) {
+                onMain { playback.toggle() }
+                await("paused") { !playback.view.wanted }
+            }
+            home()
+            swipeAway()
+            await("stopped, paused=$paused") { playback.current == null }
+            await("notification gone") { notice() == null }
+            assertTrue(playback.positions.at(clip(order).key) > 2_000)
+        }
     }
 
     @Test
