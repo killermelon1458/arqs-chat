@@ -142,6 +142,8 @@ class GroupDeviceTest {
                         rows.any { it.contact == id && it.groupSupport == GroupSupport.Yes }
                     }.takeIf { it }
                 }
+                // The others may still wait for what this side has yet to send.
+                delay(30_000)
             }
             "create" -> {
                 val members = peers.map { contacts().getValue(it).id }
