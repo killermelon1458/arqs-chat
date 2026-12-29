@@ -48,6 +48,9 @@ fun NewChatScreen(model: AppViewModel) {
             WideButton("Scan invitation", onClick = input.scan)
             WideOutlinedButton("Paste pairing data", onClick = input.paste)
             WideOutlinedButton("Import pairing file", onClick = input.file)
+            if (model.engine.groupsAvailable) {
+                WideOutlinedButton("Create group") { model.navigate(Screen.NewGroup()) }
+            }
             // The engine also reports pairings that outlived the process.
             val stored by model.engine.pendingPairings.collectAsStateWithLifecycle()
             (stored + model.openPairings).distinct().asReversed().forEach { id -> key(id) { ResumeButton(model, id) } }

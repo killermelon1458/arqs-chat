@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -27,6 +28,7 @@ import us.voidpoint.arqs.chat.ui.logic.*
 fun ConversationsScreen(model: AppViewModel) {
     val conversations by model.engine.conversations.collectAsStateWithLifecycle()
     val installation by model.engine.installation.collectAsStateWithLifecycle()
+    val groups by model.engine.groups.collectAsStateWithLifecycle()
     Page(
         "ARQS Chat", null,
         actions = {
@@ -55,13 +57,18 @@ fun ConversationsScreen(model: AppViewModel) {
             ConnectionNotice(model)
             Notices(model)
             DeliveryNotices()
-            if (conversations.isEmpty()) {
+            if (conversations.isEmpty() && groups.isEmpty()) {
                 Text("No conversations yet. Tap New chat to pair with someone.", Modifier.padding(24.dp))
             } else {
-                val rows = remember(conversations) { ordered(conversations) }
+                val rows = remember(conversations, groups) { chatList(conversations, groups) }
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(rows, key = { it.id.value.toString() }) { row ->
-                        ConversationRow(row) { model.navigate(Screen.Chat(row.id, row.contact)) }
+                        when (row) {
+                            is ChatRow.Direct -> ConversationRow(row.summary) {
+                                model.navigate(Screen.Chat(row.summary.id, row.summary.contact))
+                            }
+                            is ChatRow.Group -> GroupRow(row.view) { model.navigate(Screen.Group(row.view.conversation)) }
+                        }
                     }
                 }
             }
@@ -113,10 +120,37 @@ fun ConversationRow(row: ConversationSummary, onOpen: () -> Unit) {
 }
 
 @Composable
+fun GroupRow(view: GroupView, onOpen: () -> Unit) {
+    val status = view.outgoingEvidence?.let { delivery(Direction.Outgoing, it, null) }
+    ListItem(
+        modifier = Modifier.clickable(onClickLabel = "Open group", onClick = onOpen).semantics(mergeDescendants = true) {},
+        leadingContent = { Icon(Icons.Default.Group, "Group", Modifier.size(40.dp)) },
+        headlineContent = {
+            Text(
+                view.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontWeight = if (view.unread > 0 || view.state == GroupState.Invited) FontWeight.Bold else null,
+            )
+        },
+        supportingContent = { Text(groupPreview(view), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        trailingContent = {
+            Column(horizontalAlignment = Alignment.End) {
+                Text(timeLabel(view.updatedAt, Instant.now()))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (view.muted) Icon(Icons.Default.NotificationsOff, "Muted", Modifier.size(18.dp))
+                    status?.let { DeliveryIcon(it) }
+                    if (view.unread > 0) Badge { Text("${view.unread} unread") }
+                }
+            }
+        },
+    )
+}
+
+@Composable
 fun SearchScreen(model: AppViewModel) {
     var text by rememberSaveable { mutableStateOf("") }
     var limit by rememberSaveable(text) { mutableIntStateOf(50) }
     val conversations by model.engine.conversations.collectAsStateWithLifecycle()
+    val groups by model.engine.groups.collectAsStateWithLifecycle()
     val result by remember(text, limit) {
         if (text.isBlank()) null else model.engine.search(SearchQuery(text, null, limit))
     }.let { flow -> flow?.collectAsStateWithLifecycle(Load.Loading) ?: remember { mutableStateOf(null) } }
@@ -143,7 +177,14 @@ fun SearchScreen(model: AppViewModel) {
                 }
                 items(hits, key = { "m" + it.conversation.value + it.message?.value }) { hit ->
                     val row = conversations.find { it.id == hit.conversation }
-                    if (row != null) {
+                    val group = groups.find { it.conversation == hit.conversation }
+                    if (group != null) {
+                        ListItem(
+                            { Text(group.title) },
+                            Modifier.clickable { model.replace(Screen.Group(group.conversation, hit.message)) },
+                            supportingContent = { Text(hit.preview, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+                        )
+                    } else if (row != null) {
                         ListItem(
                             { Text(row.title) },
                             Modifier.clickable { model.replace(Screen.Chat(row.id, row.contact, hit.message)) },

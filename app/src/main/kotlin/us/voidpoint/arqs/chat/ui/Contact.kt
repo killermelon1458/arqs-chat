@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.errorText
+import us.voidpoint.arqs.chat.ui.logic.groupsEndedWith
 import us.voidpoint.arqs.chat.ui.logic.nameProblem
 import us.voidpoint.arqs.chat.ui.logic.routeDescription
 
@@ -132,6 +133,9 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
     WideOutlinedButton("Delete local history") { ask = Ask.History }
     WideOutlinedButton("Remove contact") { deleteHistory = false; ask = Ask.Remove }
 
+    val groups by model.engine.groups.collectAsStateWithLifecycle()
+    val leaving = groupsEndedWith(groups, contact.id).takeIf { it.isNotEmpty() }
+        ?.let { " You will also leave: ${it.joinToString(", ")}." }.orEmpty()
     val dismiss = { ask = null }
     when (ask) {
         null -> Unit
@@ -142,7 +146,7 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
             "Disconnect", { model.submit(Command.Disconnect(contact.id)) }, dismiss,
         )
         Ask.Block -> Confirm(
-            "Block $name?", "Sending and receiving stop. History is kept.", "Block",
+            "Block $name?", "Sending and receiving stop. History is kept.$leaving", "Block",
             { model.submit(Command.SetBlocked(contact.id, true)) }, dismiss,
         )
         Ask.History -> Confirm(
@@ -154,7 +158,7 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
             title = { Text("Remove $name?") },
             text = {
                 Column {
-                    Text("The contact is removed here. Server link removal may stay pending and is not proof that the other side knows.")
+                    Text("The contact is removed here. Server link removal may stay pending and is not proof that the other side knows.$leaving")
                     SwitchRow("Also delete local history", deleteHistory) { deleteHistory = it }
                 }
             },

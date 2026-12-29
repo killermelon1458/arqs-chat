@@ -16,9 +16,11 @@ import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.LoadCache
 import us.voidpoint.arqs.chat.ui.logic.*
 
-class Composer(text: String, replyTo: MessageId?) {
+class Composer(text: String, replyTo: MessageId?, replySender: String? = null) {
     var text by mutableStateOf(text)
     var replyTo by mutableStateOf(replyTo)
+    /** In a group, who wrote [replyTo]. */
+    var replySender by mutableStateOf(replySender)
     var inFlight by mutableStateOf(false)
     /** Kept until the message is admitted, so repeating a send of the same content cannot duplicate it. */
     var pending: SendText? = null
@@ -132,14 +134,16 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     fun composer(id: ConversationId): Composer = composers.getOrPut(id) {
         val draft = engine.conversations.value.find { it.id == id }?.draft
-        Composer(draft?.text.orEmpty(), draft?.replyTo)
+            ?: engine.groups.value.find { it.conversation == id }?.draft
+        Composer(draft?.text.orEmpty(), draft?.replyTo, draft?.replySender)
     }
 
-    fun edit(id: ConversationId, text: String, replyTo: MessageId?) {
+    fun edit(id: ConversationId, text: String, replyTo: MessageId?, replySender: String? = null) {
         val composer = composer(id)
         composer.text = text
         composer.replyTo = replyTo
-        val draft = if (text.isEmpty() && replyTo == null) null else Draft(text, replyTo)
+        composer.replySender = replySender.takeIf { replyTo != null }
+        val draft = if (text.isEmpty() && replyTo == null) null else Draft(text, replyTo, composer.replySender)
         viewModelScope.launch { engine.submit(Command.SaveDraft(id, draft)) }
     }
 
@@ -150,8 +154,10 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         attachments[id]?.let { return sendWithAttachment(id, composer, it, mobileData) }
         if (composer.text.isBlank()) return
         val action = composer.pending
-            ?.takeIf { it.text == composer.text && it.replyTo == composer.replyTo }
-            ?: SendText(UUID.randomUUID(), id, composer.text, composer.replyTo)
+            ?.takeIf {
+                it.text == composer.text && it.replyTo == composer.replyTo && it.replySender == composer.replySender
+            }
+            ?: SendText(UUID.randomUUID(), id, composer.text, composer.replyTo, composer.replySender)
         composer.pending = action
         composer.inFlight = true
         viewModelScope.launch {
@@ -161,8 +167,9 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                         composer.pending = null
                         // Keep whatever was typed while the send was in flight.
                         val rest = composer.text.removePrefix(action.text)
-                        val reply = composer.replyTo.takeIf { it != action.replyTo }
-                        edit(id, rest, reply)
+                        val reply = composer.replyTo
+                            .takeIf { it != action.replyTo || composer.replySender != action.replySender }
+                        edit(id, rest, reply, composer.replySender)
                     }
                     // The draft stays for correction or a later attempt.
                     is Admission.Rejected -> report(result.error)
@@ -219,6 +226,16 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     private fun reportFile(error: ChatError) {
         message = fileErrorText(error.code) ?: errorText(error)
+    }
+
+    fun createGroup(request: UUID, members: List<ContactId>, name: String?, finished: () -> Unit) {
+        viewModelScope.launch {
+            when (val result = engine.submit(Command.CreateGroup(request, members, name))) {
+                is Admission.Accepted -> replace(Screen.Group(result.value))
+                is Admission.Rejected -> message = groupErrorText(result.error)
+            }
+            finished()
+        }
     }
 
     fun pairingState(id: SessionId) = pairings.getOrPut(id) { PairingUiState() }

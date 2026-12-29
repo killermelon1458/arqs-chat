@@ -364,7 +364,7 @@ private fun quotedPhoto(model: AppViewModel, conversation: ConversationId, messa
 
 /** Follows new messages only while the user is already at the newest one. */
 @Composable
-private fun FollowNewest(list: LazyListState, messages: List<Message>) {
+internal fun FollowNewest(list: LazyListState, messages: List<Message>) {
     var previous by remember { mutableStateOf<String?>(null) }
     val newest = messages.firstOrNull()?.let(::messageKey)
     LaunchedEffect(newest) {
@@ -378,7 +378,7 @@ private fun FollowNewest(list: LazyListState, messages: List<Message>) {
 
 /** Reports only incoming messages actually on screen while this screen is in the foreground. */
 @Composable
-private fun MarkVisible(model: AppViewModel, conversation: ConversationId, list: LazyListState, messages: List<Message>) {
+internal fun MarkVisible(model: AppViewModel, conversation: ConversationId, list: LazyListState, messages: List<Message>) {
     var token by remember { mutableStateOf(ForegroundToken(UUID.randomUUID())) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { token = ForegroundToken(UUID.randomUUID()) }
     val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -397,7 +397,7 @@ private fun MarkVisible(model: AppViewModel, conversation: ConversationId, list:
 }
 
 @Composable
-private fun DaySeparator(at: Instant) {
+internal fun DaySeparator(at: Instant) {
     Text(
         DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).format(at.atZone(ZoneId.systemDefault())),
         Modifier.fillMaxWidth().wrapContentWidth().padding(8.dp), style = MaterialTheme.typography.labelMedium,
@@ -447,6 +447,8 @@ fun ComposerBar(
     attachment: PendingAttachment? = null,
     onRemoveAttachment: () -> Unit = {},
     replyThumbnail: ImageBitmap? = null,
+    /** False where files cannot be sent at all, as in a group. */
+    attachments: Boolean = true,
 ) {
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
         reply?.let {
@@ -461,7 +463,7 @@ fun ComposerBar(
         }
         Row(verticalAlignment = Alignment.Bottom) {
             var choosing by remember { mutableStateOf(false) }
-            Box {
+            if (attachments) Box {
                 IconButton(
                     onClick = { if (attachDisabledButTappable) onAttachUnavailable() else choosing = true },
                     Modifier.size(56.dp).alpha(if (attachDisabledButTappable) 0.38f else 1f),

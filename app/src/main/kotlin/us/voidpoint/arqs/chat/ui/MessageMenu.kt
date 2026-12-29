@@ -138,6 +138,7 @@ fun messageInfo(message: Message): List<String> = buildList {
         .format(message.timestamp.atZone(ZoneId.systemDefault()))
     add(if (message.direction == Direction.Outgoing) "Sent: $time" else "Received: $time")
     delivery(message)?.let { add("Status: ${it.label}") }
+    message.deliveries.forEach { add(recipientLine(it)) }
 }
 
 @Composable

@@ -430,9 +430,10 @@ private fun Quote(reply: Reply, quoted: Quoted?, onJump: (MessageId) -> Unit, ac
                 contentScale = ContentScale.Crop,
             )
         }
+        val author = reply.sender?.let { LocalMemberNames.current[it] ?: it.take(8) }
         val label = when (reply.availability) {
-            ReplyAvailability.Available ->
-                if (quoted != null) "Reply to: photo" else "Reply to: ${reply.preview.orEmpty().take(80)}"
+            ReplyAvailability.Available -> if (quoted != null) "Reply to: photo"
+            else "Reply to${author?.let { " $it" }.orEmpty()}: ${reply.preview.orEmpty().take(80)}"
             ReplyAvailability.Missing -> "Reply to a message not on this device"
             ReplyAvailability.Deleted -> "Reply to a deleted message"
         }

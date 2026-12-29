@@ -103,6 +103,9 @@ private fun Screens(model: AppViewModel) {
                 Screen.Settings -> SettingsScreen(model)
                 is Screen.Chat -> ChatScreen(model, screen)
                 is Screen.Contact -> ContactScreen(model, screen.id)
+                is Screen.Group -> GroupScreen(model, screen)
+                is Screen.GroupDetails -> GroupDetailsScreen(model, screen.id)
+                is Screen.NewGroup -> NewGroupScreen(model, screen.preselected)
                 is Screen.Pairing -> PairingScreen(model, screen.session)
             }
         }

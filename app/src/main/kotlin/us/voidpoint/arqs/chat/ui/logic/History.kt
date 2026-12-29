@@ -40,7 +40,8 @@ fun pagedHistory(engine: ChatEngine, id: ConversationId, pages: Int, before: Lon
 }
 
 /** Unique within a conversation; an ID alone is not, because the peer may reuse one of ours. */
-fun messageKey(message: Message): String = "${message.direction}:${message.id.value}"
+fun messageKey(message: Message): String =
+    "${message.direction}:${message.id.value}" + message.sender?.let { ":$it" }.orEmpty()
 
 private fun history(load: Load<MessagePage>): History = when (load) {
     Load.Loading -> History()
