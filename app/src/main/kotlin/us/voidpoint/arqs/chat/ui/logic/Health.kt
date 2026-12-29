@@ -29,6 +29,7 @@ fun diagnosticsReport(
     appendLine("Last error: ${diagnostics.lastProblem?.let { problemText(it) + " (" + timeText(it.at) + ")" } ?: "none"}")
     diagnostics.error?.let { appendLine("Enrollment problem: ${it.code.name}") }
     appendLine("Lost: ${diagnostics.lostMessages}, waiting: ${diagnostics.waitingMessages}")
+    if (diagnostics.refusedGroupEvents > 0) appendLine("Group events refused: ${diagnostics.refusedGroupEvents}")
     appendLine("Background transfer stalls: " + if (stalls.isEmpty()) "none" else "")
     stalls.forEach { appendLine(it) }
 }

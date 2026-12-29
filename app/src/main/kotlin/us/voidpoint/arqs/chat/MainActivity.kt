@@ -20,8 +20,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import us.voidpoint.arqs.chat.contract.ConversationId
 import us.voidpoint.arqs.chat.runtime.platform.AndroidNotificationSink
 import us.voidpoint.arqs.chat.ui.AppViewModel
 import us.voidpoint.arqs.chat.ui.ChatApp
@@ -63,15 +64,19 @@ class MainActivity : ComponentActivity() {
             }
             val screen = model.screen
             LifecycleResumeEffect(screen) {
-                engine.setVisibleConversation((screen as? Screen.Chat)?.id)
+                engine.setVisibleConversation((screen as? Screen.Chat)?.id ?: (screen as? Screen.Group)?.id)
                 onPauseOrDispose { engine.setVisibleConversation(null) }
             }
             LaunchedEffect(requested) {
                 val target = requested ?: return@LaunchedEffect
-                val rows = engine.conversations.first { rows -> rows.any { it.id.value.toString() == target } }
-                val row = rows.first { it.id.value.toString() == target }
+                // The contacts and the groups load separately.
+                val found = combine(engine.conversations, engine.groups) { rows, groups ->
+                    rows.find { it.id.value.toString() == target }?.let { Screen.Chat(it.id, it.contact) }
+                        ?: groups.find { it.conversation.value.toString() == target }
+                            ?.let { Screen.Group(it.conversation) }
+                }.filterNotNull().first()
                 model.home()
-                model.navigate(Screen.Chat(ConversationId(row.id.value), row.contact))
+                model.navigate(found)
                 requested = null
             }
             ChatApp(model)
