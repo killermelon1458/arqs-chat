@@ -21,7 +21,8 @@ PAIR work must also follow the current [integration assignments](docs/implementa
 The owner grants standing authorization for routine commits and pushes to the existing public ARQS Chat GitHub repository. It supersedes earlier requirements for individual push approval and is independent of any temporary resource-allocation authorization.
 
 - Push accepted changes to `main` as part of normal integration. Coordination and documentation commits on `main` are routine pushes.
-- Task and worktree branches may be published as work progresses, including incomplete or unreviewed work. Short-lived branches may stay local. Prefer publishing longer-running work, meaningful checkpoints and completed assignments.
+- Push after every commit, including unfinished work, to its task or worktree branch (owner, 2026-12-28: Gateway could fail after the power cuts). Commit at least at every working step. No branch stays local only.
+- Before ending a session, fetch and confirm GitHub has your latest commit. Then look for anything that exists only on Gateway: commits on any local branch or worktree that are not on GitHub, stashes and uncommitted changes. Push ARQS Chat work that is safe to publish, and list the rest for the owner. Do not delete it.
 - Keep branch ownership, task isolation and integration procedures. Verify each push succeeded and report failures.
 - Publishing is not implementation acceptance, security acceptance or release authorization. Do not merge unaccepted work into `main` to publish it.
 - Never commit credentials, private keys, tokens, sensitive runtime data or local configuration with secrets. Use proportionate routine checks, not a history audit before every push.
