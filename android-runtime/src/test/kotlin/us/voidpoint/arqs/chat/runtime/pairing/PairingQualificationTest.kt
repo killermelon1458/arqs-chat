@@ -124,6 +124,7 @@ class PairingQualificationTest {
             val done = unenrolled.approve(unenrolled.import(bob.export(paired)), bob)
             val existing = RouteLink(UUID.randomUUID(), alice.transport!!.endpoint, bob.transport!!.endpoint, true)
             relay.links += existing
+            unenrolled.useAccount(client = alice.transport.endpoint)
             val coordinator = PairingCoordinator(
                 unenrolled.chatStore, unenrolled.e2ee, unenrolled.protector, unenrolled.clock, TEST_ORIGIN,
                 PairingRouteCoordinator(alice.transport, alice.transport.endpoint, TEST_ORIGIN),

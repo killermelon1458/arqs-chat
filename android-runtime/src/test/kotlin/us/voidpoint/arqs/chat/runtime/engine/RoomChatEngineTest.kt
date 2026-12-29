@@ -227,6 +227,8 @@ private class Device(private val network: Network) : AutoCloseable {
         .query("SELECT COUNT(*) FROM route WHERE linkId = ?", arrayOf<Any>(linkId.toString()))
         .use { it.moveToFirst(); it.getInt(0) }
 
+    fun linksLeftBehind() = engine.diagnostics.value.linksLeftBehind
+
     fun movePairingClock(millis: Long) { pairingClock.nowMillis += millis }
 
     /** The pairing clock stands still; real time passes between a disable and a new pairing. */
@@ -457,9 +459,10 @@ class RoomChatEngineTest {
 
     /**
      * The server is changed while maintenance waits for an earlier list, with the clock behind the
-     * second pairing's start, so that giving up its route by time misses it.
+     * second pairing's start, so that giving up its route by time misses it. The link stays on the
+     * old server, which this phone can no longer reach, and the user is told.
      */
-    @Test fun aServerChangedBeforeAWaitingPairingIsRetriedLeavesNothingOnTheOldServer() = runBlocking<Unit> {
+    @Test fun aServerChangedBeforeAWaitingPairingIsRetriedDoesNotActivateItAndSaysSo() = runBlocking<Unit> {
         val (alice, _) = connected()
         alice.engine.setForeground(false)
         val carol = device()
@@ -478,8 +481,17 @@ class RoomChatEngineTest {
         alice.approve(invitation)
         alice.engine.setForeground(true)
 
-        await { alice.onListLinks == null && carols !in alice.serverLinks() }
+        // Past the offer's code, after which the pairing's cleanup ends.
+        await { alice.onListLinks == null }
+        alice.movePairingClock(13 * 60_000)
+        await {
+            alice.engine.setForeground(false)
+            alice.engine.setForeground(true)
+            alice.linksLeftBehind() > 0
+        }
+
         assertTrue(alice.pairing(invitation).route != Route.Active)
+        assertEquals("nothing records it as this account's route", 0, alice.routeRows(carols.id))
     }
 
     @Test fun anotherPersonsContactIsNotReplaced() = runBlocking<Unit> {

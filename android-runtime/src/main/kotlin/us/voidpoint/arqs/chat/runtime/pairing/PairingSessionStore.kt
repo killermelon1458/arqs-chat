@@ -550,6 +550,7 @@ class ChatStorePairingSessionStore(
             put("started_at_ms", JsonPrimitive(session.startedAtMs))
             put("keeps_orphan", JsonPrimitive(session.keepsOrphan))
             put("link_may_remain", JsonPrimitive(session.linkMayRemain))
+            session.accountRef?.let { put("account_ref", JsonPrimitive(it)) }
             put("route_abandoned", JsonPrimitive(session.routeAbandoned))
             session.localEndpoint?.let { put("local_endpoint", JsonPrimitive(it)) }
             session.contactId?.let { put("contact_id", JsonPrimitive(it)) }
@@ -661,6 +662,7 @@ class ChatStorePairingSessionStore(
             startedAtMs = obj["started_at_ms"]?.jsonPrimitive?.content?.toLongOrNull() ?: createdAtMs,
             keepsOrphan = obj["keeps_orphan"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             linkMayRemain = obj["link_may_remain"]?.jsonPrimitive?.content?.toBoolean() ?: false,
+            accountRef = obj["account_ref"]?.jsonPrimitive?.content,
             approval = obj["approval"]?.jsonObject?.let { intent ->
                 ApprovalIntent(
                     replaceContactId = intent["replace_contact"]?.jsonPrimitive?.content,

@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.pairing
 
+import java.util.UUID
 import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
 import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
 import us.voidpoint.arqs.chat.runtime.storage.ServerState
@@ -127,6 +128,11 @@ internal class TestParty(
     val identity = e2ee.initializeIdentity()
     var coordinator = newCoordinator()
 
+    init {
+        // A party with a relay has enrolled, as the application records before it offers any route.
+        if (transport != null) useAccount()
+    }
+
     private fun newE2ee() = ChatE2ee(
         store = ChatE2eeSecurityStore(chatStore), protector = protector,
         context = ApplicationContext.of(APPLICATION_CONTEXT), config = E2eeConfig.defaults(),
@@ -172,9 +178,9 @@ internal class TestParty(
     fun approve(session: PairingSession, peer: TestParty): PairingSession = approveResult(session, peer).ok()
 
     /** Records the server account the application enrolled, replacing any earlier one. */
-    fun useAccount(origin: String = this.origin) {
+    fun useAccount(origin: String = this.origin, client: UUID = requireNotNull(transport).endpoint) {
         retireAccount()
-        val endpoint = requireNotNull(transport).endpoint.toString()
+        val endpoint = client.toString()
         chatStore.transportDao().insertServer(
             ServerEntity(
                 origin = origin, enrollmentMode = ServerEnrollmentMode.Public, enrollmentState = ServerState.Active,

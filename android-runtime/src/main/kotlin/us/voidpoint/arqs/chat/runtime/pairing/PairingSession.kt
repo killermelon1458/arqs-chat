@@ -153,6 +153,11 @@ data class PairingSession(
      * not be listed or revoked. For disclosure to the user.
      */
     val linkMayRemain: Boolean = false,
+    /**
+     * The server account this exchange began under, as its credential reference, which every
+     * server change replaces. Null without an account then, and in sessions from earlier builds.
+     */
+    val accountRef: String? = null,
 ) {
 
     /** Contract-facing view of this session. */

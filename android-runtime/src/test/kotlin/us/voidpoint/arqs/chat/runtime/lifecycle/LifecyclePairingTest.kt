@@ -70,14 +70,6 @@ class LifecyclePairingTest {
             bob.chatStore.installationDao().insertConversation(
                 ConversationEntity(conversation, contact, null, null, 0, false, null, 1),
             )
-            bob.chatStore.transportDao().insertServer(
-                ServerEntity(
-                    origin = TEST_ORIGIN, enrollmentMode = ServerEnrollmentMode.Public,
-                    enrollmentState = ServerState.Active, credentialRef = "ref", nodeEndpoint = null,
-                    defaultEndpoint = null, activeKey = TEST_ORIGIN, createdAtMs = 1, updatedAtMs = 1,
-                    retiredAtMs = null,
-                ),
-            )
         }
         return bobPaired to alicePaired
     }

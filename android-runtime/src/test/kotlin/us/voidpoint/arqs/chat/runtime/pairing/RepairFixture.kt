@@ -72,14 +72,6 @@ abstract class RepairFixture {
                 "00000000-0000-0000-0000-${id.takeLast(12)}", id, null, null, 0, false, null, 1,
             ),
         )
-        party.chatStore.transportDao().insertServer(
-            ServerEntity(
-                origin = TEST_ORIGIN, enrollmentMode = ServerEnrollmentMode.Public,
-                enrollmentState = ServerState.Active, credentialRef = "ref", nodeEndpoint = null,
-                defaultEndpoint = null, activeKey = TEST_ORIGIN, createdAtMs = 1, updatedAtMs = 1,
-                retiredAtMs = null,
-            ),
-        )
     }
 
     internal fun contactOf(party: TestParty) = if (party === alice) aliceContact else bobContact

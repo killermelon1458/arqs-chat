@@ -9,6 +9,7 @@ import us.voidpoint.arqs.chat.core.lifecycle.LifecycleContact
 import us.voidpoint.arqs.chat.core.lifecycle.LifecycleRoute
 import us.voidpoint.arqs.chat.core.lifecycle.LifecycleStore
 import us.voidpoint.arqs.chat.core.lifecycle.OwnName
+import us.voidpoint.arqs.chat.runtime.storage.RouteEntity
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.CleanupState
 import us.voidpoint.arqs.chat.runtime.storage.CleanupTaskEntity
@@ -82,6 +83,24 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         val row = transport.route(routeId) ?: return
         setRoute(routeId, RouteState.CleanupPending, nowMs)
         schedule(CleanupJob(CleanupKind.Link, row.contactId, routeId), nowMs)
+    }
+
+    /**
+     * Saves a link that was verified but may not be used, as a retired route of the account that
+     * holds it, so that it is revoked with that account's credential. Call inside a transaction,
+     * for a link that has no route row.
+     */
+    fun condemnLink(contactId: String, serverId: Int, linkId: String, local: String, remote: String, nowMs: Long) {
+        val id = chat.newId()
+        transport.insertRoute(
+            RouteEntity(
+                id = id, linkId = linkId, contactId = contactId, serverId = serverId, localEndpoint = local,
+                remoteEndpoint = remote, status = RouteState.CleanupPending,
+                generation = transport.latestRouteGeneration(contactId)?.let { it + 1 } ?: 0L, activeKey = null,
+                createdAtMs = nowMs, updatedAtMs = nowMs, retiredAtMs = nowMs,
+            ),
+        )
+        schedule(CleanupJob(CleanupKind.Link, contactId, id), nowMs)
     }
 
     override fun routeMissing(linkId: String, nowMs: Long): String? =

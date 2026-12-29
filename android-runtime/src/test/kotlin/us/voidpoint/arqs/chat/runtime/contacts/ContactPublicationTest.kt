@@ -139,11 +139,8 @@ class ContactPublicationTest {
             session.id, session.review!!, relationshipId,
         )
 
-    private fun addServer(party: TestParty) = party.chatStore.transportDao().insertServer(ServerEntity(
-        origin = TEST_ORIGIN, enrollmentMode = ServerEnrollmentMode.Public, enrollmentState = ServerState.Active,
-        credentialRef = "ref", nodeEndpoint = null, defaultEndpoint = null, activeKey = TEST_ORIGIN,
-        createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
-    ))
+    /** What earlier builds could leave: an active session whose route was never recorded. */
+    private fun forgetRoutes(party: TestParty) = party.chatStore.supportDatabase().execSQL("DELETE FROM route")
 
     /** Trust that no session record explains: the row is gone, the relationship remains. */
     private fun orphan(): String {
@@ -179,9 +176,9 @@ class ContactPublicationTest {
         val session = routed()
         assertEquals(Route.Active, bob.routeResult(session).ok().route)
         val contactId = contacts(bob).single().id
+        forgetRoutes(bob)
         lifecycle().disconnect(contactId)
 
-        addServer(bob)
         bob.restart()
         assertEquals(Route.Active, bob.coordinator.publishRecovered().published.single().session.route)
         assertTrue(bob.routeResult(session) is PairingResult.Rejected)
@@ -197,7 +194,6 @@ class ContactPublicationTest {
 
     @Test
     fun pendingRouteIsNotPromotedEvenWhenLifecycleRecoveryNeverRan() {
-        addServer(bob)
         val session = routed()
         publish(bob, session)
         val contactId = contacts(bob).single().id
@@ -212,7 +208,6 @@ class ContactPublicationTest {
 
     @Test
     fun disconnectDuringRedemptionPreventsPromotionWithoutLifecycleRecovery() {
-        addServer(bob)
         val session = routed()
         publish(bob, session)
         val contactId = contacts(bob).single().id
@@ -242,7 +237,6 @@ class ContactPublicationTest {
 
     @Test
     fun packetsOfAContinuedContactWaitForItsNewRoute() {
-        addServer(bob)
         bob.routeResult(routed()).ok()
         val contactId = contacts(bob).single().id
         TestParty(relay = relay).use { reinstalled ->
@@ -335,7 +329,6 @@ class ContactPublicationTest {
 
     @Test
     fun routeRetryPublishesFirstAndTheRouteRowBelongsToThatContact() {
-        addServer(bob)
         val session = routed()
         var publishedBeforeRedemption = 0
         bob.transport!!.onRedeem = { publishedBeforeRedemption = contacts(bob).size }
@@ -350,9 +343,9 @@ class ContactPublicationTest {
         val session = routed()
         assertEquals(Route.Active, bob.routeResult(session).ok().route)
         val contactId = contacts(bob).single().id
+        forgetRoutes(bob)
         assertNull(bob.chatStore.transportDao().activeRoute(contactId))
 
-        addServer(bob)
         bob.restart()
         val recovered = bob.coordinator.publishRecovered().published.single()
         assertEquals(Route.Pending, recovered.session.route)
@@ -516,7 +509,6 @@ class ContactPublicationTest {
 
     @Test
     fun explicitContinuityKeepsTheContactAndRetiresTheOldKeysRoute() {
-        addServer(bob)
         bob.routeResult(routed()).ok()
         val before = contacts(bob).single()
         TestParty(relay = relay).use { reinstalled ->

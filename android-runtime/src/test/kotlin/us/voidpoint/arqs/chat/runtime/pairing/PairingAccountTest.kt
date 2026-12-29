@@ -1,11 +1,15 @@
 package us.voidpoint.arqs.chat.runtime.pairing
 
 import kotlinx.coroutines.runBlocking
+import us.voidpoint.arqs.chat.contract.Admission
+import us.voidpoint.arqs.chat.core.lifecycle.LifecycleEngine
+import us.voidpoint.arqs.chat.runtime.lifecycle.E2eeTrustRevoker
+import us.voidpoint.arqs.chat.runtime.lifecycle.PairingRouteSessions
+import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -28,11 +32,6 @@ class PairingAccountTest {
     private val dao get() = alice.chatStore.transportDao()
 
     @After fun tearDown() { alice.close(); bob.close() }
-
-    @Before fun enrolled() {
-        alice.useAccount()
-        bob.useAccount()
-    }
 
     /** Approved on both sides, with bob's redemption done; alice has yet to confirm the link. */
     private fun answered(): PairingSession {
@@ -115,6 +114,45 @@ class PairingAccountTest {
 
         assertNeverActiveWithoutRow(session)
         assertEquals(listOf(old to "CleanupPending"), rows(link))
+    }
+
+    @Test
+    fun theCleanupRecordRevokesTheLinkOnTheAccountThatHoldsIt() {
+        val session = answered()
+        val old = dao.activeServer()!!.id
+        alice.transport!!.onList = {
+            alice.transport.onList = {}
+            alice.useAccount(origin = "https://other.example")
+        }
+        alice.routeResult(session).rejected()
+        assertEquals("not revoked yet", 1, relay.links.size)
+
+        alice.restart()
+        val asked = mutableListOf<Int>()
+        val lifecycle = LifecycleEngine(
+            RoomLifecycleStore(alice.chatStore), E2eeTrustRevoker(alice.e2ee), PairingRouteSessions { null },
+            { server -> asked += server; alice.transport.takeIf { server == old } },
+            { _, _ -> false }, { _, _, _ -> Admission.Accepted(Unit) }, System::currentTimeMillis,
+        )
+        runBlocking { lifecycle.runCleanup() }
+
+        assertEquals(listOf(old), asked)
+        assertTrue(relay.links.isEmpty())
+    }
+
+    @Test
+    fun aServerChangedBeforeRedemptionStopsIt() {
+        val start = alice.startRouted()
+        val accepted = bob.approve(bob.import(alice.export(start)), alice)
+        bob.transport!!.onList = {
+            bob.transport.onList = {}
+            bob.useAccount(origin = "https://other.example")
+        }
+
+        bob.routeResult(accepted)
+
+        assertEquals(0, bob.transport.redeemCalls)
+        assertNotEquals(Route.Active, bob.session(accepted).route)
     }
 
     @Test
