@@ -393,7 +393,7 @@ The three added protected fields (`kind`, `name`, `member_names`) work as writte
 
 **Left for stage 5.** Screens, invitation notifications, `ScenarioEngine` and demo group behaviour, the test-build switch, and an update on a real device over an installation with history and queued messages.
 
-**Limitations.** A clock set far forward expires pending setups early; one set back delays expiry. Records of control events are kept like message deduplication records and are not pruned.
+**Limitations.** Records of control events are kept like message deduplication records and are not pruned. Clock handling was changed after this stage; see below.
 
 ### Stage 4: messages and lifecycle (2026-12-29)
 
@@ -437,3 +437,21 @@ Branch: `task/GROUPS`. Not reviewed, not merged. Groups are on only in a build m
 ### After stage 6: test build 0.25.1 (2026-12-29, `ed2695c`)
 
 The device run of the final build found that after two people remove each other and pair again, the queued own-name item kept the removed contact's conversation. Its path was refused, so neither name nor features arrived again, and groups stayed unavailable. The item now moves to the new conversation. Devices that held such items recovered after an in-place update. The whole three device group run then passed, including the group screens on the S7 and S21.
+
+### Corrections after Codex's review of 0.25.1 (2026-12-29, 0.25.2)
+
+Decisions made later now apply to work prepared earlier. The outbox asks, at the last step before preparing a packet, whether the item may still go (`OutboundStore.dispatch`): nothing of a group is sent while groups are switched off (it is kept), and no copy or receipt goes to a member who left, or in a group that ended. A request already handed to the network may finish.
+
+- A message is marked read by its row, since two members can use the same message ID.
+- A vote or held text past its seven days is not used even if no upkeep ran.
+- The per-member event limit does not stop the leave, decline or cancel that ends that member's part.
+- A second, different text with the ID of a held one is ignored.
+- **Wall clock.** Nothing is expired for good while the wall clock has moved against the time the device has been running (`ClockGuard`), until it has stayed so for a day or moved back.
+
+**Known limits.**
+- A text already on its way when its sender left may still be shown, without a receipt (§8.2).
+- A clock that is already wrong when the device starts is not noticed. A change of more than 15 minutes, including a correction, delays expiry by up to a day.
+- A member running 0.25.1 can still send a read receipt for a file it has only been offered; the sender shows it as read once the file has arrived.
+- A download paused because storage ran out is shown as paused and is resumed by the user.
+- An inbox packet the pinned ARQS server cannot render (headers, data or meta nested about 256 deep) blocks that inbox. The app reports it as unreadable and acknowledges nothing; only a server change removes it.
+- Not addressed: Codex findings 1 and 18, the remainder of 24, and lifetime limits on repeated chunks.
