@@ -55,6 +55,9 @@ sealed interface MessageInsertion {
     data class Tombstoned(val tombstone: MessageTombstoneEntity) : MessageInsertion
 
     data class Conflict(val existing: MessageDedupEntity) : MessageInsertion
+
+    /** A group text waiting to be shown has this ID with other content. */
+    data object Reserved : MessageInsertion
 }
 
 class ChatStore(private val database: ChatDatabase) {
@@ -104,11 +107,18 @@ class ChatStore(private val database: ChatDatabase) {
      * dedup: a deleted message is never resurrected. Same sender/recipient/ID with the same content
      * digest is a duplicate; a different digest is a conflict and never overwrites the original.
      */
+    /** True when a group text waiting to be shown already has this ID, with other content. */
+    fun heldForAnother(sender: String, messageId: String, digest: String): Boolean =
+        database.groupDao().event(sender, messageId)?.let { it.isText && it.digest != digest } == true
+
     fun insertMessageIfAbsent(
         recipientIdentityId: String,
         message: IncomingMessage,
     ): MessageInsertion {
         check(database.inTransaction()) { "Message admission requires the caller's transaction" }
+        if (message.direction == Direction.Incoming &&
+            heldForAnother(message.senderIdentityId, message.messageId, message.contentDigest)
+        ) return MessageInsertion.Reserved
         val tombstone = messages.tombstone(recipientIdentityId, message.senderIdentityId, message.messageId)
         if (tombstone != null) return MessageInsertion.Tombstoned(tombstone)
 

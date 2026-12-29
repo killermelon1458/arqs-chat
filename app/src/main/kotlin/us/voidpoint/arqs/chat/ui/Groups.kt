@@ -69,19 +69,19 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
     var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     val selectedText = remember { mutableStateOf<MessageId?>(null) }
-    var jumpTo by rememberSaveable { mutableStateOf(screen.target?.value?.toString()) }
+    var jumpTo by rememberSaveable { mutableStateOf(screen.target?.let { jump(it, screen.targetOrder) }) }
     var highlighted by rememberSaveable { mutableStateOf<String?>(null) }
     val members = view.members.associateBy { it.fingerprint }
     val names = view.members.associate { it.fingerprint to if (it.isSelf) "you" else it.label }
     fun nameOf(fingerprint: String?) = fingerprint?.let { members[it]?.label ?: it.take(8) }.orEmpty()
 
     LaunchedEffect(jumpTo, shown) {
-        val target = jumpTo?.let { MessageId(UUID.fromString(it)) } ?: return@LaunchedEffect
-        val index = shown.messages.indexOfFirst { it.id == target }
+        val wanted = jumpTo ?: return@LaunchedEffect
+        val index = shown.messages.indexOfFirst { isJumpTarget(it, wanted) }
         when {
             index >= 0 -> {
                 list.scrollToItem(index)
-                highlighted = target.value.toString()
+                highlighted = shown.messages[index].order.toString()
                 jumpTo = null
             }
             shown.loading -> Unit
@@ -193,7 +193,7 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                                     picture = if (outgoing) PictureSlot.None else PictureSlot.Picture,
                                     avatar = avatar,
                                     name = nameOf(message.sender),
-                                    highlighted = highlighted == message.id.value.toString(),
+                                    highlighted = highlighted == message.order.toString(),
                                     sendAllowed = view.canSend,
                                     onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                                     onRepair = { model.navigate(Screen.GroupDetails(screen.id)) },

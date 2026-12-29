@@ -156,7 +156,9 @@ class ArqsTransport private constructor(
         }
     }
 
-    override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> = attempt(onConnection, ::dropIfStalled) {
+    override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> {
+        var unreadable = false
+        val result = attempt(onConnection, ::dropIfStalled) {
         val asked = minOf(limit, pollPace.most)
         val started = System.nanoTime()
         val got = try {
@@ -167,6 +169,8 @@ class ArqsTransport private constructor(
             )
         } catch (e: ARQSError) {
             if (causes(e).any { it is InterruptedIOException }) pollPace.timedOut(asked)
+            // The pinned server answers 500, every time, when it cannot render a queued packet.
+            unreadable = e is ARQSHTTPError && e.statusCode == 500
             throw e
         }
         pollPace.received(
@@ -188,6 +192,9 @@ class ArqsTransport private constructor(
                 ),
             )
         }
+    }
+        // Nothing is acknowledged; the dispatcher asks for one delivery and then reports the queue stuck.
+        return if (unreadable) TransportResult.Failed(TransportFailure.Invalid) else result
     }
 
     override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> = attemptMutating(onConnection, ::dropIfStalled) {

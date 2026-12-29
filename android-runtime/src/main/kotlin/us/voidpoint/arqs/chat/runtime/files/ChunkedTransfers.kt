@@ -36,6 +36,7 @@ import us.voidpoint.arqs.chat.files.chunkPlan
 import us.voidpoint.arqs.chat.files.chunkWindow
 import us.voidpoint.arqs.chat.files.frameBudget
 import us.voidpoint.arqs.chat.files.storageNeeded
+import us.voidpoint.arqs.chat.files.transfer.FrameKind
 import us.voidpoint.arqs.chat.files.transfer.FlowState
 import us.voidpoint.arqs.chat.files.transfer.TransferControls
 import us.voidpoint.arqs.chat.files.transfer.TransferCoordinator
@@ -118,8 +119,11 @@ class ChunkedTransfers(
     private val sources = File(root, "src")
     private val objects = File(root, "obj")
     private val pumping = Mutex()
-    /** Packets whose submission did not finish, repeated unchanged. */
-    private val unsent = ArrayDeque<CarrierPacket>()
+    /** A sealed packet of one frame, with what allowed it to be sent. */
+    private class Outgoing(val key: TransferKey, val kind: FrameKind, val path: OutboundPath, val packet: CarrierPacket)
+
+    /** Packets whose submission did not finish, repeated unchanged while still allowed. */
+    private val unsent = ArrayDeque<Outgoing>()
     @Volatile private var pausedUntil = 0L
     @Volatile private var taken = 0L
     @Volatile private var refused = 0L
@@ -269,6 +273,8 @@ class ChunkedTransfers(
         name: String,
         mediaType: String,
         source: File,
+        /** The user agreed to use mobile data for all of it. */
+        mobileData: Boolean = false,
         caption: () -> Admission<MessageId>?,
     ): Admission<MessageId> {
         val path = outbound.transferPath(conversationId) ?: return rejected(ErrorCode.RouteUnavailable)
@@ -310,6 +316,8 @@ class ChunkedTransfers(
             drop()
             return refused!!
         }
+        // Before the offer, so that nothing of it is ever held that was agreed to.
+        if (mobileData) downloads.markConfirmed(scope(TransferKey(path.relationshipId, id), true))
         coordinator.send(path.relationshipId, id, ref, copy.length())
         return Admission.Accepted(MessageId(id))
     }
@@ -326,8 +334,8 @@ class ChunkedTransfers(
         if (record.state != TransferState.Offered) return rejected(ErrorCode.Invalid)
         // Destinations are sparse, so what other downloads still need is not yet taken from free space.
         val promised = store.all().filter { !it.sending && it.state.open && (it.state != TransferState.Offered || it.queued) }
-            .sumOf { storageNeeded(it.size, chunk) }
-        if (storageNeeded(record.size, chunk) + promised > space.availableForFiles(files.directory)) {
+            .fold(0L) { sum, it -> saturated(sum, storageNeeded(it.size, chunk)) }
+        if (saturated(storageNeeded(record.size, chunk), promised) > space.availableForFiles(files.directory)) {
             return rejected(ErrorCode.StorageUnavailable)
         }
         if (!coordinator.accept(key, "r-" + UUID.randomUUID())) return rejected(ErrorCode.RouteUnavailable)
@@ -348,21 +356,36 @@ class ChunkedTransfers(
 
     // Peer events. The acceptor has authenticated and admitted the sender.
 
-    // The history entry is committed with the offer, so without one the message was deleted since.
+    // The history entry is committed with the offer. Without one the message was deleted since, or
+    // there were too many offers, and then the coordinator refuses it.
     fun offered(context: String, id: UUID, size: Long) = event {
         val key = TransferKey(context, id)
-        if (row(key) != null) {
+        val shown = row(key) != null
+        if (shown || !roomForOffer(context)) {
             val new = store.get(key) == null
             coordinator.onOffer(context, id, size)
-            if (new) synchronized(this) { fresh += key }
+            if (new && shown) synchronized(this) { fresh += key }
         }
     }
+
+    /** False when a further offer would be refused. Reads stored records only. */
+    fun roomForOffer(context: String): Boolean {
+        val pending = store.all().filter { !it.sending && it.state == TransferState.Offered }
+        return pending.size < TransferCoordinator.MAX_OFFERS &&
+            pending.count { it.key.context == context } < TransferCoordinator.MAX_OFFERS_PER_CONTACT
+    }
+
+    /** True when this offer was cancelled before it arrived, or has been dealt with already. */
+    fun offerSettled(context: String, id: UUID) = store.get(TransferKey(context, id)) != null
 
     fun accepted(context: String, id: UUID, maxFrame: Long) = event { coordinator.onAccept(context, id, maxFrame) }
 
     fun cancelled(context: String, id: UUID) = event {
-        // A cancel for a single-packet file is not a transfer and must not leave a tombstone.
-        if (store.get(TransferKey(context, id)) != null) coordinator.onCancel(context, id)
+        // A cancel can overtake its offer, and is then remembered. One about a file of ours, such as
+        // the refusal of a single-packet file, is no transfer and leaves nothing.
+        val ownFile = chat.fileDao().byMessageId(id.toString())
+            .any { it.relationshipId == context && it.senderIdentityId == localIdentity() }
+        if (store.get(TransferKey(context, id)) != null || !ownFile) coordinator.onCancel(context, id)
     }
 
     fun flow(context: String, id: UUID, seq: Long, state: ChatContent.FileFlow.State) =
@@ -416,9 +439,9 @@ class ChunkedTransfers(
             if (!now && !(mobile && record.size <= limits.wifi)) continue
             // However high the limit, a file that would take much of what is free waits to be asked for.
             val promised = store.all().filter { !it.sending && it.state.open && (it.state != TransferState.Offered || it.queued) }
-                .sumOf { it.size }
+                .fold(0L) { sum, it -> saturated(sum, it.size) }
             if (record.size > (space.availableForFiles(files.directory) - promised) / 10) continue
-            val id = key.transferId.toString()
+            val id = scope(key, false)
             downloads.markAutomatic(id)
             if (now) download(UUID.fromString(conversation), key.transferId) else downloads.setWaiting(id, true)
         }
@@ -428,11 +451,11 @@ class ChunkedTransfers(
     @Synchronized
     private fun startWaiting() {
         for (record in store.all()) {
-            val id = record.key.transferId.toString()
-            if (record.sending || record.state != TransferState.Offered || !downloads.waiting(id)) continue
+            if (record.sending || record.state != TransferState.Offered || !waiting(record)) continue
             if (waitsForWifi(record.key, record.size)) continue
             // Tried once: a refusal, such as for lack of space, leaves it to be asked for by hand.
-            downloads.setWaiting(id, false)
+            downloads.setWaiting(scope(record.key, false), false)
+            downloads.setWaiting(record.key.transferId.toString(), false)
             val conversation = row(record.key)?.conversationId ?: continue
             download(UUID.fromString(conversation), record.key.transferId)
         }
@@ -444,8 +467,8 @@ class ChunkedTransfers(
         val row = incoming(conversationId, id) ?: return rejected(ErrorCode.Invalid)
         val key = TransferKey(row.relationshipId, id)
         store.get(key)?.takeIf { it.state == TransferState.Offered } ?: return rejected(ErrorCode.Invalid)
-        downloads.markAutomatic(id.toString())
-        downloads.setWaiting(id.toString(), true)
+        downloads.markAutomatic(scope(key, false))
+        downloads.setWaiting(scope(key, false), true)
         return Admission.Accepted(Unit)
     }
 
@@ -454,20 +477,63 @@ class ChunkedTransfers(
      * confirmed for it, or a download that started by itself or was left for Wi-Fi.
      */
     fun waitsForWifi(key: TransferKey, size: Long): Boolean {
-        val id = key.transferId.toString()
-        if (!metered() || downloads.confirmed(id)) return false
+        if (!metered()) return false
         val record = store.get(key) ?: return false
-        if (!record.sending && !downloads.automatic(id)) return false
+        if (downloads.confirmed(scope(key, record.sending))) return false
+        if (!record.sending && !automatic(record)) return false
         return size > downloads.limits(row(key)?.conversationId ?: return false).mobile
     }
 
     /** An open transfer, not paused by this user, that is waiting or may have to. */
     private fun heldOnMobile(record: TransferRecord): Boolean {
         if (!record.state.open || record.pausedByUser) return false
-        val id = record.key.transferId.toString()
-        if (!record.sending && record.state == TransferState.Offered && !record.queued && !downloads.waiting(id)) return false
-        if (downloads.confirmed(id) || !record.sending && !downloads.automatic(id)) return false
+        if (!record.sending && record.state == TransferState.Offered && !record.queued && !waiting(record)) return false
+        if (downloads.confirmed(scope(record.key, record.sending)) || !record.sending && !automatic(record)) return false
         return record.size > downloads.limits(row(record.key)?.conversationId ?: return false).mobile
+    }
+
+    /** The user's agreement to use mobile data for one file of one chat. */
+    @Synchronized
+    fun useMobileData(conversationId: UUID, id: UUID) {
+        for (row in chat.fileDao().byMessageId(id.toString()).filter { it.conversationId == conversationId.toString() }) {
+            val key = TransferKey(row.relationshipId, id)
+            val record = store.get(key) ?: continue
+            downloads.markConfirmed(scope(key, record.sending))
+        }
+    }
+
+    private fun scope(key: TransferKey, sending: Boolean) =
+        "${key.context}:${if (sending) "out" else "in"}:${key.transferId}"
+
+    // What an earlier version stored under the message ID alone. An agreement to use mobile data is
+    // not taken over, since it may have been given for another file.
+    private fun automatic(record: TransferRecord) =
+        downloads.automatic(scope(record.key, false)) || downloads.automatic(record.key.transferId.toString())
+
+    private fun waiting(record: TransferRecord) =
+        downloads.waiting(scope(record.key, false)) || downloads.waiting(record.key.transferId.toString()) &&
+            store.all().count { it.key.transferId == record.key.transferId } == 1
+
+    /**
+     * True for a receipt about a file of ours that has not fully arrived: it says nothing yet. A
+     * claim to have read it is remembered until it has.
+     */
+    fun holdReceipt(context: String, id: UUID, read: Boolean): Boolean {
+        val key = TransferKey(context, id)
+        val record = store.get(key) ?: return false
+        if (!record.sending || record.state == TransferState.Done) return false
+        if (read) downloads.setReadPending(scope(key, true), true)
+        return true
+    }
+
+    /** An incoming file shown before it had arrived. */
+    fun shownEarly(context: String, id: UUID) =
+        downloads.setReadPending(scope(TransferKey(context, id), false), true)
+
+    /** True once when a file shown before it had arrived is receipted. */
+    fun takeShownEarly(context: String, id: UUID): Boolean {
+        val name = scope(TransferKey(context, id), false)
+        return downloads.readPending(name).also { if (it) downloads.setReadPending(name, false) }
     }
 
     @Synchronized
@@ -501,6 +567,7 @@ class ChunkedTransfers(
                     tickedAt = clock()
                     reconcile()
                     coordinator.tick()
+                    stopWhenFull()
                     history()
                 }
                 // A finished receiver still owes nothing; a finished sender only answers frames.
@@ -522,6 +589,19 @@ class ChunkedTransfers(
     }
 
     /**
+     * Space was checked when each download began; other things fill storage meanwhile. Downloads are
+     * paused when none is left beyond the reserve, and the user resumes them.
+     */
+    private fun stopWhenFull() {
+        val receiving = store.all().filter {
+            !it.sending && !it.pausedByUser && (it.state == TransferState.Accepted || it.state == TransferState.Active)
+        }
+        if (receiving.isEmpty() || space.availableForFiles(files.directory) > 0) return
+        note("receiving paused: storage is full")
+        receiving.forEach { coordinator.pause(it.key) }
+    }
+
+    /**
      * Sends what is waiting for up to one tick. The next packet is prepared while earlier ones are
      * still uploading, with no more in memory than the device allows.
      */
@@ -536,15 +616,15 @@ class ChunkedTransfers(
                 finished.receive()
                 uploading--
             }
-            val packet = synchronized(this@ChunkedTransfers) {
-                if (clock() < pausedUntil) null else unsent.removeFirstOrNull() ?: next(contexts)
+            val outgoing = synchronized(this@ChunkedTransfers) {
+                if (clock() < pausedUntil) null else waiting() ?: next(contexts)
             } ?: break
             sent = true
             uploading++
             launch {
                 try {
                     val from = clock()
-                    if (submit(packet)) pace.succeeded(clock() - from, most)
+                    if (submit(outgoing)) pace.succeeded(clock() - from, most)
                 } finally {
                     finished.trySend(Unit)
                 }
@@ -553,7 +633,18 @@ class ChunkedTransfers(
         sent
     }
 
-    private fun next(contexts: List<String>): CarrierPacket? {
+    private fun allowed(outgoing: Outgoing) =
+        path(outgoing.key.context) == outgoing.path && coordinator.mayStillSend(outgoing.key, outgoing.kind)
+
+    /** The oldest unsent packet that may still be sent; the others are dropped. */
+    private fun waiting(): Outgoing? {
+        while (true) {
+            val outgoing = unsent.removeFirstOrNull() ?: return null
+            if (allowed(outgoing)) return outgoing
+        }
+    }
+
+    private fun next(contexts: List<String>): Outgoing? {
         for (context in contexts) {
             val path = path(context) ?: continue
             if (!outbound.chargeFileSend() && !(noPiecesToSend() && outbound.chargeFileControl())) {
@@ -569,7 +660,8 @@ class ChunkedTransfers(
                 outbound.refundFileSend()
                 continue
             }
-            return outbound.framePacket(path, sealed.envelope)
+            val (id, kind) = coordinator.frameOf(frame) ?: continue
+            return Outgoing(TransferKey(context, id), kind, path, outbound.framePacket(path, sealed.envelope))
         }
         return null
     }
@@ -580,8 +672,10 @@ class ChunkedTransfers(
     }
 
     /** True when the server took the packet. */
-    private suspend fun submit(packet: CarrierPacket): Boolean {
-        val result = transport.submit(packet) as? TransportResult.Failed
+    private suspend fun submit(outgoing: Outgoing): Boolean {
+        // The last step before the network. A request already handed to it may finish.
+        if (!synchronized(this) { allowed(outgoing) }) return false
+        val result = transport.submit(outgoing.packet) as? TransportResult.Failed
         if (result == null) {
             taken++
             synchronized(this) {
@@ -597,7 +691,7 @@ class ChunkedTransfers(
             TransportFailure.Unauthorized,
             -> {
                 if (result.kind == TransportFailure.RateLimited) outbound.slowDown() else pace.failed()
-                synchronized(this) { if (unsent.size < MAX_PARALLEL) unsent.addLast(packet) }
+                synchronized(this) { if (unsent.size < MAX_PARALLEL) unsent.addLast(outgoing) }
                 pausedUntil = clock() + (result.retryAfterSeconds?.coerceIn(1, 3600)?.times(1000) ?: RETRY_MS)
             }
             TransportFailure.Oversize -> if (server.packetRefused()) prepareAgain()
@@ -663,7 +757,11 @@ class ChunkedTransfers(
             if (!record.sending) continue
             val updated = when (record.state) {
                 TransferState.Done -> message.copy(
-                    evidence = if (message.evidence == Evidence.Read) Evidence.Read else Evidence.PeerAccepted,
+                    evidence = if (message.evidence == Evidence.Read || downloads.readPending(scope(record.key, true))) {
+                        Evidence.Read
+                    } else {
+                        Evidence.PeerAccepted
+                    },
                     sendStatus = SendStatus.Settled, failureReason = null,
                 )
                 TransferState.Failed, TransferState.Cancelled -> message.copy(
@@ -701,10 +799,10 @@ class ChunkedTransfers(
         override fun waiting(key: TransferKey): Boolean =
             store.get(key)?.let { waitsForWifi(key, it.size) } == true
 
-        override fun announced(key: TransferKey) = downloads.announced(key.transferId.toString())
+        override fun announced(key: TransferKey) = downloads.announced(scope(key, true))
 
         override fun announce(key: TransferKey, waiting: Boolean) =
-            downloads.setAnnounced(key.transferId.toString(), waiting)
+            downloads.setAnnounced(scope(key, true), waiting)
 
         override fun peerAllowed(context: String) = path(context) != null
 
@@ -800,6 +898,8 @@ class ChunkedTransfers(
         }
         return hex(digest)
     }
+
+    private fun saturated(a: Long, b: Long) = if (b > Long.MAX_VALUE - a) Long.MAX_VALUE else a + b
 
     private fun rejected(code: ErrorCode) = Admission.Rejected(ChatError(code, false, NextAction.None))
 

@@ -40,6 +40,8 @@ sealed interface Command<T> {
         val conversation: ConversationId,
         val messages: Set<MessageId>,
         val foreground: ForegroundToken,
+        /** The rows that were on screen. In a group two people can use the same message ID. */
+        val orders: Set<Long> = emptySet(),
     ) : Command<Unit>
     data class RetryMessage(val conversation: ConversationId, val message: MessageId) : Command<OperationId>
     /** Stops sending a file. A packet already on the server cannot be recalled. */

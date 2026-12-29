@@ -119,7 +119,7 @@ internal class EngineViews(
         var rows = 0
         val groups = groupIdentity()
         chat.supportDatabase().query(
-            "SELECT id, conversationId, content FROM message WHERE content LIKE ? ESCAPE '\\' " +
+            "SELECT id, conversationId, content, localOrder FROM message WHERE content LIKE ? ESCAPE '\\' " +
                 "AND (conversationId IN (SELECT conversationId FROM contact WHERE retiredAtMs IS NULL) " +
                 "OR conversationId IN (SELECT conversationId FROM group_chat WHERE localIdentity = ?)) " +
                 "ORDER BY localOrder DESC LIMIT ? OFFSET ?",
@@ -129,7 +129,7 @@ internal class EngineViews(
                 if (++rows > limit) break
                 val message = uuidOrNull(it.getString(0)) ?: continue
                 val conversation = uuidOrNull(it.getString(1)) ?: continue
-                hits += SearchHit(ConversationId(conversation), MessageId(message), it.getString(2).take(PREVIEW_CHARS))
+                hits += SearchHit(ConversationId(conversation), MessageId(message), it.getString(2).take(PREVIEW_CHARS), it.getLong(3))
             }
         }
         return SearchPage(hits, (offset + limit).toString().takeIf { rows > limit })

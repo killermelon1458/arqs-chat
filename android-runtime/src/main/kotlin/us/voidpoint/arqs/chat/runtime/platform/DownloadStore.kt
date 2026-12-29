@@ -5,7 +5,9 @@ import us.voidpoint.arqs.chat.contract.DownloadLimits
 
 /**
  * The automatic download settings, and which downloads started by themselves or were confirmed for
- * mobile data. Chats are named by conversation ID and downloads by message ID.
+ * mobile data. Chats are named by conversation ID. A transfer is named by its relationship,
+ * direction and message ID, since two people can use the same message ID; what was stored under the
+ * message ID alone comes from an earlier version.
  */
 interface DownloadStore {
     fun global(): DownloadLimits
@@ -19,6 +21,9 @@ interface DownloadStore {
     /** A download not yet accepted that starts by itself once the network allows it. */
     fun waiting(message: String): Boolean
     fun setWaiting(message: String, waiting: Boolean)
+    /** A file was seen, or said to be, before it had fully arrived; the receipt for it comes later. */
+    fun readPending(message: String): Boolean
+    fun setReadPending(message: String, pending: Boolean)
     /** Whether the other device was last told that this send waits for Wi-Fi. */
     fun announced(message: String): Boolean
     fun setAnnounced(message: String, waiting: Boolean)
@@ -36,6 +41,11 @@ class MemoryDownloadStore(private var all: DownloadLimits = DownloadLimits(Downl
     private val confirmed = HashSet<String>()
     private val waiting = HashSet<String>()
     private val announced = HashSet<String>()
+    private val readPending = HashSet<String>()
+    @Synchronized override fun readPending(message: String) = message in readPending
+    @Synchronized override fun setReadPending(message: String, pending: Boolean) {
+        if (pending) readPending += message else readPending -= message
+    }
     override var advertised: String? = null
 
     @Synchronized override fun global() = all
@@ -93,6 +103,8 @@ class PreferenceDownloadStore(context: Context) : DownloadStore {
 
     override fun waiting(message: String) = preferences.contains(WAITING + message)
     override fun setWaiting(message: String, waiting: Boolean) = set(WAITING + message, waiting)
+    override fun readPending(message: String) = preferences.contains(READ + message)
+    override fun setReadPending(message: String, pending: Boolean) = set(READ + message, pending)
     override fun announced(message: String) = preferences.contains(ANNOUNCED + message)
     override fun setAnnounced(message: String, waiting: Boolean) = set(ANNOUNCED + message, waiting)
 
@@ -101,6 +113,7 @@ class PreferenceDownloadStore(context: Context) : DownloadStore {
 
     private companion object {
         const val WAITING = "waiting:"
+        const val READ = "read:"
         const val ANNOUNCED = "told:"
         const val GLOBAL = "global"
         const val CHAT = "chat:"

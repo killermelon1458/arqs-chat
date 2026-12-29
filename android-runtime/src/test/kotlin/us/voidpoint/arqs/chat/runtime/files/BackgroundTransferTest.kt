@@ -138,7 +138,7 @@ class BackgroundTransferTest {
         repeat(30) { alice.runtime.sync(); bob.runtime.sync() }
         assertNotEquals("Done", bob.state(id))
 
-        bob.downloads.markConfirmed(id.toString())
+        bob.runtime.transfers.useMobileData(bob.conversationId(alice), id)
         repeat(120) { bob.now += 2_000; alice.now += 2_000; alice.runtime.sync(); bob.runtime.sync() }
         assertEquals("Done", bob.state(id))
     }

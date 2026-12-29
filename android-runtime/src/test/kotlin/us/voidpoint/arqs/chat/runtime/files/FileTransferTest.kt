@@ -615,4 +615,130 @@ class FileTransferTest {
         assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
         assertEquals(1, bob.history(alice).count { it.messageId == id.toString() })
     }
+
+    // Codex review of 0.25.1
+
+    private fun framesTo(sender: Node, receiver: Node) =
+        sender.submitted.count { it.to == receiver.endpoint && it.base64Body.length > 10_000 }
+
+    /** A transfer under way whose next packets the server does not take. */
+    private suspend fun stuckFrames(): Triple<Node, Node, UUID> {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val id = alice.sendLarge(bob, content(900_000))
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        // The server stops taking packets once the first piece is through; the next one stays waiting.
+        var refused = -1
+        alice.whileSubmitting = {
+            if (refused < 0 && alice.submitted.last().base64Body.length > 10_000) {
+                alice.submitFailure = TransportFailure.Temporary
+                refused = alice.submitted.size
+            }
+        }
+        assertTrue(run(alice, bob, 40) {
+            alice.now += 20_000
+            bob.now += 20_000
+            refused >= 0 && alice.submitted.size > refused
+        })
+        alice.whileSubmitting = null
+        alice.submitFailure = null
+        return Triple(alice, bob, id)
+    }
+
+    private suspend fun laterFrames(alice: Node, bob: Node): Int {
+        val before = framesTo(alice, bob)
+        repeat(5) { alice.now += 60_000; alice.runtime.transfers.pump() }
+        return framesTo(alice, bob) - before
+    }
+
+    @Test
+    fun noWaitingFramePacketIsSentAfterABlock() = runBlocking {
+        val (alice, bob, _) = stuckFrames()
+        alice.runtime.lifecycle.setBlocked(alice.contactId(bob), true)
+        assertEquals(0, laterFrames(alice, bob))
+    }
+
+    @Test
+    fun noWaitingFramePacketIsSentAfterACancel() = runBlocking {
+        val (alice, bob, id) = stuckFrames()
+        assertTrue(alice.runtime.transfers.cancel(alice.conversationId(bob), id))
+        assertEquals(0, laterFrames(alice, bob))
+    }
+
+    @Test
+    fun noWaitingFramePacketIsSentWhilePaused() = runBlocking {
+        val (alice, bob, id) = stuckFrames()
+        assertTrue(alice.runtime.transfers.pause(alice.conversationId(bob), id, true))
+        assertEquals(0, laterFrames(alice, bob))
+        assertTrue(alice.runtime.transfers.pause(alice.conversationId(bob), id, false))
+        assertTrue(run(alice, bob, 120) { alice.now += 2_000; bob.now += 2_000; bob.state(id) == "Done" })
+    }
+
+    @Test
+    fun aCancelThatArrivesBeforeItsOfferStillCancels() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val id = alice.sendLarge(bob, content(500_000))
+        alice.runtime.sync()
+        val offer = synchronized(network) {
+            network.inboxes.getValue(bob.endpoint).toList().also { network.inboxes.getValue(bob.endpoint).clear() }
+        }
+        assertTrue(offer.isNotEmpty())
+        // The offer reached the server before the cancel; only the order of arrival differs.
+        alice.runtime.transfers.cancel(alice.conversationId(bob), id)
+        alice.runtime.sync()
+        bob.runtime.sync()
+        synchronized(network) { network.inboxes.getValue(bob.endpoint).addAll(offer) }
+        bob.runtime.sync()
+        bob.runtime.transfers.pump()
+        assertTrue(bob.state(id).toString(), bob.state(id) != "Offered")
+        assertTrue(bob.history(alice).none { it.messageId == id.toString() })
+    }
+
+    @Test
+    fun anOfferOverTheLimitLeavesNoUnusableEntry() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val ids = (1..22).map { alice.sendLarge(bob, content(150_000 + it)) }
+        repeat(8) { exchange(alice, bob) }
+        val shown = bob.history(alice).map { it.messageId }.toSet()
+        assertEquals(20, shown.size)
+        assertTrue(ids.filter { it.toString() in shown }.all { bob.state(it) == "Offered" })
+        assertTrue("the sender hears", ids.filter { it.toString() !in shown }.all { alice.state(it) == "Cancelled" })
+    }
+
+    @Test
+    fun aDownloadStopsWhenTheSpaceForFilesIsGone() = runBlocking {
+        val (alice, bob) = connected()
+        val id = partly(alice, bob, content(20_000_000))
+        bob.space = 0
+        suspend fun later() = run(alice, bob, 20) { alice.now += 2_000; bob.now += 2_000; false }
+        later()
+        val kept = bob.moved(id)
+        later()
+        assertEquals(kept, bob.moved(id))
+        assertTrue(bob.record(id).pausedByUser)
+        bob.space = Long.MAX_VALUE
+        assertTrue(bob.runtime.transfers.pause(bob.conversationId(alice), id, false))
+        assertTrue(run(alice, bob, 200) { alice.now += 2_000; bob.now += 2_000; bob.state(id) == "Done" })
+    }
+
+    @Test
+    fun spaceAlreadyPromisedIsAddedWithoutOverflow() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val first = alice.sendLarge(bob, content(500_000))
+        val second = alice.sendLarge(bob, content(500_001))
+        assertTrue(run(alice, bob) { bob.state(first) == "Offered" && bob.state(second) == "Offered" })
+        bob.chat.supportDatabase().execSQL(
+            "UPDATE chunk_transfer SET size = ? WHERE transferId = ?", arrayOf<Any>(Long.MAX_VALUE - 10, first.toString()),
+        )
+        bob.chat.supportDatabase().execSQL(
+            "UPDATE chunk_transfer SET state = 'Accepted', ref = 'r-x' WHERE transferId = ?", arrayOf<Any>(first.toString()),
+        )
+        bob.space = 1_000_000_000
+        assertTrue(bob.runtime.transfers.download(bob.conversationId(alice), second) is Admission.Rejected)
+    }
+
 }

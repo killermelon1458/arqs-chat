@@ -189,23 +189,45 @@ class GroupMessaging internal constructor(
             blocker(group)?.let { none = rejected(it); return@inTransaction emptyList() }
             dao.deliveries(local, messageId.toString())
                 .filter { !it.gone && it.evidence < Evidence.PeerAccepted }
-                .map { Triple(it, item(it) != null, message.payload) }
+                .map { it.member }
         }
         var sent = false
-        for ((delivery, queued, payload) in work) {
-            val contact = trust.trusted(delivery.member) ?: continue
-            val conversation = UUID.fromString(contact.conversationId)
-            if (queued) {
-                if (!delivery.retryable && !engine.unconfirmed(conversation, messageId)) continue
-                when (val result = engine.retry(conversation, messageId)) {
-                    is Admission.Accepted -> sent = true
-                    is Admission.Rejected -> none = result
+        for (member in work) {
+            // Sending to the one before took time: the group, the member and the message are read again.
+            var path: Pair<UUID, Boolean>? = null
+            chat.inTransaction {
+                val copy = stillOwed(local, conversationId, member, messageId) ?: return@inTransaction
+                val contact = trust.trusted(member) ?: return@inTransaction
+                val queued = item(copy.first) != null
+                if (queued) {
+                    path = UUID.fromString(contact.conversationId) to copy.first.retryable
+                } else {
+                    val payload = copy.second ?: return@inTransaction
+                    if (queue(copy.first, payload)) sent = true else none = rejected(ErrorCode.RouteUnavailable)
                 }
-            } else if (payload != null) {
-                if (chat.inTransaction { queue(delivery, payload) }) sent = true else none = rejected(ErrorCode.RouteUnavailable)
+            }
+            val (conversation, retryable) = path ?: continue
+            if (!retryable && !engine.unconfirmed(conversation, messageId)) continue
+            when (val result = engine.retry(conversation, messageId)) {
+                is Admission.Accepted -> sent = true
+                is Admission.Rejected -> none = result
             }
         }
         return if (sent) Admission.Accepted(OperationId(UUID.randomUUID())) else none
+    }
+
+    /** The copy of an own message for [member] if it may still be sent, with the stored bytes. */
+    private fun stillOwed(
+        local: String, conversationId: String, member: String, messageId: UUID,
+    ): Pair<GroupDeliveryEntity, ByteArray?>? {
+        val id = messageId.toString()
+        val group = own(local, conversationId) ?: return null
+        if (blocker(group) != null || member !in recipients(group)) return null
+        if (messages.message(local, local, id) == null) return null
+        val message = dao.message(local, id)?.takeIf { it.groupId == group.groupId } ?: return null
+        val delivery = dao.delivery(member, id)
+            ?.takeIf { it.localIdentity == local && !it.gone && it.evidence < Evidence.PeerAccepted } ?: return null
+        return delivery to message.payload
     }
 
     /** True when a copy is with the server, was never confirmed and will not arrive by itself. */
@@ -296,7 +318,7 @@ class GroupMessaging internal constructor(
                 dao.update(current.copy(unreadCount = current.unreadCount + 1, lastMessageAtMs = now, updatedAtMs = now))
             }
             MessageInsertion.Duplicate -> Unit
-            is MessageInsertion.Tombstoned, is MessageInsertion.Conflict -> return
+            is MessageInsertion.Tombstoned, is MessageInsertion.Conflict, MessageInsertion.Reserved -> return
         }
         armReceipt(group, sender, id)
     }
@@ -332,6 +354,14 @@ class GroupMessaging internal constructor(
             val group = dao.group(groupId) ?: return
             if (held.groupId != groupId || group.state != GroupState.Active) continue
             val sender = held.senderIdentityId
+            if (nowMs() >= held.expiresAtMs) {
+                // Too old to show, whether or not upkeep has run. Kept until the clock can be trusted.
+                if (trust.steady()) {
+                    dao.save(held.copy(payload = null))
+                    trust.refuse()
+                }
+                continue
+            }
             val member = sender in group.members.split(',')
             // Trust in question is waited out, until the text expires.
             if (member && trust.trusted(sender) == null) continue
@@ -390,15 +420,23 @@ class GroupMessaging internal constructor(
 
     // Reading and local changes
 
-    fun markShown(local: String, conversationId: String, shown: Set<UUID>): Boolean = chat.inTransaction {
+    /**
+     * [orders] names the rows that were on screen: two members can use the same ID. Without it an
+     * ID that more than one unread row has marks none of them.
+     */
+    fun markShown(
+        local: String, conversationId: String, shown: Set<UUID>, orders: Set<Long> = emptySet(),
+    ): Boolean = chat.inTransaction {
         val group = own(local, conversationId) ?: return@inTransaction false
         val send = chat.installation()?.sendReadReceipts == true
         val ids = shown.mapTo(HashSet()) { it.toString() }
         val unread = messages.unreadIncoming(conversationId)
+        val shared = unread.groupBy { it.messageId }.filterValues { it.size > 1 }.keys
         var read = 0
         var armed = false
         for (row in unread) {
             if (row.messageId !in ids) continue
+            if (if (orders.isEmpty()) row.messageId in shared else row.localOrder !in orders) continue
             val now = maxOf(nowMs(), row.updatedAtMs)
             chat.recordEvidence(row.localOrder, Evidence.Read, now)
             read++
@@ -446,10 +484,7 @@ class GroupMessaging internal constructor(
                 group.copy(
                     draft = group.draft.takeIf { messageId != null },
                     draftReplyTo = group.draftReplyTo.takeIf { messageId != null },
-                    unreadCount = minOf(
-                        group.unreadCount,
-                        left.count { it.direction == Direction.Incoming && it.contentType != MEMBER_LEFT_CONTENT },
-                    ),
+                    unreadCount = messages.unreadIncoming(conversationId).size,
                     lastMessageAtMs = left.lastOrNull()?.acceptedAtMs,
                     updatedAtMs = now,
                 ),

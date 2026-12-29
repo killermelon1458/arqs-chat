@@ -167,7 +167,7 @@ fun SearchScreen(model: AppViewModel) {
             val named = contacts.map { it.id }.toSet()
             val hits = (load as? Load.Data)?.value?.hits.orEmpty()
                 .filterNot { it.message == null && it.conversation in named }
-                .distinctBy { it.conversation to it.message }
+                .distinctBy { Triple(it.conversation, it.message, it.order) }
             LazyColumn(Modifier.fillMaxSize()) {
                 items(contacts, key = { "c" + it.id.value }) { row ->
                     ListItem(
@@ -175,19 +175,19 @@ fun SearchScreen(model: AppViewModel) {
                         supportingContent = { Text("Contact") },
                     )
                 }
-                items(hits, key = { "m" + it.conversation.value + it.message?.value }) { hit ->
+                items(hits, key = { "m" + it.conversation.value + it.message?.value + "/" + it.order }) { hit ->
                     val row = conversations.find { it.id == hit.conversation }
                     val group = groups.find { it.conversation == hit.conversation }
                     if (group != null) {
                         ListItem(
                             { Text(group.title) },
-                            Modifier.clickable { model.replace(Screen.Group(group.conversation, hit.message)) },
+                            Modifier.clickable { model.replace(Screen.Group(group.conversation, hit.message, hit.order)) },
                             supportingContent = { Text(hit.preview, maxLines = 3, overflow = TextOverflow.Ellipsis) },
                         )
                     } else if (row != null) {
                         ListItem(
                             { Text(row.title) },
-                            Modifier.clickable { model.replace(Screen.Chat(row.id, row.contact, hit.message)) },
+                            Modifier.clickable { model.replace(Screen.Chat(row.id, row.contact, hit.message, hit.order)) },
                             supportingContent = { Text(hit.preview, maxLines = 3, overflow = TextOverflow.Ellipsis) },
                         )
                     }

@@ -35,7 +35,10 @@ import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
 import us.voidpoint.arqs.chat.core.inbound.InboundLimits
 import us.voidpoint.arqs.chat.core.ports.CHAT_FEATURES
 import us.voidpoint.arqs.chat.core.ports.GROUP_FEATURE
+import us.voidpoint.arqs.chat.runtime.groups.ClockAnchorStore
+import us.voidpoint.arqs.chat.runtime.groups.ClockGuard
 import us.voidpoint.arqs.chat.runtime.groups.GroupCoordinator
+import us.voidpoint.arqs.chat.runtime.groups.MemoryClockAnchorStore
 import us.voidpoint.arqs.chat.files.FileLimits
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
 import us.voidpoint.arqs.chat.runtime.files.StorageSpace
@@ -128,6 +131,10 @@ class RuntimeDependencies(
      * integrated feature has been reviewed.
      */
     val groups: Boolean = false,
+    /** Time the device has been running, for [ClockGuard]. By default it follows [clock]. */
+    val elapsed: () -> Long = clock,
+    val bootCount: () -> Int = { 0 },
+    val clockAnchor: ClockAnchorStore = MemoryClockAnchorStore(),
 ) {
     val advertised: List<String> = if (groups) features + GROUP_FEATURE else features
 
@@ -194,7 +201,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     val health = RuntimeHealth(deps.retries, deps.clock)
 
     private val engine = OutboundEngine(
-        RoomOutboundStore(chat, ::localIdentity, files),
+        RoomOutboundStore(chat, ::localIdentity, files) { deps.groups },
         ActiveTransport(::binding, health),
         E2eeOutboundSealer(deps.e2ee),
         createChatCodec(),
@@ -210,7 +217,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         deps.storageSpace, deps.clock, ::localIdentity, deps.limits, deps.downloads, deps.metered,
     )
     /** Group membership; inert while groups are off. */
-    val groupChats = GroupCoordinator(chat, engine, deps.clock, deps.groups)
+    private val clockGuard = ClockGuard(deps.clock, deps.elapsed, deps.bootCount, deps.clockAnchor)
+    val groupChats = GroupCoordinator(chat, engine, deps.clock, deps.groups, steadyClock = clockGuard::steady)
 
     /** The local identity for a user action on a group, or null while it is not usable. */
     fun groupIdentity(): String? = if (ready()) localIdentity() else null

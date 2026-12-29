@@ -300,7 +300,13 @@ data class Draft(val text: String, val replyTo: MessageId?, val replySender: Str
 data class HistoryWindow(val beforeOrder: Long?, val limit: Int)
 data class MessagePage(val messages: List<Message>, val nextBeforeOrder: Long?)
 data class SearchQuery(val text: String, val after: String?, val limit: Int)
-data class SearchHit(val conversation: ConversationId, val message: MessageId?, val preview: String)
+data class SearchHit(
+    val conversation: ConversationId,
+    val message: MessageId?,
+    val preview: String,
+    /** The row of the message, which tells two with the same ID apart. */
+    val order: Long? = null,
+)
 data class SearchPage(val hits: List<SearchHit>, val next: String?)
 /** A stored pairing that cannot be read. [canSetAside] is false while it may still become readable. */
 data class UnreadablePairing(val rowId: String, val keyLost: Boolean, val canSetAside: Boolean)

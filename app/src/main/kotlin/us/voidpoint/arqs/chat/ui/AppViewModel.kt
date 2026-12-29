@@ -128,8 +128,8 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     }
 
     /** Read marking is best effort; a refusal is not something the user can act on. */
-    fun markShown(conversation: ConversationId, shown: Set<MessageId>, token: ForegroundToken) {
-        viewModelScope.launch { engine.submit(Command.MarkShown(conversation, shown, token)) }
+    fun markShown(conversation: ConversationId, shown: Set<MessageId>, token: ForegroundToken, orders: Set<Long>) {
+        viewModelScope.launch { engine.submit(Command.MarkShown(conversation, shown, token, orders)) }
     }
 
     fun composer(id: ConversationId): Composer = composers.getOrPut(id) {

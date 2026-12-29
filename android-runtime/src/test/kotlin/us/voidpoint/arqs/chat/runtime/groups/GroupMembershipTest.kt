@@ -567,4 +567,70 @@ class GroupMembershipTest {
         assertTrue(me.chat.groupDao().allStaged(me.identity).isEmpty())
         assertTrue(me.chat.groupDao().pending(me.identity).isEmpty())
     }
+
+    // Codex review of 0.25.1
+
+    @Test
+    fun anEarlyVotePastItsSevenDaysNeverCounts() = runBlocking {
+        for (days in listOf(6L, 8L)) {
+            val (a, b, c) = three()
+            a.create(b, c)
+            a.runtime.sync()
+            val invite = take(a, b)
+            c.runtime.sync()
+            c.accept()
+            c.runtime.sync()
+            b.runtime.sync()
+            assertTrue(b.views().isEmpty())
+            // No upkeep runs before the proposal and the answer.
+            b.now += days * DAY_MS
+            synchronized(network) { network.inboxes.getValue(b.endpoint).addAll(invite) }
+            b.runtime.receive(0)
+            assertAccepted(b.accept())
+            assertEquals("$days days", if (days < 7) GroupState.Active else GroupState.Waiting, b.state())
+        }
+    }
+
+    @Test
+    fun repeatedAnswersNeverKeepACancelFromCounting() = runBlocking {
+        val (a, b, c) = three()
+        a.create(b, c)
+        settle()
+        val group = b.chat.groupDao().groups(b.identity).single()
+        val descriptor = GroupDescriptor.of(group.creator, UUID.fromString(group.nonce), group.members.split(','))!!
+        repeat(40) { b.inject(c, ChatContent.GroupVote(descriptor, ChatContent.GroupVote.Decision.Accept)) }
+        b.inject(c, ChatContent.GroupVote(descriptor, ChatContent.GroupVote.Decision.Decline))
+        assertEquals(GroupState.Cancelled, b.state())
+    }
+
+    private fun Node.inject(sender: Node, content: ChatContent) {
+        val id = UUID.randomUUID()
+        val bytes = (createChatCodec().encode(ChatEvent(id, Instant.ofEpochMilli(now), content), CodecLimits(131_072, 4))
+            as CodecResult.Value).value
+        chat.inTransaction { runtime.groupChats.receive(identity, sender.identity, ChatEvent(id, Instant.ofEpochMilli(now), content), bytes, "d$id") }
+    }
+
+
+    @Test
+    fun aClockSetAheadCancelsNothingAndOneThatStaysIsBelievedLater() = runBlocking {
+        val (a, b, c) = three()
+        a.create(b, c)
+        settle()
+        a.runtime.maintain()
+        a.wallJump = 40 * DAY_MS
+        a.runtime.maintain()
+        assertEquals(GroupState.Waiting, a.state())
+        a.wallJump = 0
+        a.runtime.maintain()
+        assertEquals("set right again", GroupState.Waiting, a.state())
+
+        a.wallJump = 40 * DAY_MS
+        a.runtime.maintain()
+        a.now += DAY_MS / 2
+        a.runtime.maintain()
+        assertEquals(GroupState.Waiting, a.state())
+        a.now += DAY_MS
+        a.runtime.maintain()
+        assertEquals(GroupState.Expired, a.state())
+    }
 }

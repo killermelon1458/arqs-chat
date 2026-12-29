@@ -459,6 +459,26 @@ class TransferCoordinator(
         return null
     }
 
+    /** The transfer and kind of a frame that [poll] returned. */
+    @Synchronized
+    fun frameOf(frame: ByteArray): Pair<UUID, FrameKind>? = engine.frameOf(frame)
+
+    /**
+     * Asked again about a frame that was prepared earlier, just before it is sent: a block, cancel or
+     * pause since then forbids it.
+     */
+    @Synchronized
+    fun mayStillSend(key: TransferKey, kind: FrameKind): Boolean {
+        val record = store.get(key) ?: return false
+        if (!record.state.open && record.state != TransferState.Done) return false
+        if (!controls.peerAllowed(key.context)) return false
+        return when (kind) {
+            FrameKind.Chunk -> !record.held && !(record.sending && controls.waiting(key))
+            FrameKind.Request -> !record.held
+            else -> true
+        }
+    }
+
     private fun allowed(record: TransferRecord, frame: OutgoingFrame): Boolean = when (frame.kind) {
         FrameKind.Chunk -> !record.held && !(record.sending && controls.waiting(record.key)) && chunkAllowed(record, frame.chunkIndex ?: -1)
         FrameKind.Request -> !record.held

@@ -576,6 +576,11 @@ class InboundAcceptor(
         val id = offer.transferId.toString()
         val messages = store.messageDao()
         if (messages.tombstone(local, sender, id) != null || messages.dedup(local, sender, id) != null) return
+        // Cancelled before it arrived, or too many to hold: no entry that could never be used.
+        if (transfers != null && (transfers.offerSettled(relationshipId, offer.transferId) ||
+                !transfers.roomForOffer(relationshipId))
+        ) return
+        if (store.heldForAnother(sender, id, digest)) return
         val name = FileNames.sanitize(offer.name)
         val now = nowMs()
         val insertion = store.insertMessageIfAbsent(
@@ -704,7 +709,7 @@ class InboundAcceptor(
             // Same logical message under a new envelope (e.g. resealed after repair).
             MessageInsertion.Duplicate -> armDeliveryReceipt(sender, id, contact.conversationId)
             // A deleted message stays deleted; conflicting content never replaces the original.
-            is MessageInsertion.Tombstoned, is MessageInsertion.Conflict -> Unit
+            is MessageInsertion.Tombstoned, is MessageInsertion.Conflict, MessageInsertion.Reserved -> Unit
         }
     }
 
@@ -734,6 +739,7 @@ class InboundAcceptor(
         val existing = messages.dedup(local, sender, id)
         // Conflicting content never replaces the original.
         if (existing != null && existing.contentDigest != digest) return
+        if (existing == null && store.heldForAnother(sender, id, digest)) return
         if (existing != null && store.fileDao().file(local, sender, id)?.refusal == null) {
             armDeliveryReceipt(sender, id, contact.conversationId)
             return
@@ -851,6 +857,12 @@ class InboundAcceptor(
         val messages = store.messageDao()
         val target = messages.message(contact.identityOrThrow(), local, content.forMessageId.toString()) ?: return
         if (target.direction != Direction.Outgoing || target.conversationId != contact.conversationId) return
+        // A file in several packets is neither delivered nor read before all of it has arrived.
+        val relationship = contact.relationshipId
+        if (relationship != null && transfers?.holdReceipt(
+                relationship, content.forMessageId, content.kind == ChatContent.Receipt.Kind.Read,
+            ) == true
+        ) return
         val evidence = when (content.kind) {
             ChatContent.Receipt.Kind.Delivered -> Evidence.PeerAccepted
             ChatContent.Receipt.Kind.Read -> Evidence.Read

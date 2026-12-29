@@ -89,17 +89,17 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val selectedText = remember { mutableStateOf<MessageId?>(null) }
     val context = LocalContext.current
     // Saved as a string so that a finished jump is not repeated after rotation.
-    var jumpTo by rememberSaveable { mutableStateOf(screen.target?.value?.toString()) }
+    var jumpTo by rememberSaveable { mutableStateOf(screen.target?.let { jump(it, screen.targetOrder) }) }
     var highlighted by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Jump to a search hit or reply target, loading older pages until it appears.
     LaunchedEffect(jumpTo, shown) {
-        val target = jumpTo?.let { MessageId(UUID.fromString(it)) } ?: return@LaunchedEffect
-        val index = shown.messages.indexOfFirst { it.id == target }
+        val wanted = jumpTo ?: return@LaunchedEffect
+        val index = shown.messages.indexOfFirst { isJumpTarget(it, wanted) }
         when {
             index >= 0 -> {
                 list.scrollToItem(index)
-                highlighted = target.value.toString()
+                highlighted = shown.messages[index].order.toString()
                 jumpTo = null
             }
             shown.loading -> Unit
@@ -220,7 +220,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     picture = pictureSlot(shown.messages, index, installation.avatar != null),
                                     avatar = if (outgoing) installation.avatar else summary?.avatar ?: view?.avatar,
                                     name = if (outgoing) installation.displayName.orEmpty() else title,
-                                    highlighted = highlighted == message.id.value.toString(),
+                                    highlighted = highlighted == message.order.toString(),
                                     sendAllowed = gate.live,
                                     onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                                     onRepair = { model.navigate(Screen.Contact(screen.contact)) },
@@ -385,15 +385,24 @@ internal fun MarkVisible(model: AppViewModel, conversation: ConversationId, list
     val visible by remember(messages) {
         derivedStateOf {
             val keys = list.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
+            // Whether a file has arrived is part of it: a file seen arriving is reported again once complete.
             messages.filter { it.direction == Direction.Incoming && messageKey(it) in keys }
-                .map { it.id }.toSet()
+                .map { Triple(it.id, it.order, it.attachment?.available) }.toSet()
         }
     }
     LaunchedEffect(visible, state, token) {
         if (state.isAtLeast(Lifecycle.State.RESUMED) && visible.isNotEmpty()) {
-            model.markShown(conversation, visible, token)
+            model.markShown(conversation, visible.mapTo(HashSet()) { it.first }, token, visible.mapTo(HashSet()) { it.second })
         }
     }
+}
+
+/** A message to jump to, as saved: its ID, and its row when that is known. */
+internal fun jump(id: MessageId, order: Long?) = "${id.value}" + (order?.let { "/$it" } ?: "")
+
+internal fun isJumpTarget(message: Message, wanted: String): Boolean {
+    val parts = wanted.split('/')
+    return message.id.value.toString() == parts[0] && (parts.size < 2 || message.order.toString() == parts[1])
 }
 
 @Composable

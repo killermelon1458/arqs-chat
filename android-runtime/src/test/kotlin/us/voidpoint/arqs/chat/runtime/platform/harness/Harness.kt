@@ -81,8 +81,8 @@ internal class Node(
     /** Zero, so that a background pass ends as soon as a transfer has to wait. */
     private val quietRounds: Int = 0,
     private val resumeRounds: Int = quietRounds,
-    /** A build with group chats on. */
-    private val groups: Boolean = false,
+    /** A build with group chats on. Applies to runtimes created after it is set. */
+    var groups: Boolean = false,
 ) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
@@ -90,6 +90,9 @@ internal class Node(
     private val client = network.links.Client()
     val endpoint = client.endpoint
     var now = System.currentTimeMillis()
+    private val clockAnchor = us.voidpoint.arqs.chat.runtime.groups.MemoryClockAnchorStore()
+    /** How far the wall clock was moved without any time passing. */
+    var wallJump = 0L
     val scheduler = FakeScheduler()
     val sink = FakeSink()
     private val marks = object : NotificationMarks { override var lastOrder = 0L }
@@ -196,7 +199,7 @@ internal class Node(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
             notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, groups = groups, limitStore = limitStore, downloads = downloads, metered = { metered },
             limits = Limits(user = limitStore::load).also { limits = it },
-            transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
+            transports = { transport }, clock = { now + wallJump }, elapsed = { now }, clockAnchor = clockAnchor, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds, resumeQuietRounds = resumeRounds),
             fileLimits = FileLimits(
                 { limits.current().packetBytes },

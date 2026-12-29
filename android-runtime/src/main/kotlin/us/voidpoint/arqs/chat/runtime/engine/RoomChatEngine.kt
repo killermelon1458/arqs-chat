@@ -486,9 +486,9 @@ class RoomChatEngine(
         val source = action.source ?: return rejected(ErrorCode.Invalid)
         require(action.caption == null || action.caption?.conversation == action.conversation)
         val outbound = runtime.outbound
-        // Before the send, so that nothing of it is ever held that was agreed to.
-        if (action.mobileData) deps.downloads.markConfirmed(action.requestId.toString())
-        val result = runtime.transfers.send(action.conversation.value, action.requestId, name, type, source) {
+        val result = runtime.transfers.send(
+            action.conversation.value, action.requestId, name, type, source, action.mobileData,
+        ) {
             action.caption?.let { outbound.send(it) }
         }
         if (result is Admission.Accepted) runtime.onLocalChange()
@@ -692,7 +692,7 @@ class RoomChatEngine(
                 Admission.Accepted(Unit)
             }
             is Command.UseMobileData -> {
-                deps.downloads.markConfirmed(command.message.value.toString())
+                runtime.transfers.useMobileData(command.conversation.value, command.message.value)
                 waitsChanged()
                 refresh()
                 runtime.onLocalChange()
@@ -1118,7 +1118,7 @@ class RoomChatEngine(
         val conversationId = command.conversation.value.toString()
         groupLocal(command.conversation.value)?.let { local ->
             val shown = command.messages.mapTo(HashSet()) { it.value }
-            val armed = runtime.groupChats.messages.markShown(local, conversationId, shown)
+            val armed = runtime.groupChats.messages.markShown(local, conversationId, shown, command.orders)
             refresh()
             if (armed) runtime.onLocalChange()
             return Admission.Accepted(Unit)
@@ -1136,8 +1136,11 @@ class RoomChatEngine(
                 val now = maxOf(clock(), row.updatedAtMs)
                 chat.recordEvidence(row.localOrder, StoredEvidence.Read, now)
                 read++
-                // A file that was not kept was not read.
-                if (send && row.failureReason == null) {
+                val file = chat.fileDao().inConversation(conversationId, row.messageId, StoredDirection.Incoming)
+                // A file still arriving was not read yet, and one that was not kept never is.
+                if (file != null && file.sha256.isEmpty() && file.localName == null) {
+                    if (send) runtime.transfers.shownEarly(file.relationshipId, UUID.fromString(row.messageId))
+                } else if (send && row.failureReason == null) {
                     chat.recordReceiptIntentIfAbsent(
                         chat.newId(), row.senderIdentityId, ReceiptKind.Read, row.messageId, conversationId, now,
                     )
@@ -1145,6 +1148,16 @@ class RoomChatEngine(
                 }
             }
             if (read > 0) dao.setUnread(conversation.id, unread.size - read, clock())
+            // A file seen while it was arriving is receipted when it is seen complete.
+            if (send) for (id in shown) {
+                val file = chat.fileDao().inConversation(conversationId, id, StoredDirection.Incoming) ?: continue
+                if (file.sha256.isNotEmpty() || file.localName == null) continue
+                if (!runtime.transfers.takeShownEarly(file.relationshipId, UUID.fromString(id))) continue
+                chat.recordReceiptIntentIfAbsent(
+                    chat.newId(), file.senderIdentityId, ReceiptKind.Read, id, conversationId, clock(),
+                )
+                armed = true
+            }
         }
         refresh()
         runtime.notifications.publish()
@@ -1194,7 +1207,9 @@ class RoomChatEngine(
         refreshPairings()
         refreshDisclosures()
         kick()
-        val left = (runtime.pairing().unpublishedTrust() as? Admission.Accepted)?.value.orEmpty()
+        // Without the list it is not known that anything was finished.
+        val left = (runtime.pairing().unpublishedTrust() as? Admission.Accepted)?.value
+            ?: return rejected(ErrorCode.Temporary)
         return if (left.any { it.relationshipId == id }) rejected(ErrorCode.Temporary) else done()
     }
 

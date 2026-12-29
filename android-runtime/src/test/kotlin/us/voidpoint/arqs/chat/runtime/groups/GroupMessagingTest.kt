@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.runtime.groups
 
+import us.voidpoint.arqs.chat.runtime.storage.MessageInsertion
+import us.voidpoint.arqs.chat.runtime.storage.IncomingMessage
+import us.voidpoint.arqs.chat.core.ports.GroupDescriptor
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -618,4 +621,198 @@ class GroupMessagingTest {
     }
 
     private fun storedState(node: Node) = GroupState.valueOf(node.chat.groupDao().groups(node.identity).single().state.name)
+
+    // Codex review of 0.25.1
+
+    /** The other members in the order their copies are handled. */
+    private fun ordered(first: Node, second: Node) =
+        if (first.identity < second.identity) first to second else second to first
+
+    /**
+     * A sends one text while the later member [c] has no link, restores the link, and resends after
+     * eight days. [during] runs while the copy to the earlier member is being submitted.
+     */
+    private suspend fun laterCopyAfter(during: (a: Node, b: Node, c: Node, id: UUID) -> Unit) {
+        val (a, x, y) = active()
+        val (b, c) = ordered(x, y)
+        val route = a.chat.transportDao().activeRoute(a.contactId(c))!!
+        a.runtime.lifecycle.disconnect(a.contactId(c))
+        network.links.links.removeAll { it.id.toString() == route.linkId }
+        val id = a.say("hello")
+        a.runtime.sync()
+        take(a, b)
+        a.chat.supportDatabase().execSQL("DELETE FROM route WHERE contactId = ?", arrayOf<Any>(a.contactId(c)))
+        a.chat.supportDatabase().execSQL("DELETE FROM cleanup_task")
+        a.route(c, UUID.randomUUID(), a.contactId(c))
+        a.now += 8 * DAY_MS
+        var done = false
+        a.whileSubmitting = {
+            if (!done) {
+                done = true
+                during(a, b, c, id)
+            }
+        }
+        a.runtime.groupChats.messages.retry(a.identity, a.conversation(), id)
+        a.whileSubmitting = null
+        a.runtime.sync()
+        assertTrue("the first copy was resent", done)
+        val copy = a.chat.outboxDao().outboxDedupe(c.identity, "Message", id.toString())
+        assertEquals("nothing may start for the other", 0, copy?.attemptCount ?: 0)
+    }
+
+    @Test
+    fun aRetryDoesNotSendToAMemberWhoLeftMeanwhile() = runBlocking {
+        laterCopyAfter { a, _, c, _ ->
+            a.receive(c, ChatContent.GroupEnd(a.groupId(), ChatContent.GroupEnd.Kind.Leave))
+        }
+    }
+
+    @Test
+    fun aRetryDoesNotSendAfterThisUserLeftMeanwhile() = runBlocking {
+        laterCopyAfter { a, _, _, _ -> a.runtime.groupChats.leave(a.identity, a.conversation()) }
+    }
+
+    @Test
+    fun aRetryDoesNotSendToAMemberBlockedMeanwhile() = runBlocking {
+        laterCopyAfter { a, _, c, _ -> a.block(c) }
+    }
+
+    @Test
+    fun aRetryDoesNotSendAMessageDeletedMeanwhile() = runBlocking {
+        laterCopyAfter { a, _, _, id ->
+            a.runtime.groupChats.messages.delete(a.identity, a.conversation(), id, a.row("hello").localOrder)
+        }
+    }
+
+    private fun Node.see(vararg rows: MessageEntity) = runtime.groupChats.messages.markShown(
+        identity, conversation(), rows.mapTo(HashSet()) { UUID.fromString(it.messageId) },
+        rows.mapTo(HashSet()) { it.localOrder },
+    )
+
+    @Test
+    fun seeingOneSendersMessageDoesNotReadAnothersWithTheSameId() = runBlocking {
+        val (a, b, c) = active()
+        val id = b.say("from b")
+        settle()
+        c.say("from c", id = id)
+        settle()
+        assertEquals(2, a.view().unread)
+        a.see(a.row("from b"))
+        settle()
+        assertEquals(1, a.view().unread)
+        assertEquals(Evidence.Read, b.deliveries(id).getValue(a.identity).evidence)
+        assertEquals(Evidence.PeerAccepted, c.deliveries(id).getValue(a.identity).evidence)
+    }
+
+    @Test
+    fun aHeldTextPastItsSevenDaysIsNeverShown() = runBlocking {
+        for (days in listOf(6, 8)) {
+            val (a, b, c) = paired()
+            a.runtime.groupChats.create(a.identity, UUID.randomUUID(), listOf(a.contactId(b), a.contactId(c)), "T$days")
+            a.runtime.sync()
+            val invite = take(a, c)
+            // The text overtakes the proposal, so it is older than the group on this device.
+            c.receive(a, ChatContent.GroupText(a.groupId(), "early", null))
+            c.now += days * DAY_MS
+            synchronized(network) { network.inboxes.getValue(c.endpoint).addAll(invite) }
+            c.runtime.receive(0)
+            b.runtime.sync()
+            b.accept()
+            b.runtime.sync()
+            c.runtime.receive(0)
+            // No upkeep has run on this device since the text arrived.
+            c.accept()
+            assertEquals(GroupState.Active, c.view().state)
+            assertEquals("$days days", if (days < 7) listOf("early") else emptyList<String>(), c.texts())
+        }
+    }
+
+    private fun Node.vote(decision: ChatContent.GroupVote.Decision): ChatContent.GroupVote {
+        val group = chat.groupDao().groups(identity).single()
+        return ChatContent.GroupVote(
+            GroupDescriptor.of(group.creator, UUID.fromString(group.nonce), group.members.split(','))!!, decision,
+        )
+    }
+
+    @Test
+    fun repeatedAnswersNeverKeepALeaveFromCounting() = runBlocking {
+        val (a, b, c) = active()
+        val (sender, other) = if (a.view().createdByYou) c to a else a to c
+        repeat(40) { b.receive(sender, b.vote(ChatContent.GroupVote.Decision.Accept)) }
+        b.receive(sender, ChatContent.GroupEnd(b.groupId(), ChatContent.GroupEnd.Kind.Leave))
+        assertEquals(listOf(sender.identity), b.lines())
+        val id = b.say("after")
+        settle()
+        assertEquals(setOf(other.identity), b.deliveries(id).keys)
+    }
+
+    @Test
+    fun aSecondTextUnderAHeldIdNeverReplacesIt() = runBlocking {
+        val (a, b, _) = active()
+        val id = UUID.randomUUID()
+        a.receive(b, ChatContent.GroupText("5".repeat(64), "held first", null), id)
+        a.receive(b, ChatContent.GroupText(a.groupId(), "changed", null), id)
+        assertTrue(a.texts().isEmpty())
+        // The same in a direct chat.
+        a.chat.inTransaction {
+            val result = a.chat.insertMessageIfAbsent(
+                a.identity,
+                IncomingMessage(
+                    messageId = id.toString(), conversationId = a.conversationId(b).toString(),
+                    senderIdentityId = b.identity, direction = Direction.Incoming, contentType = "text.v1",
+                    content = "direct", contentDigest = "d", replyToId = null, senderTimestampMs = 1,
+                    evidence = Evidence.PeerAccepted, sendStatus = null, retryable = false, failureReason = null,
+                    acceptedAtMs = 1, updatedAtMs = 1,
+                ),
+            )
+            assertFalse("$result", result is MessageInsertion.Inserted)
+        }
+    }
+
+    @Test
+    fun nothingQueuedForAGroupLeavesWhileGroupsAreOff() = runBlocking {
+        val (a, b, c) = active()
+        a.say("waiting")
+        b.say("read me")
+        settle()
+        assertEquals(listOf("read me", "waiting"), a.texts().sorted())
+        a.say("queued")
+        a.read()
+        suspend fun turn(on: Boolean) {
+            a.runtime.shutdown()
+            a.groups = on
+            a.restart()
+        }
+        turn(false)
+        val toB = sent(a, b)
+        val toC = sent(a, c)
+        repeat(3) {
+            settle()
+            a.now += 10 * 60_000
+        }
+        assertEquals(toB, sent(a, b))
+        assertEquals(toC, sent(a, c))
+        assertEquals(listOf("waiting"), b.texts().filter { it != "read me" })
+        turn(true)
+        repeat(3) {
+            settle()
+            a.now += 10 * 60_000
+        }
+        assertTrue("queued" in b.texts() && "queued" in c.texts())
+    }
+
+    @Test
+    fun theUnreadCountIsRecountedAfterDeletingAnUnreadMessage() = runBlocking {
+        val (a, b, _) = active()
+        b.say("one")
+        settle()
+        a.read()
+        b.say("two")
+        settle()
+        assertEquals(1, a.view().unread)
+        val two = a.row("two")
+        a.runtime.groupChats.messages.delete(a.identity, a.conversation(), UUID.fromString(two.messageId), two.localOrder)
+        assertEquals(0, a.view().unread)
+    }
+
 }

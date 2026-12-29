@@ -8,9 +8,11 @@ sealed interface Screen {
     data object Search : Screen
     data object NewChat : Screen
     data object Settings : Screen
-    data class Chat(val id: ConversationId, val contact: ContactId, val target: MessageId? = null) : Screen
+    data class Chat(
+        val id: ConversationId, val contact: ContactId, val target: MessageId? = null, val targetOrder: Long? = null,
+    ) : Screen
     data class Contact(val id: ContactId) : Screen
-    data class Group(val id: ConversationId, val target: MessageId? = null) : Screen
+    data class Group(val id: ConversationId, val target: MessageId? = null, val targetOrder: Long? = null) : Screen
     data class GroupDetails(val id: ConversationId) : Screen
     data class NewGroup(val preselected: List<ContactId> = emptyList()) : Screen
     data class Pairing(val session: SessionId) : Screen
@@ -22,9 +24,9 @@ fun encode(screen: Screen): String = when (screen) {
     Screen.Search -> "search"
     Screen.NewChat -> "new"
     Screen.Settings -> "settings"
-    is Screen.Chat -> listOfNotNull("chat", screen.id.value, screen.contact.value, screen.target?.value).joinToString("/")
+    is Screen.Chat -> listOfNotNull("chat", screen.id.value, screen.contact.value, screen.target?.value, screen.targetOrder).joinToString("/")
     is Screen.Contact -> "contact/${screen.id.value}"
-    is Screen.Group -> listOfNotNull("group", screen.id.value, screen.target?.value).joinToString("/")
+    is Screen.Group -> listOfNotNull("group", screen.id.value, screen.target?.value, screen.targetOrder).joinToString("/")
     is Screen.GroupDetails -> "groupinfo/${screen.id.value}"
     is Screen.NewGroup -> (listOf("newgroup") + screen.preselected.map { it.value }).joinToString("/")
     is Screen.Pairing -> "pairing/${screen.session.value}"
@@ -38,9 +40,9 @@ fun decode(value: String): Screen? = runCatching {
         "search" -> Screen.Search
         "new" -> Screen.NewChat
         "settings" -> Screen.Settings
-        "chat" -> Screen.Chat(ConversationId(id(1)), ContactId(id(2)), if (parts.size > 3) MessageId(id(3)) else null)
+        "chat" -> Screen.Chat(ConversationId(id(1)), ContactId(id(2)), if (parts.size > 3) MessageId(id(3)) else null, parts.getOrNull(4)?.toLong())
         "contact" -> Screen.Contact(ContactId(id(1)))
-        "group" -> Screen.Group(ConversationId(id(1)), if (parts.size > 2) MessageId(id(2)) else null)
+        "group" -> Screen.Group(ConversationId(id(1)), if (parts.size > 2) MessageId(id(2)) else null, parts.getOrNull(3)?.toLong())
         "groupinfo" -> Screen.GroupDetails(ConversationId(id(1)))
         "newgroup" -> Screen.NewGroup((1 until parts.size).map { ContactId(id(it)) })
         "pairing" -> Screen.Pairing(SessionId(id(1)))

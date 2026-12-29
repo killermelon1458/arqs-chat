@@ -39,6 +39,9 @@ private const val INTERNAL_ERROR = "internal-error"
 private const val REFUSED = "refused:"
 /** Terminal reason of an item whose stored bytes are gone. */
 private const val LOST = "stored-bytes-missing"
+private const val HELD = "held"
+/** Terminal reason of an item that a later decision made unwanted. */
+private const val ENDED = "no-longer-wanted"
 private val RUNNABLE = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
 
 /** Outbox key prefix of a group control event that waits for the peer's acknowledgement. */
@@ -577,6 +580,7 @@ class OutboundEngine(
                 if (packets.any { it.origin == PacketOrigin.Early }) continue
                 PacketOrigin.Early
             }
+            if (store.dispatch(item) != Dispatch.Send) continue
             val path = (store.path(item.conversationId) as? PathResult.Ready)?.path ?: continue
             if (path.recipient != sender || !pinned(item, path)) continue
             if (item.kind == OutboundKind.Message) {
@@ -788,6 +792,17 @@ class OutboundEngine(
             }
             if (delivered(message)) {
                 finish(item, DELIVERED, now)
+                return Step.Done
+            }
+        }
+        when (store.dispatch(item)) {
+            Dispatch.Send -> Unit
+            Dispatch.Hold -> {
+                defer(item, HELD, now)
+                return Step.Done
+            }
+            Dispatch.End -> {
+                finish(item, ENDED, now)
                 return Step.Done
             }
         }

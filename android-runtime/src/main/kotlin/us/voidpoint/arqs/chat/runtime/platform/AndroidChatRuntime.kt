@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import us.voidpoint.arqs.chat.runtime.groups.ClockAnchorStore
 import us.voidpoint.arqs.chat.files.FileLimits
 import us.voidpoint.arqs.chat.core.limits.Limits
 import us.voidpoint.arqs.chat.runtime.security.AndroidSessionKeySource
@@ -53,6 +54,9 @@ object AndroidChatRuntime {
             chat = chat,
             e2ee = e2ee,
             groups = groups,
+            elapsed = android.os.SystemClock::elapsedRealtime,
+            bootCount = { android.provider.Settings.Global.getInt(app.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0) },
+            clockAnchor = PreferenceClockAnchorStore(app),
             keyProtector = protector,
             sessionKeyProtector = PairingSessionKeyProtector(chat, AndroidSessionKeySource(), protector::unwrap),
             credentials = credentials,
@@ -72,4 +76,11 @@ object AndroidChatRuntime {
             responseCapBytes = FileLimits.responseCap(heap),
         )
     }
+}
+
+private class PreferenceClockAnchorStore(context: Context) : ClockAnchorStore {
+    private val preferences = context.getSharedPreferences("arqs-chat-clock", Context.MODE_PRIVATE)
+    override var anchor: String?
+        get() = preferences.getString("anchor", null)
+        set(value) = preferences.edit().putString("anchor", value).apply()
 }

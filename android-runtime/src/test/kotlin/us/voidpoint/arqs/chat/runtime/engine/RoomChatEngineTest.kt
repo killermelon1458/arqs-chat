@@ -457,6 +457,34 @@ class RoomChatEngineTest {
         )
     }
 
+    @Test fun aFileIsNotReadBeforeItHasArrived() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        alice.send("hello")
+        bob.received("hello")
+        val conversation = alice.conversationId()
+        // Until Bob has said what his app takes.
+        await { alice.engine.fileAllowance(conversation, "big.bin", "application/octet-stream") is Admission.Accepted }
+        val source = java.io.File.createTempFile("big", ".bin")
+            .apply { writeBytes(ByteArray(1_000_000) { it.toByte() }); deleteOnExit() }
+        val id = alice.engine.sendFile(
+            SendFile(UUID.randomUUID(), conversation, "big.bin", "application/octet-stream", ByteArray(0), source = source),
+        ).ok()
+        suspend fun Device.file() = messages().single { it.id == id }
+        await { bob.messages().any { it.id == id } }
+        suspend fun see() = bob.engine.submit(
+            Command.MarkShown(bob.conversationId(), setOf(id), ForegroundToken(UUID.randomUUID())),
+        ).ok()
+        see()
+        assertEquals("only the text stays unread", 1, bob.engine.conversations.value.single().unread)
+        delay(3_000)
+        assertFalse(alice.file().evidence.let { it == Evidence.Read || it == Evidence.PeerAccepted })
+        bob.engine.submit(Command.DownloadFile(bob.conversationId(), id)).ok()
+        await { alice.file().evidence == Evidence.PeerAccepted }
+        await { bob.file().attachment!!.available }
+        see()
+        await { alice.file().evidence == Evidence.Read }
+    }
+
     @Test fun turningPrivacySwitchesOffAlsoCoversWhatIsAlreadyWaiting() = runBlocking<Unit> {
         val (alice, bob) = connected()
         alice.send("private words")
@@ -776,7 +804,7 @@ class RoomChatEngineTest {
         val token = ForegroundToken(UUID.randomUUID())
         val bobConversation = bob.engine.conversations.value.single().id
         bob.engine.submit(Command.MarkShown(bobConversation, setOf(incoming.id), token)).ok()
-        assertEquals(0, bob.engine.conversations.value.single().unread)
+        assertEquals("only the text stays unread", 1, bob.engine.conversations.value.single().unread)
         await { alice.messages().first().evidence == Evidence.Read }
 
         bob.send("hello alice", incoming.id)

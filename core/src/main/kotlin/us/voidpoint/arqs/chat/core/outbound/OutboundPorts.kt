@@ -11,6 +11,12 @@ interface OutboundStore {
 
     fun path(conversationId: UUID): PathResult
 
+    /**
+     * Read at the last step before [item] is prepared for sending: something decided since it was
+     * queued may forbid it.
+     */
+    fun dispatch(item: OutboundItem): Dispatch = Dispatch.Send
+
     /** False once the user turned read receipts off. */
     fun sendsReadReceipts(): Boolean = true
 
@@ -60,6 +66,9 @@ interface OutboundStore {
     /** Moves a receipt intent from Sending to [progress]; any other state is left alone. */
     fun settleReceipt(recipient: String, intent: ReplyIntent, targetMessageId: UUID, progress: ReceiptProgress)
 }
+
+/** [Hold] keeps an item for later; [End] takes it out of all further work. */
+enum class Dispatch { Send, Hold, End }
 
 sealed interface SealResult {
     class Sealed(val envelope: ByteArray) : SealResult

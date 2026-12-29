@@ -70,10 +70,12 @@ internal interface GroupTrust {
     fun trusted(fingerprint: String): ContactEntity?
     fun blocked(fingerprint: String): Boolean
     fun refuse()
+    fun steady(): Boolean
 }
 
 private val SETUP = setOf(GroupState.Invited, GroupState.Accepted)
 private const val PREVIEW_CHARS = 200
+private const val DOUBT_RECHECK_MS = 15L * 60 * 1000
 private val CODEC_LIMITS = CodecLimits(maxBytes = GROUP_CONTROL_MAX_BYTES, maxDepth = 4)
 private val UNWANTED = Regex("[\\p{Cc}\\u061C\\u200B\\u200E\\u200F\\u2028-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]")
 
@@ -102,6 +104,8 @@ class GroupCoordinator(
     /** While false nothing is offered or applied, and received group events have no effect. */
     val enabled: Boolean,
     private val codec: ChatCodec = createChatCodec(),
+    /** False while the wall clock is in doubt: nothing is then expired for good. */
+    private val steadyClock: () -> Boolean = { true },
 ) {
     private val dao get() = chat.groupDao()
     private val app get() = chat.installationDao()
@@ -110,6 +114,7 @@ class GroupCoordinator(
         override fun trusted(fingerprint: String) = this@GroupCoordinator.trusted(fingerprint)
         override fun blocked(fingerprint: String) = this@GroupCoordinator.blocked(fingerprint)
         override fun refuse() = this@GroupCoordinator.refuse()
+        override fun steady() = steadyClock()
     }
 
     /** Sending, receiving and reading the messages of groups. */
@@ -171,6 +176,7 @@ class GroupCoordinator(
             GroupState.Declined, GroupState.Cancelled, GroupState.Left -> return@action rejected(ErrorCode.Cancelled)
         }
         if (nowMs() >= group.deadlineMs) {
+            if (!steadyClock()) return@action rejected(ErrorCode.Temporary)
             expire(group)
             return@action rejected(ErrorCode.Expired)
         }
@@ -317,7 +323,10 @@ class GroupCoordinator(
         )
         if (known != null) {
             if (known.localIdentity != local || sender !in roster(known)) return
-            if (dao.eventsFrom(sender, groupId) >= GroupLimits.MAX_EVENTS_PER_MEMBER) return
+            // Past the limit only what ends this member's part still counts, which happens once.
+            if (dao.eventsFrom(sender, groupId) >= GroupLimits.MAX_EVENTS_PER_MEMBER && !ends(known, sender, content)) {
+                return
+            }
             dao.save(record)
             apply(local, known, sender, content)
         } else if (content is ChatContent.GroupInvite) {
@@ -359,8 +368,12 @@ class GroupCoordinator(
         }
         // What other members sent before the proposal arrived.
         for (early in dao.staged(group.groupId)) {
+            // Too old to count, whether or not upkeep has cleared it.
+            val stale = nowMs() >= early.expiresAtMs
+            if (stale && !steadyClock()) continue
             val content = decode(early.payload!!)
             dao.save(early.copy(payload = null))
+            if (stale) continue
             if (content == null || early.localIdentity != local || early.senderIdentityId !in group.members) continue
             if (content is ChatContent.GroupVote && early.senderIdentityId == group.creator) continue
             apply(local, checkNotNull(dao.group(group.groupId)), early.senderIdentityId, content)
@@ -379,25 +392,37 @@ class GroupCoordinator(
             refuse()
             return false
         }
-        if (dao.eventsFrom(sender, record.groupId) >= GroupLimits.MAX_EVENTS_PER_MEMBER) return false
         // One stored decision and one stored end of each member; a decline outranks an acceptance.
         val same = staged.filter { it.senderIdentityId == sender && it.groupId == record.groupId }
+            .filter { record.receivedAtMs < it.expiresAtMs }
             .firstOrNull { decode(it.payload!!)?.javaClass == content.javaClass }
-        if (same != null) {
-            val replaces = content is ChatContent.GroupVote && content.decision == ChatContent.GroupVote.Decision.Decline
-            if (!replaces) {
-                dao.save(record)
-                return true
-            }
-            dao.save(same.copy(payload = null))
+        val declines = content is ChatContent.GroupVote && content.decision == ChatContent.GroupVote.Decision.Decline
+        val replaces = same != null && declines &&
+            (decode(same.payload!!) as ChatContent.GroupVote).decision != ChatContent.GroupVote.Decision.Decline
+        // Past the limit only an end or a decline that is not kept yet is still taken.
+        if (dao.eventsFrom(sender, record.groupId) >= GroupLimits.MAX_EVENTS_PER_MEMBER &&
+            !(replaces || same == null && (content is ChatContent.GroupEnd || declines))
+        ) return false
+        if (same != null && !replaces) {
+            dao.save(record)
+            return true
         }
         val held = staged.sumOf { it.payload!!.size } - (same?.payload?.size ?: 0)
         if (held + payload.size > GroupLimits.MAX_STAGED_BYTES) {
             refuse()
             return false
         }
+        same?.let { dao.save(it.copy(payload = null)) }
         dao.save(record.copy(payload = payload))
         return true
+    }
+
+    /** True when [content] would end [sender]'s part in the group, which has not ended yet. */
+    private fun ends(group: GroupEntity, sender: String, content: ChatContent): Boolean {
+        val member = dao.members(group.groupId).firstOrNull { it.fingerprint == sender } ?: return false
+        if (member.exit != null) return false
+        return content is ChatContent.GroupEnd || content is ChatContent.GroupVote &&
+            content.decision == ChatContent.GroupVote.Decision.Decline && member.decision != GroupDecision.Decline
     }
 
     /** A vote or end of a listed member for a known group. */
@@ -476,6 +501,8 @@ class GroupCoordinator(
         if (!enabled) return
         chat.inTransaction {
             val now = nowMs()
+            // Looked at every time, so that a change of the clock is noticed.
+            val steady = steadyClock()
             for (group in dao.pending(local)) {
                 // A block or removal whose groups were not ended with it.
                 val ended = group.state == GroupState.Accepted && present(group).any {
@@ -485,11 +512,12 @@ class GroupCoordinator(
                 if (ended) {
                     val who = present(group).first { blocked(it.fingerprint) || removed(it.fingerprint) }.fingerprint
                     contactEnded(local, who)
-                } else if (now >= group.deadlineMs) expire(group) else evaluate(group.groupId)
+                } else if (now < group.deadlineMs) evaluate(group.groupId) else if (steady) expire(group)
             }
             for (group in dao.groups(local)) {
                 if (group.state == GroupState.Active) reconcile(group.groupId)
             }
+            if (!steady) return@inTransaction
             messages.expire(local)
             for (early in dao.allStaged(local)) {
                 if (now >= early.expiresAtMs) dao.save(early.copy(payload = null))
@@ -563,7 +591,10 @@ class GroupCoordinator(
         (
             dao.pending(local).map { it.deadlineMs } + dao.allStaged(local).map { it.expiresAtMs } +
                 listOfNotNull(messages.nextDeadlineMs(local))
-            ).minOrNull()
+            ).minOrNull()?.let {
+                // While the clock is in doubt a passed deadline is only looked at again later.
+                if (it <= nowMs() && !steadyClock()) nowMs() + DOUBT_RECHECK_MS else it
+            }
     }
 
     private fun expire(group: GroupEntity) =
@@ -573,7 +604,7 @@ class GroupCoordinator(
     private fun evaluate(groupId: String) {
         val group = dao.group(groupId) ?: return
         if (group.state != GroupState.Accepted) return
-        if (nowMs() >= group.deadlineMs) return expire(group)
+        if (nowMs() >= group.deadlineMs) return if (steadyClock()) expire(group) else Unit
         val members = dao.members(groupId)
         if (members.any { it.decision != GroupDecision.Accept }) return
         if (members.any { it.exit == null && it.fingerprint != group.localIdentity && trusted(it.fingerprint) == null }) {

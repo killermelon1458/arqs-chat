@@ -50,11 +50,15 @@ class MobileDataTest {
         round(); round()
     }
 
+    /** How the app names a send of alice's to bob in the download store. */
+    private fun sendScope(id: UUID) =
+        "${alice.chat.installationDao().contact(alice.contactId(bob))!!.relationshipId}:out:$id"
+
     private suspend fun send(size: Int, agreed: Boolean = false): UUID {
         val source = java.io.File.createTempFile("large", ".bin")
             .apply { writeBytes(Random(size).nextBytes(size)); deleteOnExit() }
         val id = UUID.randomUUID()
-        if (agreed) alice.downloads.markConfirmed(id.toString())
+        if (agreed) alice.downloads.markConfirmed(sendScope(id))
         alice.runtime.transfers.send(alice.conversationId(bob), id, "a.bin", "application/octet-stream", source) { null }
         return id
     }
@@ -158,7 +162,7 @@ class MobileDataTest {
         rounds(10)
         assertEquals(0L, alice.record(id).chunkSends)
         assertEquals("WaitingForWifi", bob.record(id).peerHold)
-        alice.downloads.markConfirmed(id.toString())
+        alice.downloads.markConfirmed(sendScope(id))
         rounds()
         assertEquals("Done", bob.state(id))
     }
@@ -220,4 +224,38 @@ class MobileDataTest {
         rounds()
         assertEquals("Done", bob.state(id))
     }
+
+    // Codex review of 0.25.1
+
+    @Test
+    fun aChoiceForOneFileNeverAppliesToAnotherWithTheSameId() = runBlocking {
+        val never = DownloadLimits.NEVER
+        val bob = node(mobile = never, wifi = never)
+        val carol = node()
+        val dave = node()
+        connect(carol, bob)
+        connect(dave, bob)
+        suspend fun all() = repeat(6) {
+            listOf(carol, dave, bob).forEach { it.now += 2_000; it.runtime.sync() }
+        }
+        all()
+        val id = UUID.randomUUID()
+        for (sender in listOf(carol, dave)) {
+            val source = java.io.File.createTempFile("large", ".bin")
+                .apply { writeBytes(Random(sender.identity.hashCode()).nextBytes(3_000_000)); deleteOnExit() }
+            sender.runtime.transfers.send(sender.conversationId(bob), id, "a.bin", "a/b", source) { null }
+        }
+        bob.metered = true
+        all()
+        fun state(sender: Node) = bob.chat.transferDao().byId(id.toString())
+            .single { row -> row.context == bob.chat.installationDao().contact(bob.contactId(sender))!!.relationshipId }.state
+        assertEquals("Offered", state(carol))
+        assertEquals("Offered", state(dave))
+        bob.runtime.transfers.waitForWifi(bob.conversationId(dave), id)
+        bob.metered = false
+        all()
+        assertEquals("never asked for", "Offered", state(carol))
+        assertNotEquals("Offered", state(dave))
+    }
+
 }
