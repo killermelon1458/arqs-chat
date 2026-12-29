@@ -2,7 +2,7 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.23.0 (2026-12-29)
+## 0.23.0 (2026-12-29, `fca2248`)
 
 - Videos and audio remember where you stopped, also after a restart. "Start over" goes back to the beginning, and a finished one starts over by itself.
 - Audio files play in the chat, with play, pause, seek and length.
