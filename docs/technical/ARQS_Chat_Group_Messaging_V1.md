@@ -433,3 +433,7 @@ Branch: `task/GROUPS`. Not reviewed, not merged. Groups are on only in a build m
 **Real devices (Galaxy S7, Android 8; Tab S6, Android 12; Galaxy S21, Android 14), each paired with the other two.** Group creation, acceptance by both invitees, activation, messages from all three, a reply, delivery and read status per member, a message to a member whose app was not running, leaving, and messages afterwards. All passed. The playback tests, including swipe-away while playing and while paused, passed on all three. Test contacts and groups were removed; the tablet kept its one earlier contact.
 
 **Not tested on devices.** The screens were exercised only by the Robolectric tests; the device steps drive the engine. More than three members, block or removal inside a group, and identity replacement are covered only by the simulated relay.
+
+### After stage 6: test build 0.25.1 (2026-12-29, `ed2695c`)
+
+The device run of the final build found that after two people remove each other and pair again, the queued own-name item kept the removed contact's conversation. Its path was refused, so neither name nor features arrived again, and groups stayed unavailable. The item now moves to the new conversation. Devices that held such items recovered after an in-place update. The whole three device group run then passed, including the group screens on the S7 and S21.
