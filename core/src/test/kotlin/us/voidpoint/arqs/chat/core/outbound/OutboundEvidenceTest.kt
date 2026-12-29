@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.core.outbound
 
+import us.voidpoint.arqs.chat.contract.ErrorCode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -347,6 +348,21 @@ class OutboundEvidenceTest {
         h.engine.drain()
         assertEquals(3, h.transport.submitted.size)
         assertNotNull(h.store.items.values.single { it.key == "2" }.payload)
+    }
+
+    /** Found on devices: after removing and pairing again, name and features never arrived. */
+    @Test fun aProfileFollowsItsRecipientToANewConversation() = runBlocking {
+        h.engine.queueProfile(h.conversation, 1, "A")
+        h.engine.drain()
+        val again = java.util.UUID.randomUUID()
+        val path = h.path.copy(relationshipId = "rel-2", routeId = "route-2", generation = 2)
+        h.store.paths[h.conversation] = PathResult.Unavailable(ErrorCode.RouteUnavailable, true)
+        h.store.paths[again] = PathResult.Ready(path)
+
+        assertTrue(h.engine.queueProfile(again, 1, "A") is Admission.Accepted)
+        h.engine.drain()
+
+        assertEquals(2, h.transport.submitted.size)
     }
 
     @Test fun failedProfileIsRearmedOnlyByANewRouteOrRevision() = runBlocking {

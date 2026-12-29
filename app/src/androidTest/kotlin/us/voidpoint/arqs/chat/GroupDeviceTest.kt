@@ -135,7 +135,18 @@ class GroupDeviceTest {
                     val contact = await("contact") { contacts()[peer] }
                     engine.send(SendText(UUID.randomUUID(), contact.conversation, "hello for the group test", null)).ok()
                 }
+                var looked = 0
                 await("group support of everyone") {
+                    if (looked++ % 120 == 60) {
+                        val seen = engine.conversations.value.map { row ->
+                            val messages = engine.history(row.id, HistoryWindow(null, 6))
+                                .first { it !is Load.Loading }.let { (it as? Load.Data)?.value?.messages.orEmpty() }
+                                .joinToString { "${it.direction} ${it.evidence}" }
+                            "[${row.contact.value.toString().take(6)} ${row.route} ${row.groupSupport} $messages]"
+                        }
+                        report("rows=$seen waiting=${engine.diagnostics.value.waitingMessages} " +
+                            "lost=${engine.diagnostics.value.lostMessages} problem=${engine.diagnostics.value.problem}")
+                    }
                     val rows = engine.conversations.value
                     peers.all { peer ->
                         val id = contacts()[peer]?.id

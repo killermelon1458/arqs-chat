@@ -381,6 +381,7 @@ class OutboundEngine(
                         newItem(OutboundKind.Profile, conversationId, path, revision.toString(), bytes, now),
                     )
                 } else if (!pinned(current, path)) {
+                    moveTo(current, conversationId)
                     resend = current.id to path
                 }
                 Admission.Accepted(Unit)
@@ -413,6 +414,7 @@ class OutboundEngine(
                         newItem(OutboundKind.Avatar, conversationId, path, revision.toString(), bytes, now),
                     )
                 } else if (!pinned(current, path)) {
+                    moveTo(current, conversationId)
                     resend = current.id to path
                 }
                 Admission.Accepted(Unit)
@@ -1052,6 +1054,14 @@ class OutboundEngine(
 
     private fun expired(packet: OutboundPacket, now: Long) =
         packet.serverExpiresAtMs?.let { now >= it } == true
+
+    /**
+     * Removing a contact and pairing again gives the same person a new conversation; an own name or
+     * picture still held for them goes with it, or it could never be sent.
+     */
+    private fun moveTo(item: OutboundItem, conversationId: UUID) {
+        if (item.conversationId != conversationId) store.updateItem(item.copy(conversationId = conversationId))
+    }
 
     private fun pinned(item: OutboundItem, path: OutboundPath) = item.recipient == path.recipient &&
         item.relationshipId == path.relationshipId && item.routeId == path.routeId &&
