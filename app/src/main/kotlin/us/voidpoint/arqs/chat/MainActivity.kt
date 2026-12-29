@@ -23,7 +23,6 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import us.voidpoint.arqs.chat.runtime.platform.AndroidNotificationSink
 import us.voidpoint.arqs.chat.ui.AppViewModel
 import us.voidpoint.arqs.chat.ui.ChatApp
 import us.voidpoint.arqs.chat.ui.logic.Screen
@@ -46,12 +45,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Before anything else reads them: an activity's launch extras become the saved state's
         // defaults, and any app can start this one.
-        val opened = takeExtras(intent)
+        dropExtras(intent)
         super.onCreate(savedInstanceState)
         // Screenshots and recents thumbnails are intentionally not blocked, pairing screens
         // included (owner decision): receiving pairing data never establishes trust.
         enableEdgeToEdge()
-        if (savedInstanceState == null) requested = opened
         val engine = engine
         val model = ViewModelProvider(this, viewModelFactory {
             initializer { AppViewModel(engine, createSavedStateHandle()) }
@@ -85,7 +83,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        requested = takeExtras(intent)
+        dropExtras(intent)
+    }
+
+    /** Also covers a tap while this activity was behind another one of the app. */
+    override fun onResume() {
+        super.onResume()
+        NotificationOpen.take()?.let { requested = it }
     }
 
     override fun onStart() {
@@ -101,11 +105,8 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) Playback.of(this).appHidden()
     }
 
-    /** The conversation a notification named, or null. Everything else passed in is dropped. */
-    private fun takeExtras(intent: Intent?): String? {
-        // Reading unparcels all extras, which throws for classes this app does not have.
-        val id = runCatching { intent?.getStringExtra(AndroidNotificationSink.EXTRA_CONVERSATION_ID) }.getOrNull()
+    /** Nothing another app passes in is read. */
+    private fun dropExtras(intent: Intent?) {
         intent?.replaceExtras(null as Bundle?)
-        return id
     }
 }

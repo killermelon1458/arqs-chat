@@ -50,6 +50,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- A tapped notification. Not exported, so only this app can name a conversation. -->
+        <activity
+            android:name=".NotificationOpen"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="us.voidpoint.arqs.chat.OPEN_CONVERSATION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
         <!-- Read-only, and only through a grant for one file the user chose to open elsewhere. -->
         <provider
             android:name=".ui.OpenFileProvider"

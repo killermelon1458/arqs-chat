@@ -222,12 +222,16 @@ class AndroidNotificationSink(context: Context) : NotificationSink {
         .setCategory(Notification.CATEGORY_MESSAGE)
         .setAutoCancel(true)
 
-    /** Opens the app with only the local conversation ID; null while there is no activity. */
+    /**
+     * Opens the app at a conversation, through an activity that only this app can start: the
+     * launcher activity is open to every app and accepts no conversation. Null if there is none.
+     */
     private fun open(conversationId: String): PendingIntent? {
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
-        launch.putExtra(EXTRA_CONVERSATION_ID, conversationId).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val intent = Intent(ACTION_OPEN_CONVERSATION).setPackage(context.packageName)
+        val target = intent.resolveActivity(context.packageManager) ?: return null
+        intent.setComponent(target).putExtra(EXTRA_CONVERSATION_ID, conversationId)
         return PendingIntent.getActivity(
-            context, conversationId.hashCode(), launch,
+            context, conversationId.hashCode(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
@@ -235,6 +239,7 @@ class AndroidNotificationSink(context: Context) : NotificationSink {
     companion object {
         const val CHANNEL = "messages"
         const val EXTRA_CONVERSATION_ID = "us.voidpoint.arqs.chat.conversation"
+        const val ACTION_OPEN_CONVERSATION = "us.voidpoint.arqs.chat.OPEN_CONVERSATION"
         private const val ID = 1
         private const val GENERIC = "New message"
     }
