@@ -1297,8 +1297,10 @@ class RoomChatEngine(
         val recovery = runtime.pairing().recoverPending()
         // After recovery, whose reads record the observations that confirm a key as lost.
         val lostKeys = (runtime.pairing().lostSessionKeyPairings() as? Admission.Accepted)?.value.orEmpty()
-        val incomplete = (runtime.pairing().unpublishedTrust() as? Admission.Accepted)?.value.orEmpty()
-            .map { IncompletePairing(it.relationshipId, it.peerFingerprint, it.resumable.isNotEmpty()) }
+        // A failed listing says nothing: what was shown stays.
+        val incomplete = (runtime.pairing().unpublishedTrust() as? Admission.Accepted)?.value
+            ?.map { IncompletePairing(it.relationshipId, it.peerFingerprint, it.resumable.isNotEmpty()) }
+            ?: local.value.incomplete
         local.update { it.copy(recovery = recovery, lostKeys = lostKeys, incomplete = incomplete) }
         refreshLosses()
         refresh()

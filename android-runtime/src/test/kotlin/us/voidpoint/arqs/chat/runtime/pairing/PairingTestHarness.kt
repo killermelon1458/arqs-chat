@@ -111,7 +111,7 @@ internal class InMemorySessionKeys : SessionKeySource() {
 
 /** One installation: its own database, pinned E2EE engine, protector and coordinator. */
 internal class TestParty(
-    val origin: String = TEST_ORIGIN,
+    var origin: String = TEST_ORIGIN,
     relay: FakeRelay? = null,
     private val routeOnly: Boolean = false,
     /** Protects session rows with the KEY-R1 protector over these keys, instead of [protector]. */
@@ -119,7 +119,7 @@ internal class TestParty(
     private val e2eeClock: E2eeClock = E2eeClock.system(),
 ) : AutoCloseable {
     val transport = relay?.Client()
-    private val routes = transport?.let { PairingRouteCoordinator(it, it.endpoint, origin) }
+    private val routes get() = transport?.let { PairingRouteCoordinator(it, it.endpoint, origin) }
     val fixture = StorageTestFixture()
     var chatStore: ChatStore = fixture.open()
     val protector = GcmTestProtector()

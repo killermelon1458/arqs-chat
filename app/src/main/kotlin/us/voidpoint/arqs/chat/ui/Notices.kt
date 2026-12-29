@@ -106,7 +106,7 @@ private fun IncompletePairingDialog(model: AppViewModel, pairing: IncompletePair
             Text(
                 "Fingerprint: " + pairing.fingerprint + "\n\n" +
                     (if (pairing.canFinish) "You can finish it, or remove the trust."
-                    else "It cannot be finished because its saved approval is gone.") +
+                    else "It cannot be finished: its saved approval is gone or belongs to another server.") +
                     " To replace it, pair with this person again: trusting the same fingerprint replaces it.",
             )
         },

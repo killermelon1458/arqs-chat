@@ -112,6 +112,25 @@ class ContactPublicationTest {
         }
     }
 
+    @Test fun anApprovalCutShortIsNotOfferedForFinishingAtAnotherServer() {
+        val relay = FakeRelay()
+        TestParty(relay = relay).use { a ->
+            TestParty(relay = relay).use { b ->
+                val invitation = a.startRouted()
+                val review = b.import(a.export(invitation))
+                dieAfterCommit(b) { b.approveResult(review, a) }
+                assertTrue(unpublished(b).single().resumable.isNotEmpty())
+
+                b.origin = "https://other.example"
+                b.restart()
+                b.coordinator.publishRecovered()
+
+                assertTrue(contacts(b).isEmpty())
+                assertTrue(unpublished(b).single().resumable.isEmpty())
+            }
+        }
+    }
+
     private fun contacts(party: TestParty) = party.chatStore.installationDao().activeContacts()
     private fun states(party: TestParty) = party.e2ee.relationships().map { it.state }
 

@@ -2199,7 +2199,11 @@ class PairingCoordinator(
                         relationshipId = relationship.relationshipId.toHex(),
                         peerFingerprint = relationship.peerIdentityId.toHex(),
                         resumable = sessionsFor(sessions, relationship.relationshipId)
-                            .filter { it.isPending() || it.stage == PairingStage.Paired }
+                            // One made at another server can never be completed at this one.
+                            .filter {
+                                (it.isPending() || it.stage == PairingStage.Paired) &&
+                                    (it.origin == null || it.origin == origin)
+                            }
                             .map { it.id },
                     )
                 }
