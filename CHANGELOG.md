@@ -2,7 +2,7 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.24.0 (2026-12-29)
+## 0.25.0 (2026-12-29)
 
 Test build with group chats on (`-Pgroups`). Ordinary builds leave them off until the security review passes.
 
@@ -10,6 +10,7 @@ Test build with group chats on (`-Pgroups`). Ordinary builds leave them off unti
 - Delivery and read status for each member, replies, search, mute, leave. A finished group can be deleted from the list.
 - Blocking or removing someone also makes you leave the groups you share; you are warned first.
 - Swiping the app away from the recent apps now stops playback.
+- Fixes from the security review: dismissing a loss warning no longer clears a newer one; only the app can choose the chat a notification opens; texts keep their order when a lost link returns; a replaced or unusable link is cleaned up correctly; "Finish" and "Send again" are offered when they apply.
 - The database is upgraded on the first start; an older version cannot be installed over this one.
 
 ## 0.23.0 (2026-12-29, `fca2248`)
