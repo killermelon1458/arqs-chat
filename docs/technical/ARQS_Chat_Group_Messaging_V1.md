@@ -455,3 +455,5 @@ Decisions made later now apply to work prepared earlier. The outbox asks, at the
 - A download paused because storage ran out is shown as paused and is resumed by the user.
 - An inbox packet the pinned ARQS server cannot render (headers, data or meta nested about 256 deep) blocks that inbox. The app reports it as unreadable and acknowledges nothing; only a server change removes it.
 - Not addressed: Codex findings 1 and 18, the remainder of 24, and lifetime limits on repeated chunks.
+
+**Tested (test build 0.25.2, `62893fe`).** 911 tests with groups on and again with groups off (1 skipped, the live NetQ test). S7, S21 and Tab S6 updated in place from 0.25.1 against the live server: the three-device group test, a 40 MiB file paused and resumed, one cancelled and one stopped by a block. Not reviewed or merged.
