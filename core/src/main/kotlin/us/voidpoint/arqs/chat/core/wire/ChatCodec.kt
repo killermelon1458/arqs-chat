@@ -6,6 +6,12 @@ import us.voidpoint.arqs.chat.core.ports.ChatCodec
 import us.voidpoint.arqs.chat.core.ports.CodecError
 import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
+import us.voidpoint.arqs.chat.core.ports.GROUP_CONTROL_MAX_BYTES
+import us.voidpoint.arqs.chat.core.ports.GROUP_NAME_MAX_BYTES
+import us.voidpoint.arqs.chat.core.ports.GroupDescriptor
+import us.voidpoint.arqs.chat.core.ports.GroupReply
+import us.voidpoint.arqs.chat.core.ports.MemberName
+import us.voidpoint.arqs.chat.core.ports.isFingerprint
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
@@ -29,7 +35,7 @@ class ChatCodecImpl : ChatCodec {
         return try {
             validateContent(event.content)
             val bytes = buildJson(event, limits.maxBytes)
-            if (bytes.size > limits.maxBytes) CodecResult.Rejected(CodecError.Oversize)
+            if (bytes.size > limits.maxBytes || isGroupControl(event.content) && bytes.size > GROUP_CONTROL_MAX_BYTES) CodecResult.Rejected(CodecError.Oversize)
             else CodecResult.Value(bytes)
         } catch (e: CodecFailure) {
             CodecResult.Rejected(e.error)
@@ -48,7 +54,10 @@ class ChatCodecImpl : ChatCodec {
                     onUnmappableCharacter(CodingErrorAction.REPORT)
                 }.decode(ByteBuffer.wrap(bytes)).toString()
                 val json = Parser(text, minOf(limits.maxDepth, MAX_NESTING)).parse()
-                validate(json)
+                val result = validate(json)
+                if (result is CodecResult.Value && isGroupControl(result.value.content) &&
+                    bytes.size > GROUP_CONTROL_MAX_BYTES
+                ) CodecResult.Rejected(CodecError.Oversize) else result
             }
         } catch (e: CodecFailure) {
             CodecResult.Rejected(e.error)
@@ -134,6 +143,51 @@ class ChatCodecImpl : ChatCodec {
                 sb.append(':')
                 writeString(sb, content.reason.wire)
             }
+            is ChatContent.GroupInvite -> {
+                writeDescriptor(sb, content.group)
+                content.name?.let { sb.append(','); writeField(sb, "name"); sb.append(':'); writeString(sb, it) }
+                if (content.memberNames.isNotEmpty()) {
+                    sb.append(',')
+                    writeField(sb, "member_names")
+                    sb.append(":[")
+                    content.memberNames.sortedBy { it.member }.forEachIndexed { index, entry ->
+                        if (index > 0) sb.append(',')
+                        sb.append('{')
+                        writeMember(sb, "member", entry.member); sb.append(',')
+                        writeMember(sb, "name", entry.name)
+                        sb.append('}')
+                    }
+                    sb.append(']')
+                }
+            }
+            is ChatContent.GroupVote -> {
+                writeDescriptor(sb, content.group); sb.append(',')
+                writeMember(sb, "decision", content.decision.wire)
+            }
+            is ChatContent.GroupEnd -> {
+                writeMember(sb, "group_id", content.groupId); sb.append(',')
+                writeMember(sb, "kind", content.kind.wire)
+            }
+            is ChatContent.GroupText -> {
+                writeMember(sb, "group_id", content.groupId); sb.append(',')
+                writeField(sb, "text"); sb.append(':'); writeString(sb, content.text, maxBytes)
+                content.replyTo?.let {
+                    sb.append(',')
+                    writeField(sb, "reply_to")
+                    sb.append(":{")
+                    writeMember(sb, "sender", it.sender); sb.append(',')
+                    writeMember(sb, "message_id", it.messageId.toString())
+                    sb.append('}')
+                }
+            }
+            is ChatContent.GroupReceipt -> {
+                writeMember(sb, "group_id", content.groupId); sb.append(',')
+                writeMember(sb, "for_message_id", content.forMessageId.toString())
+            }
+            is ChatContent.GroupControlAck -> {
+                writeMember(sb, "group_id", content.groupId); sb.append(',')
+                writeMember(sb, "for_event_id", content.forEventId.toString())
+            }
         }
         sb.append('}')
         sb.append('}')
@@ -149,6 +203,81 @@ class ChatCodecImpl : ChatCodec {
         is ChatContent.FileOffer -> "file.offer.v1"
         is ChatContent.FileAccept -> "file.accept.v1"
         is ChatContent.FileFlow -> "file.flow.v1"
+        is ChatContent.GroupInvite -> "group.invite.v1"
+        is ChatContent.GroupVote -> "group.vote.v1"
+        is ChatContent.GroupEnd -> "group.end.v1"
+        is ChatContent.GroupText -> "group.text.v1"
+        is ChatContent.GroupReceipt -> if (content.kind == ChatContent.Receipt.Kind.Delivered) {
+            "group.receipt.delivered.v1"
+        } else {
+            "group.receipt.read.v1"
+        }
+        is ChatContent.GroupControlAck -> "group.control_ack.v1"
+    }
+
+    private fun isGroupControl(content: ChatContent): Boolean = content is ChatContent.GroupInvite ||
+        content is ChatContent.GroupVote || content is ChatContent.GroupEnd || content is ChatContent.GroupControlAck
+
+    private fun writeMember(sb: StringBuilder, name: String, value: String) {
+        writeField(sb, name)
+        sb.append(':')
+        writeString(sb, value)
+    }
+
+    private fun writeDescriptor(sb: StringBuilder, group: GroupDescriptor) {
+        writeMember(sb, "group_id", group.groupId); sb.append(',')
+        writeMember(sb, "creator", group.creator); sb.append(',')
+        writeMember(sb, "nonce", group.nonce.toString()); sb.append(',')
+        writeField(sb, "members")
+        sb.append(":[")
+        group.members.forEachIndexed { index, member ->
+            if (index > 0) sb.append(',')
+            writeString(sb, member)
+        }
+        sb.append(']')
+    }
+
+    private fun invalid(): Nothing = throw CodecFailure(CodecError.Invalid)
+
+    private fun requiredString(entries: Map<String, Json>, key: String): String = stringMember(entries, key) ?: invalid()
+
+    private fun hex64(entries: Map<String, Json>, key: String): String =
+        requiredString(entries, key).takeIf(::isFingerprint) ?: invalid()
+
+    /** The descriptor, accepted only when its stated group ID is the one its fields give. */
+    private fun descriptor(entries: Map<String, Json>): GroupDescriptor {
+        val list = (entries["members"] as? Json.Arr)?.list ?: invalid()
+        if (list.size > GROUP_MAX_MEMBERS) invalid()
+        val members = list.map { (it as? Json.Str)?.value ?: invalid() }
+        val nonce = uuidMember(entries, "nonce") ?: invalid()
+        val group = GroupDescriptor.of(requiredString(entries, "creator"), nonce, members) ?: invalid()
+        if (group.groupId != requiredString(entries, "group_id")) invalid()
+        return group
+    }
+
+    private fun validName(name: String) = name.isNotEmpty() && utf8ByteCount(name) <= GROUP_NAME_MAX_BYTES
+
+    private fun memberNames(value: Json?, group: GroupDescriptor): List<MemberName> {
+        if (value == null) return emptyList()
+        val list = (value as? Json.Arr)?.list ?: invalid()
+        if (list.size > GROUP_MAX_MEMBERS) invalid()
+        val names = list.map {
+            val entry = (it as? Json.Obj)?.entries ?: invalid()
+            MemberName(requiredString(entry, "member"), requiredString(entry, "name"))
+        }
+        validateNames(names, group)
+        return names
+    }
+
+    private fun validateNames(names: List<MemberName>, group: GroupDescriptor) {
+        if (names.map { it.member }.toSet().size != names.size) invalid()
+        if (!names.all { it.member in group.members && validName(it.name) }) invalid()
+    }
+
+    private fun groupReply(value: Json?): GroupReply? {
+        if (value == null) return null
+        val entry = (value as? Json.Obj)?.entries ?: invalid()
+        return GroupReply(hex64(entry, "sender"), uuidMember(entry, "message_id") ?: invalid())
     }
 
     private fun writeFeatures(sb: StringBuilder, features: List<String>) {
@@ -186,6 +315,18 @@ class ChatCodecImpl : ChatCodec {
                 if (content.features.size !in 1..MAX_FEATURES || !content.features.all(FEATURE::matches)) {
                     throw CodecFailure(CodecError.Invalid)
                 }
+            is ChatContent.GroupInvite -> {
+                content.name?.let { if (!validName(it)) invalid() }
+                validateNames(content.memberNames, content.group)
+            }
+            is ChatContent.GroupVote -> Unit
+            is ChatContent.GroupEnd -> if (!isFingerprint(content.groupId)) invalid()
+            is ChatContent.GroupText -> {
+                if (!isFingerprint(content.groupId) || content.text.isEmpty()) invalid()
+                content.replyTo?.let { if (!isFingerprint(it.sender)) invalid() }
+            }
+            is ChatContent.GroupReceipt -> if (!isFingerprint(content.groupId)) invalid()
+            is ChatContent.GroupControlAck -> if (!isFingerprint(content.groupId)) invalid()
         }
     }
 
@@ -266,6 +407,46 @@ class ChatCodecImpl : ChatCodec {
                 val reason = ChatContent.FileCancel.Reason.entries.firstOrNull { it.wire == wire }
                     ?: throw CodecFailure(CodecError.Invalid)
                 ChatEvent(id, createdAt, ChatContent.FileCancel(transfer, reason))
+            }
+            "group.invite.v1" -> {
+                val group = descriptor(content.entries)
+                val name = when (val value = content.entries["name"]) {
+                    null -> null
+                    is Json.Str -> value.value.takeIf(::validName) ?: invalid()
+                    else -> invalid()
+                }
+                val names = memberNames(content.entries["member_names"], group)
+                ChatEvent(id, createdAt, ChatContent.GroupInvite(group, name, names))
+            }
+            "group.vote.v1" -> {
+                val group = descriptor(content.entries)
+                val wire = requiredString(content.entries, "decision")
+                val decision = ChatContent.GroupVote.Decision.entries.firstOrNull { it.wire == wire } ?: invalid()
+                ChatEvent(id, createdAt, ChatContent.GroupVote(group, decision))
+            }
+            "group.end.v1" -> {
+                val wire = requiredString(content.entries, "kind")
+                val kind = ChatContent.GroupEnd.Kind.entries.firstOrNull { it.wire == wire } ?: invalid()
+                ChatEvent(id, createdAt, ChatContent.GroupEnd(hex64(content.entries, "group_id"), kind))
+            }
+            "group.text.v1" -> {
+                val text = requiredString(content.entries, "text")
+                if (text.isEmpty()) invalid()
+                val reply = groupReply(content.entries["reply_to"])
+                ChatEvent(id, createdAt, ChatContent.GroupText(hex64(content.entries, "group_id"), text, reply))
+            }
+            "group.receipt.delivered.v1", "group.receipt.read.v1" -> {
+                val kind = if (typeName == "group.receipt.read.v1") {
+                    ChatContent.Receipt.Kind.Read
+                } else {
+                    ChatContent.Receipt.Kind.Delivered
+                }
+                val target = uuidMember(content.entries, "for_message_id") ?: invalid()
+                ChatEvent(id, createdAt, ChatContent.GroupReceipt(hex64(content.entries, "group_id"), target, kind))
+            }
+            "group.control_ack.v1" -> {
+                val target = uuidMember(content.entries, "for_event_id") ?: invalid()
+                ChatEvent(id, createdAt, ChatContent.GroupControlAck(hex64(content.entries, "group_id"), target))
             }
             else -> throw CodecFailure(CodecError.Unsupported)
         }

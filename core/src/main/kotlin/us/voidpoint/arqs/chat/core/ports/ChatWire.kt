@@ -34,7 +34,35 @@ sealed interface ChatContent {
     data class FileCancel(val transferId: UUID, val reason: Reason) : ChatContent {
         enum class Reason(val wire: String) { NoSpace("no_space"), Quota("quota"), Cancelled("cancelled") }
     }
+
+    // Group protocol 1. The sender of every one of these is the authenticated E2EE identity.
+
+    /** The creator's proposal. [memberNames] are names those members published, unconfirmed here. */
+    data class GroupInvite(
+        val group: GroupDescriptor, val name: String?, val memberNames: List<MemberName> = emptyList(),
+    ) : ChatContent
+
+    data class GroupVote(val group: GroupDescriptor, val decision: Decision) : ChatContent {
+        enum class Decision(val wire: String) { Accept("accept"), Decline("decline") }
+    }
+
+    /** Removes only its sender from the group; see the state table of the group specification. */
+    data class GroupEnd(val groupId: String, val kind: Kind) : ChatContent {
+        enum class Kind(val wire: String) { Cancel("cancel"), Leave("leave") }
+    }
+
+    data class GroupText(val groupId: String, val text: String, val replyTo: GroupReply?) : ChatContent
+
+    data class GroupReceipt(val groupId: String, val forMessageId: UUID, val kind: Receipt.Kind) : ChatContent
+
+    /** A group control event was processed or stored. It is not an approval. */
+    data class GroupControlAck(val groupId: String, val forEventId: UUID) : ChatContent
 }
+
+data class MemberName(val member: String, val name: String)
+
+/** A reply target inside one group. Message IDs are unique only per sender. */
+data class GroupReply(val sender: String, val messageId: UUID)
 
 data class ChatEvent(val id: UUID, val createdAt: Instant, val content: ChatContent)
 data class CodecLimits(val maxBytes: Int, val maxDepth: Int) {
