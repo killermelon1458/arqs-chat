@@ -10,6 +10,8 @@ import us.voidpoint.arqs.chat.contract.Draft
 import us.voidpoint.arqs.chat.contract.Evidence
 import us.voidpoint.arqs.chat.contract.MessageId
 import us.voidpoint.arqs.chat.runtime.storage.Direction
+import us.voidpoint.arqs.chat.runtime.platform.GroupNotice
+import us.voidpoint.arqs.chat.runtime.platform.GroupNotices
 import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.GroupAnswer
 import us.voidpoint.arqs.chat.contract.GroupMemberView
@@ -630,6 +632,35 @@ class GroupCoordinator(
 
     // Views
 
+    /** For notifications: an open invitation, or an unmuted group with messages. */
+    val notices = object : GroupNotices {
+        override fun notice(conversationId: String): GroupNotice? {
+            if (!enabled) return null
+            return chat.inTransaction {
+                val group = dao.byConversation(conversationId)?.takeIf { !it.hidden && !it.muted }
+                    ?: return@inTransaction null
+                if (group.state != GroupState.Invited && group.state != GroupState.Active) return@inTransaction null
+                val view = views(group.localIdentity).single { it.conversation.value.toString() == conversationId }
+                GroupNotice(view.title, group.state == GroupState.Invited, view.unread)
+            }
+        }
+
+        override fun invitations(): List<String> = if (!enabled) emptyList() else chat.inTransaction {
+            dao.invitations().map { it.conversationId }
+        }
+
+        override fun announced(conversationId: String) = chat.inTransaction {
+            dao.byConversation(conversationId)?.let { dao.update(it.copy(announced = true)) }
+            Unit
+        }
+
+        override fun sender(conversationId: String, fingerprint: String): String = chat.inTransaction {
+            val contacts = app.activeContacts()
+            val labels = effectiveLabels(contacts.map { NamedContact(it.id, it.identityId, it.peerName, it.nickname) })
+            contacts.firstOrNull { it.activeIdentityId == fingerprint }?.let { labels[it.id] } ?: fingerprint.take(8)
+        }
+    }
+
     /** Every group of [local], newest first. */
     fun views(local: String): List<GroupView> {
         if (!enabled) return emptyList()
@@ -638,7 +669,7 @@ class GroupCoordinator(
             val labels = effectiveLabels(contacts.map { NamedContact(it.id, it.identityId, it.peerName, it.nickname) })
             val byIdentity = contacts.mapNotNull { c -> c.activeIdentityId?.let { it to c } }.toMap()
             val ownName = app.installation()?.displayName
-            dao.groups(local).map { group ->
+            dao.groups(local).filterNot { it.hidden }.map { group ->
                 val unsent = dao.outbound(group.groupId)
                     .filter { it.kind != GroupOutboundKind.Ack && it.state == GroupOutboundState.Pending }
                     .mapTo(HashSet()) { it.recipientIdentityId }

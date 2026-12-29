@@ -20,14 +20,14 @@ private const val NODE_NAME = "arqs-chat"
 /** The device composition of the engine. */
 object AndroidChatEngine {
     /** Call once per process. Returns at once; stored state is read in the background. */
-    fun create(context: Context): RoomChatEngine {
+    fun create(context: Context, groups: Boolean = false): RoomChatEngine {
         val app = context.applicationContext
         val vault = CredentialVault(
             app.getSharedPreferences(CREDENTIALS, Context.MODE_PRIVATE), AndroidCredentialKey::find, AndroidCredentialKey::obtain,
         )
         val connection = MutableStateFlow<ConnectionFault?>(null)
         var engine: RoomChatEngine? = null
-        val dependencies = AndroidChatRuntime.dependencies(app, vault) { config ->
+        val dependencies = AndroidChatRuntime.dependencies(app, vault, groups = groups) { config ->
             ArqsTransport.fromConfig(config).also {
                 it.onConnection = { fault ->
                     if (fault == null) engine?.reached()

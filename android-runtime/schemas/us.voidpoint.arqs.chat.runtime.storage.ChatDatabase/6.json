@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 6,
-    "identityHash": "84511870e11625bab585801c96c507e1",
+    "identityHash": "ee8e0b0ed022b7f474854bc253ae3e5c",
     "entities": [
       {
         "tableName": "installation",
@@ -1589,7 +1589,7 @@
       },
       {
         "tableName": "group_chat",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`groupId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `creator` TEXT NOT NULL, `nonce` TEXT NOT NULL, `members` TEXT NOT NULL, `suggestedName` TEXT, `localName` TEXT, `state` TEXT NOT NULL, `createRequestId` TEXT, `muted` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `draft` TEXT, `draftReplyTo` TEXT, `lastMessageAtMs` INTEGER, `createdAtMs` INTEGER NOT NULL, `deadlineMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`groupId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`groupId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `creator` TEXT NOT NULL, `nonce` TEXT NOT NULL, `members` TEXT NOT NULL, `suggestedName` TEXT, `localName` TEXT, `state` TEXT NOT NULL, `createRequestId` TEXT, `hidden` INTEGER NOT NULL DEFAULT 0, `announced` INTEGER NOT NULL DEFAULT 0, `muted` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `draft` TEXT, `draftReplyTo` TEXT, `lastMessageAtMs` INTEGER, `createdAtMs` INTEGER NOT NULL, `deadlineMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`groupId`))",
         "fields": [
           {
             "fieldPath": "groupId",
@@ -1647,6 +1647,20 @@
             "fieldPath": "createRequestId",
             "columnName": "createRequestId",
             "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "hidden",
+            "columnName": "hidden",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "announced",
+            "columnName": "announced",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           },
           {
             "fieldPath": "muted",
@@ -2089,7 +2103,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '84511870e11625bab585801c96c507e1')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ee8e0b0ed022b7f474854bc253ae3e5c')"
     ]
   }
 }

@@ -22,6 +22,8 @@ android {
         versionCode = 24
         versionName = "0.23.0"
         buildConfigField("String", "COMMIT", "\"$commit\"")
+        // Group chats are off unless -Pgroups is given, until their security review passes.
+        buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "ARQS Chat"
     }

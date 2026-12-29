@@ -641,6 +641,10 @@ class RoomChatEngine(
                 group { runtime.groupChats.rename(it, command.conversation.value.toString(), command.name) }
             is Command.RetryGroup -> group { runtime.groupChats.retry(it, command.conversation.value.toString()) }
             is Command.LeaveGroup -> group { runtime.groupChats.leave(it, command.conversation.value.toString()) }
+            is Command.DeleteGroup -> group {
+                runtime.groupChats.messages.deleteGroup(it, command.conversation.value.toString())
+                    .also { runtime.notifications.cancel(command.conversation.value.toString()) }
+            }
             is Command.SetGroupMute ->
                 group { runtime.groupChats.messages.setMuted(it, command.conversation.value.toString(), command.muted) }
             is Command.SetOwnName -> runtime.lifecycle.setOwnName(command.name).also { if (it is Admission.Accepted) kick() }

@@ -33,6 +33,12 @@ class PlaybackService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Swiping the app away from the recent apps stops playback. Transfers and delivery go on. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Playback.of(this).stop()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         if (running === this) running = null
         super.onDestroy()

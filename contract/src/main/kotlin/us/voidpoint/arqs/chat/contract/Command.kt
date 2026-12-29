@@ -14,6 +14,8 @@ sealed interface Command<T> {
     /** Leaves an active group, which the others carry on. */
     data class LeaveGroup(val conversation: ConversationId) : Command<Unit>
     data class SetGroupMute(val conversation: ConversationId, val muted: Boolean) : Command<Unit>
+    /** Takes a finished group off the list and deletes its history here. Tells nobody. */
+    data class DeleteGroup(val conversation: ConversationId) : Command<Unit>
     /** Local only. Null restores the starting title. */
     data class RenameGroup(val conversation: ConversationId, val name: String?) : Command<Unit>
     /** Sends again what members have not acknowledged. */

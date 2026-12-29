@@ -129,7 +129,8 @@ val MIGRATION_5_6: Migration = object : Migration(5, 6) {
             "CREATE TABLE IF NOT EXISTS `group_chat` (`groupId` TEXT NOT NULL, `conversationId` " +
                 "TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `creator` TEXT NOT NULL, `nonce` TEXT " +
                 "NOT NULL, `members` TEXT NOT NULL, `suggestedName` TEXT, `localName` TEXT, `state` " +
-                "TEXT NOT NULL, `createRequestId` TEXT, `muted` INTEGER NOT NULL, `unreadCount` " +
+                "TEXT NOT NULL, `createRequestId` TEXT, `hidden` INTEGER NOT NULL DEFAULT 0, " +
+                "`announced` INTEGER NOT NULL DEFAULT 0, `muted` INTEGER NOT NULL, `unreadCount` " +
                 "INTEGER NOT NULL, `draft` TEXT, `draftReplyTo` TEXT, `lastMessageAtMs` INTEGER, " +
                 "`createdAtMs` INTEGER NOT NULL, `deadlineMs` INTEGER NOT NULL, `updatedAtMs` INTEGER " +
                 "NOT NULL, PRIMARY KEY(`groupId`))",

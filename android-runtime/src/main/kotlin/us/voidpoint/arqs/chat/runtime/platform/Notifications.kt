@@ -8,6 +8,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import us.voidpoint.arqs.chat.runtime.groups.MEMBER_LEFT_CONTENT
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 
 /** One conversation's notification. [title] and [text] are null when previews are off. */
@@ -28,6 +29,30 @@ interface NotificationSink {
 
     /** Conversations that currently show a notification. */
     fun shown(): Set<String>
+}
+
+/** What a group's notification says now; [title] is null when the group is not to be announced. */
+data class GroupNotice(val title: String, val invitation: Boolean, val unread: Int)
+
+/** The groups a notification may be about. */
+interface GroupNotices {
+    /** Null when [conversationId] is no group of this user that may show a notification now. */
+    fun notice(conversationId: String): GroupNotice?
+
+    /** Conversations of invitations not yet announced. */
+    fun invitations(): List<String>
+
+    fun announced(conversationId: String)
+
+    /** What to show as the writer of a message. */
+    fun sender(conversationId: String, fingerprint: String): String
+
+    object None : GroupNotices {
+        override fun notice(conversationId: String): GroupNotice? = null
+        override fun invitations(): List<String> = emptyList()
+        override fun announced(conversationId: String) = Unit
+        override fun sender(conversationId: String, fingerprint: String) = ""
+    }
 }
 
 /** The highest local message order already considered for a notification. Must survive restarts. */
@@ -54,6 +79,7 @@ class MessageNotifications(
     private val chat: ChatStore,
     private val sink: NotificationSink,
     private val marks: NotificationMarks,
+    private val groups: GroupNotices = GroupNotices.None,
 ) {
     /** The conversation the user is looking at, set by the UI. */
     @Volatile var visibleConversationId: String? = null
@@ -68,16 +94,17 @@ class MessageNotifications(
             if (!eligible(id)) sink.cancel(id)
         }
         val after = marks.lastOrder
-        val latest = LinkedHashMap<String, String>()
+        val latest = LinkedHashMap<String, Pair<String, String>>()
         var highest = after
         chat.supportDatabase().query(
-            "SELECT localOrder, conversationId, content FROM message " +
+            "SELECT localOrder, conversationId, content, senderIdentityId, contentType FROM message " +
                 "WHERE direction = 'Incoming' AND localOrder > ? ORDER BY localOrder",
             arrayOf<Any>(after),
         ).use {
             while (it.moveToNext()) {
                 highest = it.getLong(0)
-                latest[it.getString(1)] = it.getString(2)
+                // A line such as "left the group" is not a message.
+                if (it.getString(4) != MEMBER_LEFT_CONTENT) latest[it.getString(1)] = it.getString(2) to it.getString(3)
             }
         }
         val previews = chat.installation()?.notificationPreviews == true
@@ -85,9 +112,22 @@ class MessageNotifications(
         val labels = effectiveLabels(
             chat.installationDao().activeContacts().map { NamedContact(it.id, it.identityId, it.peerName, it.nickname) },
         )
-        for ((conversationId, content) in latest) {
+        for ((conversationId, message) in latest) {
+            val (content, sender) = message
             if (conversationId == visibleConversationId || !eligible(conversationId)) continue
             val dao = chat.installationDao()
+            val group = groups.notice(conversationId)
+            if (group != null) {
+                sink.post(
+                    ConversationNotice(
+                        conversationId,
+                        title = if (previews) group.title else null,
+                        text = if (previews) "${groups.sender(conversationId, sender)}: $content".take(MAX_PREVIEW_CHARS) else null,
+                        unread = group.unread,
+                    ),
+                )
+                continue
+            }
             val conversation = dao.conversation(conversationId) ?: continue
             val contact = dao.contact(conversation.contactId) ?: continue
             sink.post(
@@ -99,6 +139,20 @@ class MessageNotifications(
                 ),
             )
         }
+        for (conversationId in groups.invitations()) {
+            val invitation = groups.notice(conversationId) ?: continue
+            if (conversationId != visibleConversationId) {
+                sink.post(
+                    ConversationNotice(
+                        conversationId,
+                        title = if (previews) invitation.title else null,
+                        text = if (previews) "Group invitation" else null,
+                        unread = 1,
+                    ),
+                )
+            }
+            groups.announced(conversationId)
+        }
         // After posting: an interruption repeats a notification, replacing it, instead of losing it.
         if (highest != after) marks.lastOrder = highest
     }
@@ -107,7 +161,7 @@ class MessageNotifications(
     @Synchronized
     fun redact() {
         for (id in sink.shown()) {
-            val unread = chat.installationDao().conversation(id)?.unreadCount ?: continue
+            val unread = chat.installationDao().conversation(id)?.unreadCount ?: groups.notice(id)?.unread ?: continue
             sink.post(ConversationNotice(id, title = null, text = null, unread = unread, quiet = true))
         }
     }
@@ -117,6 +171,7 @@ class MessageNotifications(
 
     private fun eligible(conversationId: String): Boolean {
         val dao = chat.installationDao()
+        groups.notice(conversationId)?.let { return it.invitation || it.unread > 0 }
         val conversation = dao.conversation(conversationId) ?: return false
         val contact = dao.contact(conversation.contactId) ?: return false
         return conversation.unreadCount > 0 && !conversation.muted && !contact.muted &&

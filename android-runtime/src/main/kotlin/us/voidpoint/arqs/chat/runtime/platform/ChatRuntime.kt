@@ -237,7 +237,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     val pictures = LocalPictures(chat, deps.picturesDirectory)
 
-    val notifications = MessageNotifications(chat, deps.notifications, deps.notificationMarks)
+    val notifications by lazy { MessageNotifications(chat, deps.notifications, deps.notificationMarks, groupChats.notices) }
 
     /** The one pairing coordinator of the current enrollment; do not keep it across enrollment. */
     fun pairing(): PairingCoordinator = binding().coordinator

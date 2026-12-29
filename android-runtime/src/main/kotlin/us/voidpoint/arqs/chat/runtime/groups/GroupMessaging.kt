@@ -47,6 +47,7 @@ object HeldTextLimits {
     const val RETENTION_MS = 7L * 24 * 3600 * 1000
 }
 
+private val OVER = setOf(GroupState.Left, GroupState.Declined, GroupState.Cancelled, GroupState.Expired)
 private val TEXT_LIMITS = CodecLimits(maxBytes = 131_072, maxDepth = 4)
 private val DECODE_LIMITS = CodecLimits(maxBytes = 262_144, maxDepth = 8)
 
@@ -455,6 +456,15 @@ class GroupMessaging internal constructor(
             )
             Admission.Accepted(Unit)
         }
+
+    /** Only a group that is over. Its history goes; what keeps it from returning stays. */
+    fun deleteGroup(local: String, conversationId: String): Admission<Unit> = chat.inTransaction {
+        val group = own(local, conversationId) ?: return@inTransaction rejected(ErrorCode.Invalid)
+        if (group.state !in OVER) return@inTransaction rejected(ErrorCode.Invalid)
+        delete(local, conversationId, null, null)
+        dao.update(checkNotNull(dao.group(group.groupId)).copy(hidden = true, unreadCount = 0))
+        Admission.Accepted(Unit)
+    }
 
     /** [reply] is the quoted sender and message. */
     fun saveDraft(local: String, conversationId: String, text: String?, reply: Pair<String, UUID>?): Admission<Unit> =

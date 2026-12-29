@@ -45,6 +45,10 @@ data class GroupEntity(
     val state: GroupState,
     /** Set by this installation's own creation, so that repeating it makes no second group. */
     val createRequestId: String?,
+    /** Deleted from the list by the user. The record stays, so an old invitation cannot return. */
+    @ColumnInfo(defaultValue = "0") val hidden: Boolean = false,
+    /** The invitation notification has been posted. */
+    @ColumnInfo(defaultValue = "0") val announced: Boolean = false,
     val muted: Boolean,
     val unreadCount: Int,
     val draft: String?,
@@ -174,6 +178,9 @@ interface GroupDao {
             "AND evidence IN ('Queued', 'ServerAccepted')",
     )
     fun openDeliveries(local: String): List<GroupDeliveryEntity>
+
+    @Query("SELECT * FROM group_chat WHERE state = 'Invited' AND announced = 0 AND hidden = 0")
+    fun invitations(): List<GroupEntity>
 
     @Query("SELECT * FROM group_delivery WHERE groupId = :groupId")
     fun deliveriesOfGroup(groupId: String): List<GroupDeliveryEntity>

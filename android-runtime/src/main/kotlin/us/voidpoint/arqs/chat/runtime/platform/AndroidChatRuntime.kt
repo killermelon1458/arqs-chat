@@ -32,6 +32,7 @@ object AndroidChatRuntime {
     fun dependencies(
         context: Context,
         credentials: CredentialSource,
+        groups: Boolean = false,
         transports: TransportFactory = TransportFactory.Arqs,
     ): RuntimeDependencies {
         val app = context.applicationContext
@@ -51,6 +52,7 @@ object AndroidChatRuntime {
         return RuntimeDependencies(
             chat = chat,
             e2ee = e2ee,
+            groups = groups,
             keyProtector = protector,
             sessionKeyProtector = PairingSessionKeyProtector(chat, AndroidSessionKeySource(), protector::unwrap),
             credentials = credentials,
