@@ -65,3 +65,29 @@ Use the [resource-allocation assessment](docs/implementation/resource-allocation
 - Give narrow tasks with exact files and tests, in the worker's own worktree. No credentials, private repositories, live server or device access. Check the diff and test results before merging.
 - Run `kilo run` non-interactively from the assigned worktree. Keep existing Kilo permissions and use the [build environment](docs/implementation/build.md). Make prompts self-contained and keep worker reads and edits inside the worktree. Pass the pinned Maven path only as the Gradle `-ParqsMaven="$CHAT_MAVEN"` argument; the coordinator verifies the artifacts. Avoid entering the main checkout from a worker.
 - Bound each invocation with a coordinator-owned shell timeout sized to the assignment, record exit status 124 as a wrapper timeout, and write output and exit code to a task log directory outside the repository.
+
+## Working without the owner (owner, 2026-12-29)
+
+The owner wants to be involved only where a person is really needed. He is annoyed at being asked for things he has already allowed. Copy this section into the project's `AGENTS.md` so that every session follows it.
+
+**Devices: standing permission.** The S7, S21 and Tab S6 are there to be used. If a device is plugged in and not reserved, use it. This covers every checkout and every ARQS Chat build, with no approval for each one. It replaces the lines in the device handoff that ask for the owner's approval of builds and devices.
+
+- Prefer real devices to the emulator.
+- The tablet is a normal pool device. The owner reserves it when he wants it.
+- If a device is busy or reclaimed, wait, retry, or do other work. Do not ask the owner.
+- ARQS Chat holds only test data. Update in place when that works. If it does not, or a test needs a clean install, uninstall or clear ARQS Chat on any of the three and say so in the report. If that removes the tablet's link to the owner's phone, tell him he needs to pair again.
+- Everything else on the devices stays off limits: other apps, personal data, accounts, lock screens, resets and device settings. The checkout's technical rules still apply.
+
+**Decide yourself:** internal design, test methods, order of work, small visible details, recoverable errors and retries. Choose the sensible option, note it in the report, and go on.
+
+**Ask the owner only for:**
+
+- anything that costs money, or starting Claude workers or Kilo
+- merging the app work into `main`, or a release
+- changes to consent, privacy, who receives a message, or what a feature does
+- ARQS server, E2EE or TACR changes
+- something only a person can do, such as sudo or judging how the app feels
+
+Collect such questions and ask them together, with a recommendation. Keep working on everything that does not depend on the answer.
+
+How to check out a device: Agent Exchange `projects/arqs-chat/implementation-orchestration/followups/2026-12-29-gateway-device-checkout-handoff.md`; this section replaces its approval rules.
