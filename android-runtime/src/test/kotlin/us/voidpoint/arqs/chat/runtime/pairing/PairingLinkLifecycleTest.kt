@@ -74,6 +74,57 @@ class PairingLinkLifecycleTest {
         }
     }
 
+    /** Bob redeems alice's waiting offer; the relay then answers alice's redemption of carol's code with it. */
+    private fun answeredWithAWaitingLink(carol: TestParty): Triple<PairingSession, PairingSession, PairingSession> {
+        val waiting = alice.startRouted()
+        val accepted = bob.approve(bob.import(alice.export(waiting)), alice)
+        bob.routeResult(accepted).ok()
+        val link = relay.links.single()
+        val invitation = carol.startRouted()
+        val response = alice.approve(alice.import(carol.export(invitation)), carol)
+        alice.transport!!.redeemOverride = link
+        return Triple(waiting, accepted, response)
+    }
+
+    @Test
+    fun aListThatLeavesOutAWaitingPairingsLinkDoesNotRemoveIt() {
+        val carol = TestParty(relay = relay)
+        try {
+            val (waiting, accepted, response) = answeredWithAWaitingLink(carol)
+            val theirs = relay.links.single()
+            alice.transport!!.omitted = setOf(theirs.id)
+
+            alice.routeResult(response).rejected()
+            cleanup(response)
+
+            assertEquals(listOf(theirs), relay.links)
+            assertEquals(0, alice.transport.revokeCalls)
+            assertEquals("left in place and disclosed", setOf(theirs.id.toString()), alice.session(response).retainedLinkIds)
+            // The pairing that was waiting for it still completes.
+            alice.transport.omitted = emptySet()
+            val completed = alice.approve(alice.import(bob.export(accepted)), bob)
+            assertEquals(Route.Active, alice.routeResult(completed).ok().route)
+            assertEquals(waiting.id, completed.id)
+        } finally {
+            carol.close()
+        }
+    }
+
+    @Test
+    fun aListThatShowsAWaitingPairingsLinkDoesNotRemoveIt() {
+        val carol = TestParty(relay = relay)
+        try {
+            val (_, _, response) = answeredWithAWaitingLink(carol)
+            val theirs = relay.links.single()
+            alice.routeResult(response).rejected()
+            cleanup(response)
+            assertEquals(listOf(theirs), relay.links)
+            assertEquals(0, alice.transport!!.revokeCalls)
+        } finally {
+            carol.close()
+        }
+    }
+
     @Test
     fun aResponseToOneInvitationCannotBeFiledUnderAnother() {
         val mode = us.voidpoint.arqs.chat.contract.PairingMode.IdentityOnly

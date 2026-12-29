@@ -31,6 +31,8 @@ internal class FakeRelay {
         var redeemOverride: RouteLink? = null
         var onRedeem: () -> Unit = {}
         var onList: () -> Unit = {}
+        /** Links the next listings leave out although they exist. */
+        var omitted: Set<UUID> = emptySet()
 
         override suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer> {
             requestFailure?.let { return TransportResult.Failed(it) }
@@ -62,7 +64,7 @@ internal class FakeRelay {
         override suspend fun listLinks(): TransportResult<List<RouteLink>> {
             onList()
             listFailure?.let { return TransportResult.Failed(it) }
-            return TransportResult.Ok(links.filter { it.from == endpoint || it.to == endpoint })
+            return TransportResult.Ok(links.filter { (it.from == endpoint || it.to == endpoint) && it.id !in omitted })
         }
 
         override suspend fun revokeLink(id: UUID): TransportResult<Unit> {

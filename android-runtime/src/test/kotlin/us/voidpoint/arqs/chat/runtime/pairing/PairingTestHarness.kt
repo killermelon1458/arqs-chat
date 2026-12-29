@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.runtime.pairing
 
+import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
+import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
+import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import kotlinx.coroutines.runBlocking
 import us.voidpoint.arqs.chat.contract.APPLICATION_CONTEXT
 import us.voidpoint.arqs.chat.contract.Admission
@@ -168,6 +171,26 @@ internal class TestParty(
 
     fun approve(session: PairingSession, peer: TestParty): PairingSession = approveResult(session, peer).ok()
 
+    /** Records the server account the application enrolled, replacing any earlier one. */
+    fun useAccount(origin: String = this.origin) {
+        retireAccount()
+        val endpoint = requireNotNull(transport).endpoint.toString()
+        chatStore.transportDao().insertServer(
+            ServerEntity(
+                origin = origin, enrollmentMode = ServerEnrollmentMode.Public, enrollmentState = ServerState.Active,
+                credentialRef = "server-" + java.util.UUID.randomUUID(), nodeEndpoint = endpoint,
+                defaultEndpoint = endpoint, activeKey = "active", createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
+            ),
+        )
+    }
+
+    fun retireAccount() {
+        val dao = chatStore.transportDao()
+        dao.activeServer()?.let {
+            dao.updateServer(it.copy(activeKey = null, enrollmentState = ServerState.Retired, retiredAtMs = 1))
+        }
+    }
+
     override fun close() = fixture.close()
 }
 
@@ -180,3 +203,4 @@ internal fun PairingResult.rejected() = (this as PairingResult.Rejected).error
 
 internal fun pairingText(bytes: PairingBytes): String = String(bytes.copyBytes(), Charsets.UTF_8)
 internal fun pairingBytes(text: String) = PairingBytes(text.toByteArray(Charsets.UTF_8))
+

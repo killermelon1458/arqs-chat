@@ -52,6 +52,7 @@ import us.voidpoint.arqs.chat.runtime.platform.RuntimeTiming
 import us.voidpoint.arqs.chat.runtime.platform.harness.FakeScheduler
 import us.voidpoint.arqs.chat.runtime.platform.harness.FakeSink
 import us.voidpoint.arqs.chat.runtime.platform.harness.Network
+import us.voidpoint.arqs.chat.runtime.pairing.FakeRelay
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
@@ -69,8 +70,10 @@ private const val API_KEY = "secret-api-key"
 
 /** One installation running the production engine over a real database and E2EE engine. */
 private class Device(private val network: Network) : AutoCloseable {
-    private var client = network.links.Client()
+    private val clients = HashMap<UUID, FakeRelay.Client>()
+    private var client = newClient()
     private val endpoint get() = client.endpoint
+    private fun newClient() = network.links.Client().also { clients[it.endpoint] = it }
 
     /** Runs once, while a new server credential is being stored. */
     var onStore: (() -> Unit)? = null
@@ -82,7 +85,7 @@ private class Device(private val network: Network) : AutoCloseable {
     fun damagePairings() = chatStore.supportDatabase().execSQL("UPDATE pairing_session SET protectedPayload = zeroblob(64)")
 
     /** A new enrollment gets a new endpoint from the server. */
-    fun newServerAccount() { client = network.links.Client() }
+    fun newServerAccount() { client = newClient() }
     private val fixture = StorageTestFixture()
     private val protector = GcmTestProtector()
     private val pairingClock = FakePairingClock(System.currentTimeMillis())
@@ -120,7 +123,8 @@ private class Device(private val network: Network) : AutoCloseable {
     var enrollDetail: String? = null
     val connection = MutableStateFlow<ConnectionFault?>(null)
 
-    private val transport: TransportPort = object : TransportPort {
+    private fun transport(client: FakeRelay.Client): TransportPort = object : TransportPort {
+        private val endpoint = client.endpoint
         override suspend fun requestLink(endpoint: UUID) = client.requestLink(endpoint)
         override suspend fun redeemLink(code: String, endpoint: UUID) = client.redeemLink(code, endpoint)
         override suspend fun listLinks() =
@@ -175,7 +179,7 @@ private class Device(private val network: Network) : AutoCloseable {
         val dependencies = RuntimeDependencies(
             chat = chat, e2ee = e2ee, keyProtector = protector, sessionKeyProtector = protector, credentials = vault, notifications = sink,
             notificationMarks = marks, retries = retries, scheduler = scheduler,
-            picturesDirectory = pictures, transports = { transport }, pairingClock = pairingClock,
+            picturesDirectory = pictures, transports = { transport(clients.getValue(it.defaultEndpointId)) }, pairingClock = pairingClock,
             io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 20, pollBackoffMaxMs = 100, drainFloorMs = 20, linkConfirmMs = 50),
         )
@@ -215,6 +219,15 @@ private class Device(private val network: Network) : AutoCloseable {
             "AND state NOT IN ('Sent', 'Terminal'))",
         emptyArray<Any>(),
     ).use { it.moveToFirst(); it.getInt(0) }
+
+    /** Links the server holds that were made by or to any account this device has had. */
+    fun serverLinks() = network.links.links.filter { it.from in clients || it.to in clients }
+
+    fun routeRows(linkId: UUID): Int = chatStore.supportDatabase()
+        .query("SELECT COUNT(*) FROM route WHERE linkId = ?", arrayOf<Any>(linkId.toString()))
+        .use { it.moveToFirst(); it.getInt(0) }
+
+    fun movePairingClock(millis: Long) { pairingClock.nowMillis += millis }
 
     /** The pairing clock stands still; real time passes between a disable and a new pairing. */
     fun catchUp() { pairingClock.nowMillis = System.currentTimeMillis() }
@@ -439,6 +452,33 @@ class RoomChatEngineTest {
         alice.engine.submit(Command.RetryPairingRoute(invitation))
 
         assertEquals(null, alice.onListLinks)
+        assertTrue(alice.pairing(invitation).route != Route.Active)
+    }
+
+    /**
+     * The server is changed while maintenance waits for an earlier list, with the clock behind the
+     * second pairing's start, so that giving up its route by time misses it.
+     */
+    @Test fun aServerChangedBeforeAWaitingPairingIsRetriedLeavesNothingOnTheOldServer() = runBlocking<Unit> {
+        val (alice, _) = connected()
+        alice.engine.setForeground(false)
+        val carol = device()
+        carol.setUp("Carol")
+        alice.movePairingClock(10_000)
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val scanned = carol.engine.importPairing(alice.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
+        carol.approve(scanned)
+        val response = carol.engine.exportPairing(scanned).ok()
+        carol.engine.submit(Command.RetryPairingRoute(scanned)).ok()
+        val carols = carol.serverLinks().single()
+        alice.engine.importPairing(response, PairingSource.Camera).ok()
+        alice.movePairingClock(-10_000)
+        alice.onListLinks = { runBlocking { alice.switchServer() } }
+
+        alice.approve(invitation)
+        alice.engine.setForeground(true)
+
+        await { alice.onListLinks == null && carols !in alice.serverLinks() }
         assertTrue(alice.pairing(invitation).route != Route.Active)
     }
 
