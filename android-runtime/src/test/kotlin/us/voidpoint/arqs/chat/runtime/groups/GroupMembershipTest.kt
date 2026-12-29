@@ -358,6 +358,75 @@ class GroupMembershipTest {
         assertEquals(GroupState.Waiting, a.state())
     }
 
+    @Test
+    fun trustMustStillHoldWhenTheLastAnswerArrives() = runBlocking {
+        val (a, b, c) = three()
+        a.create(b, c)
+        settle()
+        assertAccepted(b.accept())
+        settle()
+        val dao = a.chat.installationDao()
+        val contact = dao.contact(a.contactId(b))!!
+        dao.updateContact(contact.copy(trust = us.voidpoint.arqs.chat.runtime.storage.Trust.ReplacementRequired))
+        assertAccepted(c.accept())
+        settle()
+        assertEquals(GroupState.Waiting, a.state())
+        assertEquals(GroupState.Active, c.state())
+
+        dao.updateContact(contact)
+        settle()
+        assertEquals(GroupState.Active, a.state())
+    }
+
+    @Test
+    fun privateNicknamesAreNeverSentAndANameIsChangedOnlyHere() = runBlocking {
+        val a = node()
+        val b = node()
+        val c = node()
+        connect(a, b)
+        connect(a, c)
+        settle()
+        val dao = a.chat.installationDao()
+        dao.updateContact(dao.contact(a.contactId(c))!!.copy(nickname = "my private name for them"))
+        a.create(b, c, name = "  Week\u202Eend ")
+        settle()
+        assertEquals("Weekend", b.view().title)
+        assertEquals("Peer name", b.view().members.single { it.fingerprint == c.identity }.invitedName)
+        assertTrue(b.chat.groupDao().members(b.chat.groupDao().groups(b.identity).single().groupId)
+            .none { it.invitedName == "my private name for them" })
+
+        val sent = a.submitted.size + b.submitted.size
+        assertAccepted(b.runtime.groupChats.rename(b.identity, b.conversation(), "Mine"))
+        settle()
+        assertEquals("Mine", b.view().title)
+        assertEquals("Weekend", a.view().title)
+        assertEquals(sent, a.submitted.size + b.submitted.size)
+        assertAccepted(b.runtime.groupChats.rename(b.identity, b.conversation(), " "))
+        assertEquals("Weekend", b.view().title)
+    }
+
+    @Test
+    fun aRetrySendsAgainOnlyWhatWasNotAcknowledged() = runBlocking {
+        val (a, b, c) = three()
+        a.create(b, c)
+        a.runtime.sync()
+        assertTrue(take(a, b).isNotEmpty())
+        c.runtime.sync()
+        a.runtime.sync()
+        assertEquals(listOf(b.identity), a.unacknowledged().map { it.recipientIdentityId })
+
+        a.now += 2 * 60_000
+        val toB = a.submitted.count { it.to == b.endpoint }
+        val toC = a.submitted.count { it.to == c.endpoint }
+        assertAccepted(a.runtime.groupChats.retry(a.identity, a.conversation()))
+        a.runtime.sync()
+        assertEquals(toB + 1, a.submitted.count { it.to == b.endpoint })
+        assertEquals(toC, a.submitted.count { it.to == c.endpoint })
+        settle()
+        assertEquals(GroupState.Invited, b.state())
+        assertTrue(a.unacknowledged().isEmpty())
+    }
+
     // Events that a well-behaved build would not send.
 
     private val codec = createChatCodec()

@@ -58,6 +58,8 @@ import us.voidpoint.arqs.chat.runtime.security.ChatE2eeSecurityStore
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.IdentityStatus as StoredIdentity
 import us.voidpoint.arqs.chat.runtime.storage.ServerState
+import us.voidpoint.arqs.chat.contract.GroupSupport
+import us.voidpoint.arqs.chat.contract.GroupState
 import us.voidpoint.arqs.chat.runtime.storage.StorageTestFixture
 import us.voidpoint.arqs.chat.runtime.transport.ConnectionFault
 import us.voidpoint.arqs.chat.runtime.transport.EnrollmentOutcome
@@ -69,7 +71,7 @@ import us.voidpoint.arqs.e2ee.E2eeClock
 private const val API_KEY = "secret-api-key"
 
 /** One installation running the production engine over a real database and E2EE engine. */
-private class Device(private val network: Network) : AutoCloseable {
+private class Device(private val network: Network, private val groups: Boolean = false) : AutoCloseable {
     private val clients = HashMap<UUID, FakeRelay.Client>()
     private var client = newClient()
     private val endpoint get() = client.endpoint
@@ -180,7 +182,7 @@ private class Device(private val network: Network) : AutoCloseable {
             chat = chat, e2ee = e2ee, keyProtector = protector, sessionKeyProtector = protector, credentials = vault, notifications = sink,
             notificationMarks = marks, retries = retries, scheduler = scheduler,
             picturesDirectory = pictures, transports = { transport(clients.getValue(it.defaultEndpointId)) }, pairingClock = pairingClock,
-            io = Dispatchers.Default,
+            io = Dispatchers.Default, groups = groups,
             timing = RuntimeTiming(pollFloorMs = 20, pollBackoffMaxMs = 100, drainFloorMs = 20, linkConfirmMs = 50),
         )
         engine = RoomChatEngine(
@@ -349,6 +351,66 @@ class RoomChatEngineTest {
         alice.engine.setForeground(true)
         bob.engine.setForeground(true)
         return alice to bob
+    }
+
+    /** A further pairing of devices that may already have contacts. */
+    private suspend fun pairAlso(inviter: Device, responder: Device) {
+        val inviterContacts = inviter.engine.conversations.value.size
+        val responderContacts = responder.engine.conversations.value.size
+        val invitation = inviter.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val scanned = responder.engine
+            .importPairing(inviter.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
+        responder.engine.submit(Command.ApprovePairing(scanned, responder.pairing(scanned).review!!, null)).ok()
+        val response = responder.engine.exportPairing(scanned).ok()
+        responder.engine.submit(Command.RetryPairingRoute(scanned)).ok()
+        inviter.engine.importPairing(response, PairingSource.Camera).ok()
+        inviter.engine.submit(Command.ApprovePairing(invitation, inviter.pairing(invitation).review!!, null)).ok()
+        inviter.engine.submit(Command.RetryPairingRoute(invitation)).ok()
+        for ((device, before) in listOf(inviter to inviterContacts, responder to responderContacts)) {
+            await {
+                device.engine.conversations.value.let { list ->
+                    list.size == before + 1 && list.all { it.route == Route.Active }
+                }
+            }
+        }
+    }
+
+    @Test fun aGroupIsCreatedAndJoinedThroughTheEngine() = runBlocking<Unit> {
+        val three = listOf("Alice", "Bob", "Carol").map { name ->
+            Device(network, groups = true).also { devices += it; it.setUp(name) }
+        }
+        val (alice, bob, carol) = three
+        pairAlso(alice, bob)
+        pairAlso(alice, carol)
+        pairAlso(bob, carol)
+        three.forEach { it.engine.setForeground(true) }
+        assertTrue(alice.engine.groupsAvailable)
+        await { alice.engine.conversations.value.all { it.groupSupport == GroupSupport.Yes } }
+
+        val members = alice.engine.conversations.value.map { it.contact }
+        val conversation = alice.engine.submit(Command.CreateGroup(UUID.randomUUID(), members, "Trip")).ok()
+        await { alice.engine.groups.value.singleOrNull()?.conversation == conversation }
+        for (invitee in listOf(bob, carol)) {
+            await { invitee.engine.groups.value.singleOrNull()?.canAccept == true }
+            assertEquals("Trip", invitee.engine.groups.value.single().title)
+            invitee.engine.submit(Command.AcceptGroup(invitee.engine.groups.value.single().conversation)).ok()
+        }
+        for (device in three) await { device.engine.groups.value.single().state == GroupState.Active }
+        assertEquals(
+            ErrorCode.Unsupported,
+            alice.engine.submit(Command.LeaveGroup(conversation)).code(),
+        )
+        assertEquals("no direct message came of it", listOf(null, null), alice.engine.conversations.value.map { it.preview })
+    }
+
+    @Test fun aBuildWithoutGroupsRefusesThem() = runBlocking<Unit> {
+        val alice = device()
+        alice.setUp("Alice")
+        assertFalse(alice.engine.groupsAvailable)
+        assertEquals(
+            ErrorCode.Unsupported,
+            alice.engine.submit(Command.CreateGroup(UUID.randomUUID(), emptyList(), null)).code(),
+        )
     }
 
     @Test fun turningPrivacySwitchesOffAlsoCoversWhatIsAlreadyWaiting() = runBlocking<Unit> {

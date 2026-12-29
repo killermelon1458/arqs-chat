@@ -399,7 +399,9 @@ class GroupCoordinator(
                 if (now >= early.expiresAtMs) dao.save(early.copy(payload = null))
             }
             for (owed in dao.pendingOutbound(local)) {
-                if (now - owed.createdAtMs >= GroupLimits.OUTBOUND_MS) drop(owed)
+                // An acknowledgement is asked for again long after it was first owed.
+                val since = if (owed.kind == GroupOutboundKind.Ack) owed.updatedAtMs else owed.createdAtMs
+                if (now - since >= GroupLimits.OUTBOUND_MS) drop(owed)
             }
         }
     }
