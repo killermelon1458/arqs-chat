@@ -2,6 +2,16 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.24.0 (2026-12-29)
+
+Test build with group chats on (`-Pgroups`). Ordinary builds leave them off until the security review passes.
+
+- Group chats, text only, 3 to 16 people who are all paired with each other. Create one from "New chat"; everyone accepts before anyone can write. Nobody can be added later.
+- Delivery and read status for each member, replies, search, mute, leave. A finished group can be deleted from the list.
+- Blocking or removing someone also makes you leave the groups you share; you are warned first.
+- Swiping the app away from the recent apps now stops playback.
+- The database is upgraded on the first start; an older version cannot be installed over this one.
+
 ## 0.23.0 (2026-12-29, `fca2248`)
 
 - Videos and audio remember where you stopped, also after a restart. "Start over" goes back to the beginning, and a finished one starts over by itself.

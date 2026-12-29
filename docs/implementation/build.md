@@ -81,6 +81,10 @@ ARQS_NETQ_INVENTORY="$HOME/logs/arqs-chat/NETQ/cleanup-inventory.json" \
 
 Serialize this substantial Gradle run with PAIR builds. Record actual observed results, unknowns, cleanup confirmation and test level; never record credentials, raw pairing codes, packet bodies or unrelated server data. Device availability remains separate and follows Android coordination rules.
 
+## Group chats
+
+Off unless `-Pgroups` is given (`BuildConfig.GROUPS`), until their security review passes. A test build with them: `./gradlew -Pgroups -ParqsMaven="$CHAT_MAVEN" :app:assembleDebug`. `GroupDeviceTest` needs that build; it does nothing without `-e groupStep`.
+
 ## Device smoke test
 
 Owner authorization and the permitted device actions are in the current coordination assignment. Debug and test APKs are signed with the development key described below. Build with `:android-runtime:assembleDebugAndroidTest`, name the serial on every `adb` call, install with `--user 0`, then run:
