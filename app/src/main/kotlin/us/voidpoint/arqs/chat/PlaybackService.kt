@@ -41,12 +41,15 @@ class PlaybackService : Service() {
     private fun foreground(playback: Playback) {
         createChannel(this)
         // Refused from some background states; the notification is then only updated.
-        runCatching {
+        val started = runCatching {
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(NOTIFICATION, notification(this, playback), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else {
                 startForeground(NOTIFICATION, notification(this, playback))
             }
+        }
+        if (started.isFailure) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(this, playback))
         }
     }
 
@@ -84,6 +87,7 @@ class PlaybackService : Service() {
                 playback.view.wanted -> try {
                     context.startForegroundService(Intent(context, PlaybackService::class.java))
                 } catch (_: RuntimeException) {
+                    if (shown) manager.notify(NOTIFICATION, notification(context, playback))
                 }
                 shown -> manager.notify(NOTIFICATION, notification(context, playback))
             }

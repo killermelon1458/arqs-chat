@@ -19,6 +19,10 @@ data class Clip(
      * removes. The other side chooses its message IDs, so an ID alone does not name a message.
      */
     val key: String get() = "${conversation.value}/$order/$direction/${message.value}"
+
+    /** The same message, also after its chat was renamed. */
+    override fun equals(other: Any?) = other is Clip && other.key == key
+    override fun hashCode() = key.hashCode()
 }
 
 /** Below this a clip simply starts again. */

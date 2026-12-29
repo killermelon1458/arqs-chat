@@ -74,6 +74,7 @@ class Playback private constructor(private val app: Context) {
             if (field == value) return
             field = value
             report()
+            PlaybackService.update(app, this)
         }
 
     fun keepInBackground(on: Boolean) {
@@ -132,8 +133,10 @@ class Playback private constructor(private val app: Context) {
     fun stop() {
         save()
         main.removeCallbacks(tick)
-        player?.release()
+        // Cleared first, so that nothing the old player still reports counts.
+        val old = player
         player = null
+        old?.release()
         session?.release()
         session = null
         current = null

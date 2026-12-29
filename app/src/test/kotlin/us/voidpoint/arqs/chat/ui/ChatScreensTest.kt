@@ -273,4 +273,33 @@ class ChatScreensTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Photo to send").fetchSemanticsNodes().isNotEmpty() }
         shot("composer-dark")
     }
+
+    @Test
+    fun anAudioMessageHasItsPlayerInTheBubble() {
+        var position by mutableStateOf(0L)
+        var pressed = 0
+        var restarted = 0
+        compose.setContent {
+            MaterialTheme {
+                MessageBubble(
+                    message("song.mp3", false, Attachment("song.mp3", "audio/mpeg", 2048, true)),
+                    highlighted = false, sendAllowed = true, onRetry = {}, onRepair = {}, onJump = {}, onMenu = {},
+                    audio = {
+                        AudioControls(
+                            playing = false, position = position, duration = 95_000, failed = false,
+                            onPlayPause = { pressed++ }, onSeek = {}, onStartOver = { restarted++ },
+                        )
+                    },
+                )
+            }
+        }
+        compose.onNodeWithText("0:00 / 1:35").assertIsDisplayed()
+        compose.onNodeWithText("Start over").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Position in audio").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play").performClick()
+        position = 42_000
+        compose.onNodeWithText("0:42 / 1:35").assertIsDisplayed()
+        compose.onNodeWithText("Start over").performClick()
+        assertEquals(1 to 1, pressed to restarted)
+    }
 }

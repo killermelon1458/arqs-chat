@@ -66,7 +66,6 @@ fun VideoViewer(
     }
     val chat = model.engine.conversations.value.find { it.id == conversation }?.title.orEmpty()
     val clip = Clip(conversation, message.id, message.direction, message.order, attachment.name, chat, video = true)
-        .let { made -> playback.current?.takeIf { it.key == made.key } ?: made }
     Window(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var shown by rememberSaveable { mutableStateOf(true) }
         // Only the first opening starts by itself.
@@ -97,10 +96,8 @@ fun VideoViewer(
         }
         val source = file
         LaunchedEffect(started, source, loaded) {
-            if (started && source != null && !loaded) {
-                playback.load(clip, source, autoplay)
-                autoplay = false
-            }
+            if (loaded) autoplay = false
+            else if (started && source != null) playback.load(clip, source, autoplay)
         }
         // Every press of a control starts the time again.
         LaunchedEffect(shown, held, exploring, shows.playing) {
