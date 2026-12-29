@@ -423,3 +423,13 @@ Branch: `task/GROUPS`, after stage 3. Not reviewed, not merged, no APK. Groups a
 - Showing whether a "leave" or "cancel" notice has reached the others.
 
 **Limitations.** Only Robolectric tests with a simulated relay. Nothing was run between real devices.
+
+### Stage 5: screens and device testing (2026-12-29)
+
+Branch: `task/GROUPS`. Not reviewed, not merged. Groups are on only in a build made with `-Pgroups` (see the build instructions).
+
+**Added.** Group screens (new group, chat, details), group rows in the chat list and in search, warnings before block or removal, notifications for invitations and group messages, deleting a finished group from the list, and stopping playback when the app is swiped away.
+
+**Real devices (Galaxy S7, Android 8; Tab S6, Android 12; Galaxy S21, Android 14), each paired with the other two.** Group creation, acceptance by both invitees, activation, messages from all three, a reply, delivery and read status per member, a message to a member whose app was not running, leaving, and messages afterwards. All passed. The playback tests, including swipe-away while playing and while paused, passed on all three. Test contacts and groups were removed; the tablet kept its one earlier contact.
+
+**Not tested on devices.** The screens were exercised only by the Robolectric tests; the device steps drive the engine. More than three members, block or removal inside a group, and identity replacement are covered only by the simulated relay.
