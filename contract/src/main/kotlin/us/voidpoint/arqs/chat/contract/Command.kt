@@ -86,8 +86,8 @@ sealed interface Command<T> {
     data class RetryCleanup(val contact: ContactId) : Command<OperationId>
     /** The user has checked the phone's date and time after [ErrorCode.ClockChanged]. */
     data object ConfirmClock : Command<Unit>
-    /** The user has seen [shown] of [Diagnostics.lostMessages]; any lost since stay reported. */
-    data class AcknowledgeLostMessages(val shown: Int) : Command<Unit>
+    /** The user has seen the losses up to [Diagnostics.lossMark]; any lost since stay reported. */
+    data class AcknowledgeLostMessages(val mark: Long) : Command<Unit>
     /** Tries again to complete an incomplete pairing from its recorded approval. */
     data class FinishIncompletePairing(val id: String) : Command<Unit>
     /** Ends the trust of an incomplete pairing; [fingerprint] is the one the user was shown. */

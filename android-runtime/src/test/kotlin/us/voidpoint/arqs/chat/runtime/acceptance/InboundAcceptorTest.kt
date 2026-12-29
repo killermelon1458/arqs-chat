@@ -963,7 +963,8 @@ class InboundAcceptorTest {
         val (rel, _) = respond(alice, bob)
         assertEquals(held, alice.accept(bob.seal(rel, text(UUID.randomUUID()))))
         clock.elapsedMs = day
-        assertEquals(DeferredStatus(expired = 1), alice.acceptor.deferredStatus())
+        val first = alice.acceptor.deferredStatus()
+        assertEquals(DeferredStatus(expired = 1), first)
         // A second is lost after the first was shown and before Dismiss is handled.
         val carol = Party()
         val (other, _) = respond(alice, carol)
@@ -971,11 +972,33 @@ class InboundAcceptorTest {
         clock.elapsedMs = 2 * day
         assertEquals(DeferredStatus(expired = 2), alice.acceptor.deferredStatus())
 
-        alice.acceptor.acknowledgeDeferredLosses(1)
+        alice.acceptor.acknowledgeDeferredLosses(first.mark)
 
+        val second = alice.acceptor.deferredStatus()
+        assertEquals(DeferredStatus(expired = 1), second)
+        // Dismissing the first warning again changes nothing.
+        alice.acceptor.acknowledgeDeferredLosses(first.mark)
         assertEquals(DeferredStatus(expired = 1), alice.acceptor.deferredStatus())
-        alice.acceptor.acknowledgeDeferredLosses(1)
+        alice.acceptor.acknowledgeDeferredLosses(second.mark)
         assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
+    }
+
+    /** Codex's case for finding 6: the shown and the current counts match but name other losses. */
+    @Test
+    fun anOldDismissalDoesNotClearALossThatReplacedTheShownOne() {
+        val store = Party().store
+        var now = 10_000L
+        val ledger = DeferredLedger(store) { now }
+        ledger.refused("a".repeat(64))
+        val shown = ledger.status()
+        ledger.consumed("a".repeat(64))
+        // The clock goes back before the next loss.
+        now = 1L
+        ledger.refused("b".repeat(64))
+
+        ledger.acknowledgeLosses(shown.mark)
+
+        assertEquals(DeferredStatus(refused = 1), ledger.status())
     }
 
     private val day = 24L * 3600 * 1000
@@ -1285,7 +1308,8 @@ class InboundAcceptorTest {
         assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
         clock.elapsedMs = 7 * day
         assertEquals(DeferredStatus(), alice.acceptor.deferredStatus())
-        assertEquals(0, alice.store.transportDao().quarantineStats().count)
+        // Only the ledger's counter row is left, which numbers later losses.
+        assertEquals(1, alice.store.transportDao().quarantineStats().count)
     }
 
     @Test

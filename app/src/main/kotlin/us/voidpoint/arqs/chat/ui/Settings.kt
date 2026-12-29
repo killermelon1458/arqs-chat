@@ -178,7 +178,7 @@ fun SettingsScreen(model: AppViewModel) {
             diagnostics.error?.let { Text("Last problem: " + errorText(it) + " (" + it.code.name + ")") }
             if (diagnostics.lostMessages > 0) {
                 Text("Received data lost before it could be read: " + diagnostics.lostMessages)
-                TextButton(onClick = { model.submit(Command.AcknowledgeLostMessages(diagnostics.lostMessages)) }) { Label("Dismiss loss record") }
+                TextButton(onClick = { model.submit(Command.AcknowledgeLostMessages(diagnostics.lossMark)) }) { Label("Dismiss loss record") }
             }
             if (diagnostics.waitingMessages > 0) {
                 Text("Received data waiting for a pairing to finish: " + diagnostics.waitingMessages)

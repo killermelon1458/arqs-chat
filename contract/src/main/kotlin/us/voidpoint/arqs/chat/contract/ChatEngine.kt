@@ -345,6 +345,7 @@ data class Diagnostics(
     val error: ChatError?,
     /** Received data that was dropped unread and not yet acknowledged. It names no sender. */
     val lostMessages: Int = 0,
+    val lossMark: Long = 0,
     /** Received data kept until its pairing or contact is complete. */
     val waitingMessages: Int = 0,
     val unreadablePairings: List<UnreadablePairing> = emptyList(),

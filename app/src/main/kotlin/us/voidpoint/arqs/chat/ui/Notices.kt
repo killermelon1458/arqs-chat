@@ -33,7 +33,7 @@ fun Notices(model: AppViewModel) {
             "Some received data could not be delivered and was lost (${diagnostics.lostMessages}). " +
                 "Ask your contacts to send again if something is missing.",
             "Dismiss",
-        ) { model.submit(Command.AcknowledgeLostMessages(diagnostics.lostMessages)) }
+        ) { model.submit(Command.AcknowledgeLostMessages(diagnostics.lossMark)) }
     }
     diagnostics.limits.refusedPacketKib?.let { Notice(refusedPacketText(it), null) {} }
     if (lost.isNotEmpty()) {

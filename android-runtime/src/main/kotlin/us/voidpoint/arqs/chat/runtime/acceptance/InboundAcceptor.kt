@@ -327,14 +327,12 @@ class InboundAcceptor(
             // Expired entries stay counted as pending until a later pass records them.
         }
         val status = ledger.status()
-        return status.copy(pending = status.pending + held.digests().count { !held.isAccepted(it) })
+        return status.alsoPending(held.digests().count { !held.isAccepted(it) })
     }
 
-    /** Clears the [shown] oldest losses, once the user has seen that many. Later ones stay reported. */
-    @Synchronized
-    fun acknowledgeDeferredLosses(shown: Int = Int.MAX_VALUE) {
-        ledger.acknowledgeLosses(shown)
-        reconcileQuietly()
+    /** Clears the losses that were shown, named by [DeferredStatus.mark]. Later ones stay reported. */
+    fun acknowledgeDeferredLosses(through: Long = Long.MAX_VALUE) {
+        ledger.acknowledgeLosses(through)
     }
 
     /** Metadata upkeep must not stop a pass or a status query; the next successful one catches up. */

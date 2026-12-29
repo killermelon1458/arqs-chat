@@ -100,6 +100,7 @@ private data class Local(
     val awaitingRoute: Set<String> = emptySet(),
     val recovery: PairingRecovery? = null,
     val lost: Int = 0,
+    val lossMark: Long = 0,
     val waiting: Int = 0,
     val lostKeys: Set<String> = emptySet(),
     val incomplete: List<IncompletePairing> = emptyList(),
@@ -746,7 +747,7 @@ class RoomChatEngine(
                 result
             }
             is Command.AcknowledgeLostMessages -> {
-                runtime.acknowledgeDeferredLosses(command.shown)
+                runtime.acknowledgeDeferredLosses(command.mark)
                 refreshLosses()
                 done()
             }
@@ -1301,7 +1302,7 @@ class RoomChatEngine(
     private fun refreshLosses() {
         if (chat.installation()?.identityStatus != StoredIdentity.Available) return
         val status = runtime.deferredStatus() ?: return
-        local.update { it.copy(lost = status.expired + status.refused, waiting = status.pending) }
+        local.update { it.copy(lost = status.expired + status.refused, lossMark = status.mark, waiting = status.pending) }
     }
 
     // Snapshots
@@ -1340,7 +1341,7 @@ class RoomChatEngine(
             enrollment = enrollment,
             lastActivity = summaries.mapNotNull { it.updatedAt }.maxOrNull(),
             error = state.enrollmentError,
-            lostMessages = state.lost,
+            lostMessages = state.lost, lossMark = state.lossMark,
             waitingMessages = state.waiting,
             unreadablePairings = state.recovery?.unreadable.orEmpty().map {
                 UnreadablePairing(

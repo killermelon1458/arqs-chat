@@ -417,6 +417,34 @@ class GroupMessagingTest {
     }
 
     @Test
+    fun oneOfFourLeavesAndTheOtherThreeKeepSendingToEachOther() = runBlocking {
+        val (a, b, c) = paired()
+        val d = node()
+        listOf(a, b, c).forEach { connect(it, d) }
+        settle()
+        val members = listOf(a.contactId(b), a.contactId(c), a.contactId(d))
+        a.runtime.groupChats.create(a.identity, UUID.randomUUID(), members, "Four")
+        settle()
+        listOf(b, c, d).forEach { it.accept() }
+        settle(6)
+        assertTrue(nodes.all { it.view().state == GroupState.Active })
+        d.runtime.groupChats.leave(d.identity, d.conversation())
+        settle()
+        val toD = listOf(a, b, c).map { sent(it, d) }
+        for ((writer, text) in listOf(a to "one", b to "two", c to "three")) {
+            writer.say(text)
+            settle()
+        }
+        listOf(a, b, c).forEach {
+            assertEquals(setOf("one", "two", "three"), it.texts().toSet())
+            assertEquals(listOf(d.identity), it.lines())
+            assertEquals(Evidence.PeerAccepted, it.history().last { row -> row.direction == Direction.Outgoing }.evidence)
+        }
+        assertEquals("nothing more goes to who left", toD, listOf(a, b, c).map { sent(it, d) })
+        assertTrue(d.texts().isEmpty())
+    }
+
+    @Test
     fun aTextOnItsWayWhenItsSenderLeftIsShownWithoutAReceipt() = runBlocking {
         val (a, b, c) = active()
         c.say("bye")
@@ -537,4 +565,57 @@ class GroupMessagingTest {
         assertEquals(listOf("mine"), b.texts())
         assertEquals(GroupState.Active, c.view().state)
     }
+
+    @Test
+    fun anInvitationAndAGroupMessageAreAnnouncedOnceAndNotWhenMuted() = runBlocking {
+        val (a, b, c) = paired()
+        a.runtime.groupChats.create(a.identity, UUID.randomUUID(), listOf(a.contactId(b), a.contactId(c)), "Trip")
+        settle()
+        b.runtime.notifications.publish()
+        b.runtime.notifications.publish()
+        val invitation = b.sink.posted.filter { it.conversationId == b.conversation() }
+        assertEquals(listOf("Group invitation"), invitation.map { it.text }.distinct())
+        assertEquals("once", 1, invitation.size)
+        b.accept()
+        c.accept()
+        settle()
+
+        b.sink.posted.clear()
+        a.say("hello")
+        settle()
+        b.runtime.notifications.publish()
+        val posted = b.sink.posted.single { it.conversationId == b.conversation() }
+        assertEquals("Trip", posted.title)
+        assertTrue(posted.text!!, posted.text!!.endsWith(": hello"))
+
+        c.runtime.groupChats.messages.setMuted(c.identity, c.conversation(), true)
+        c.sink.posted.clear()
+        c.runtime.groupChats.leave(c.identity, c.conversation())
+        b.sink.posted.clear()
+        settle()
+        b.runtime.notifications.publish()
+        assertTrue("a member leaving is not announced", b.sink.posted.none { it.text?.contains("left") == true })
+    }
+
+    @Test
+    fun onlyAFinishedGroupCanBeDeletedAndItDoesNotComeBack() = runBlocking {
+        val (a, b, c) = active()
+        a.say("kept until deleted")
+        settle()
+        assertRefused(ErrorCode.Invalid, b.runtime.groupChats.messages.deleteGroup(b.identity, b.conversation()))
+        val conversation = b.conversation()
+        b.runtime.groupChats.leave(b.identity, conversation)
+        assertTrue(b.runtime.groupChats.messages.deleteGroup(b.identity, conversation) is Admission.Accepted)
+        assertTrue(b.runtime.groupChats.views(b.identity).isEmpty())
+        assertTrue(b.chat.messageDao().history(conversation).isEmpty())
+        b.restart()
+        settle()
+        c.say("after")
+        settle()
+        assertTrue(b.runtime.groupChats.views(b.identity).isEmpty())
+        assertTrue(b.chat.messageDao().history(conversation).isEmpty())
+        assertEquals(GroupState.Left, storedState(b))
+    }
+
+    private fun storedState(node: Node) = GroupState.valueOf(node.chat.groupDao().groups(node.identity).single().state.name)
 }

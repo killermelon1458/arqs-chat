@@ -856,7 +856,7 @@ class RoomChatEngineTest {
         await { alice.engine.diagnostics.value.lostMessages == 1 }
         alice.restart()
         assertEquals(1, alice.engine.diagnostics.value.lostMessages)
-        alice.engine.submit(Command.AcknowledgeLostMessages(alice.engine.diagnostics.value.lostMessages)).ok()
+        alice.engine.submit(Command.AcknowledgeLostMessages(alice.engine.diagnostics.value.lossMark)).ok()
         await { alice.engine.diagnostics.value.lostMessages == 0 }
     }
 
