@@ -5,6 +5,7 @@ import us.voidpoint.arqs.chat.ui.logic.asksForMobileData
 import android.net.ConnectivityManager
 import android.content.Context
 import androidx.compose.runtime.LaunchedEffect
+import us.voidpoint.arqs.chat.Playback
 import us.voidpoint.arqs.chat.TransferService
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -108,6 +109,12 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 jumpTo = null
             }
         }
+    }
+    val playback = remember(context) { Playback.of(context) }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(screen.id) {
+        // Leaving the chat leaves its audio player; an activity that is destroyed does not.
+        onDispose { if (owner.lifecycle.currentState != Lifecycle.State.DESTROYED) playback.left(screen.id) }
     }
     FollowNewest(list, shown.messages)
     MarkVisible(model, screen.id, list, shown.messages)
@@ -221,6 +228,14 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     onMenu = { held = key to it },
                                     photo = rememberPhoto(model, screen.id, message),
                                     video = rememberVideo(model, screen.id, message),
+                                    audio = if (!canPlayAudio(message)) null else message.attachment?.let { file ->
+                                        val clip = Clip(
+                                            screen.id, message.id, message.direction, message.order,
+                                            file.name, title, video = false,
+                                        )
+                                        val player: @Composable () -> Unit = { AudioPlayer(model, clip) }
+                                        player
+                                    },
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
                                     onOpenPhoto = { viewing = key },
                                     onDownload = {

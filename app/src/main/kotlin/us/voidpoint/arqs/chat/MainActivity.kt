@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         engine.setForeground(false)
         super.onStop()
+        if (!isChangingConfigurations) Playback.of(this).appHidden()
     }
 
     /** The conversation a notification named, or null. Everything else passed in is dropped. */

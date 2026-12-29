@@ -1,8 +1,5 @@
 package us.voidpoint.arqs.chat.ui
 
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
-import android.net.Uri
 import android.os.Build
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -40,113 +37,14 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.Tracks
-import androidx.media3.common.VideoSize
-import androidx.media3.datasource.FileDataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import java.io.File
 import kotlinx.coroutines.delay
+import us.voidpoint.arqs.chat.Playback
+import us.voidpoint.arqs.chat.PlayerView
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.*
 
-/** What the player shows now. */
-private class Playing {
-    var playing by mutableStateOf(false)
-    var position by mutableLongStateOf(0L)
-    var duration by mutableLongStateOf(0L)
-    var seekable by mutableStateOf(false)
-    var ratio by mutableFloatStateOf(16f / 9f)
-    var failed by mutableStateOf(false)
-    var pictureUnplayable by mutableStateOf(false)
-    var soundUnplayable by mutableStateOf(false)
-}
-
-/**
- * A player that reads this one file and nothing else: a progressive source over a file reader has no
- * way to a network, follows no playlist and loads no subtitles from outside.
- */
-private fun newPlayer(context: android.content.Context, file: File, shows: Playing): ExoPlayer {
-    val player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build()
-    player.setAudioAttributes(
-        AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true,
-    )
-    player.setHandleAudioBecomingNoisy(true)
-    player.trackSelectionParameters =
-        player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-    player.addListener(object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            shows.playing = isPlaying
-        }
-
-        // A call or another app took the sound: stay paused until the user says otherwise.
-        override fun onPlaybackSuppressionReasonChanged(reason: Int) {
-            if (reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) player.pause()
-        }
-
-        override fun onPlayerError(error: PlaybackException) {
-            shows.failed = true
-        }
-
-        override fun onTracksChanged(tracks: Tracks) {
-            fun unplayable(type: Int) = tracks.containsType(type) && !tracks.isTypeSupported(type)
-            shows.pictureUnplayable = unplayable(C.TRACK_TYPE_VIDEO)
-            shows.soundUnplayable = unplayable(C.TRACK_TYPE_AUDIO)
-        }
-
-        override fun onVideoSizeChanged(size: VideoSize) {
-            if (size.width > 0 && size.height > 0) {
-                shows.ratio = size.width * size.pixelWidthHeightRatio / size.height
-            }
-        }
-    })
-    player.setMediaSource(
-        ProgressiveMediaSource.Factory(FileDataSource.Factory())
-            .createMediaSource(MediaItem.fromUri(Uri.fromFile(file))),
-    )
-    return player
-}
-
 private const val CONTROLS_MS = 5_000L
-
-/** A media session for this player alone. [wanted] hears what a button asked for. */
-private fun mediaButtons(context: android.content.Context, player: ExoPlayer, wanted: (Boolean) -> Unit): MediaSession {
-    val session = MediaSession(context, "video")
-    fun report() = session.setPlaybackState(
-        PlaybackState.Builder()
-            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE)
-            .setState(
-                if (player.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-                player.currentPosition, 1f,
-            ).build(),
-    )
-    session.setCallback(object : MediaSession.Callback() {
-        override fun onPlay() {
-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-            wanted(true)
-            player.play()
-        }
-
-        override fun onPause() {
-            wanted(false)
-            player.pause()
-        }
-    })
-    player.addListener(object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            report()
-        }
-    })
-    report()
-    session.isActive = true
-    return session
-}
 
 /** A full screen player. Back closes it, and leaving the screen releases the player. */
 @Composable
@@ -159,18 +57,23 @@ fun VideoViewer(
 ) {
     val attachment = message.attachment ?: return
     val context = LocalContext.current
+    val playback = remember(context) { Playback.of(context) }
     var file by remember { mutableStateOf<File?>(null) }
     var missing by remember { mutableStateOf(false) }
     LaunchedEffect(messageKey(message)) {
         file = model.engine.file(conversation, message.id, message.direction)
         missing = file == null
     }
+    val chat = model.engine.conversations.value.find { it.id == conversation }?.title.orEmpty()
+    val clip = Clip(conversation, message.id, message.direction, message.order, attachment.name, chat, video = true)
+        .let { made -> playback.current?.takeIf { it.key == made.key } ?: made }
     Window(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var shown by rememberSaveable { mutableStateOf(true) }
-        var position by rememberSaveable { mutableLongStateOf(0L) }
-        var wanted by rememberSaveable { mutableStateOf(true) }
-        val shows = remember { Playing() }
-        var player by remember { mutableStateOf<ExoPlayer?>(null) }
+        // Only the first opening starts by itself.
+        var autoplay by rememberSaveable { mutableStateOf(true) }
+        val loaded = playback.current == clip
+        val shows = if (loaded) playback.view else remember { PlayerView() }
+        val player = if (loaded) playback.player else null
         val exploring = rememberTouchExploration()
         val trouble = if (missing) "This file is no longer stored here."
         else videoTrouble(shows.failed, shows.pictureUnplayable, shows.soundUnplayable)
@@ -183,45 +86,20 @@ fun VideoViewer(
         DisposableEffect(owner) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_START) started = true
-                if (event == Lifecycle.Event.ON_STOP) {
-                    // Coming back finds it paused where it was.
-                    wanted = false
-                    started = false
-                }
+                if (event == Lifecycle.Event.ON_STOP) started = false
             }
             owner.lifecycle.addObserver(observer)
-            onDispose { owner.lifecycle.removeObserver(observer) }
-        }
-        val source = file
-        if (started && source != null) {
-            DisposableEffect(source) {
-                val made = runCatching { newPlayer(context.applicationContext, source, shows) }.getOrNull()
-                if (made == null) shows.failed = true
-                made?.seekTo(position)
-                made?.playWhenReady = wanted
-                made?.prepare()
-                player = made
-                // Headphone and Bluetooth buttons reach the player through this while it is open.
-                val session = made?.let { mediaButtons(context, it) { play -> wanted = play } }
-                onDispose {
-                    made?.let {
-                        position = it.currentPosition
-                        wanted = wanted && it.playWhenReady
-                        it.release()
-                    }
-                    session?.release()
-                    player = null
-                    shows.playing = false
-                }
+            // Closing the viewer stops it. An activity that is destroyed does not.
+            onDispose {
+                owner.lifecycle.removeObserver(observer)
+                if (owner.lifecycle.currentState != Lifecycle.State.DESTROYED) playback.close(clip)
             }
         }
-        LaunchedEffect(player) {
-            val current = player ?: return@LaunchedEffect
-            while (true) {
-                shows.position = current.currentPosition
-                shows.duration = current.duration.coerceAtLeast(0)
-                shows.seekable = current.isCurrentMediaItemSeekable
-                delay(250)
+        val source = file
+        LaunchedEffect(started, source, loaded) {
+            if (started && source != null && !loaded) {
+                playback.load(clip, source, autoplay)
+                autoplay = false
             }
         }
         // Every press of a control starts the time again.
@@ -255,7 +133,7 @@ fun VideoViewer(
             if (stored == null || !OpenFileProvider.openElsewhere(context, stored, attachment.name, type)) {
                 model.message = "No app on this device can open that file."
             }
-            player?.pause()
+            playback.pause()
             Unit
         }
         VideoScreen(
@@ -268,16 +146,15 @@ fun VideoViewer(
                 held = it
             },
             onPlayPause = {
-                player?.let {
-                    wanted = !it.playWhenReady || it.playbackState == Player.STATE_ENDED
-                    if (it.playbackState == Player.STATE_ENDED) it.seekTo(0)
-                    it.playWhenReady = wanted
-                }
+                playback.toggle()
                 shown = true
             },
             onSeek = {
-                player?.seekTo(it)
-                shows.position = it
+                playback.seek(it)
+                shown = true
+            },
+            onStartOver = {
+                playback.startOver()
                 shown = true
             },
             onOpenElsewhere = openElsewhere,
@@ -287,6 +164,8 @@ fun VideoViewer(
             val current = player
             if (current != null) {
                 key(current) {
+                    // The player may outlive this view, and must not keep it.
+                    DisposableEffect(Unit) { onDispose { current.clearVideoSurface() } }
                     AndroidView(
                         { SurfaceView(it).also(current::setVideoSurfaceView) },
                         // Unclipped, the surface clears the whole window and the chat shows through.
@@ -327,6 +206,7 @@ fun VideoScreen(
     actions: PhotoActions,
     onClose: () -> Unit,
     onHeld: (Boolean) -> Unit = {},
+    onStartOver: () -> Unit = {},
     picture: @Composable () -> Unit,
 ) {
     val tap by rememberUpdatedState(onTap)
@@ -397,6 +277,9 @@ fun VideoScreen(
                         if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         if (playing) "Pause" else "Play", tint = Color.White,
                     )
+                }
+                IconButton(onClick = onStartOver, Modifier.size(48.dp), enabled = seekable) {
+                    Icon(Icons.Default.Replay, "Start over", tint = Color.White)
                 }
                 val at = dragged?.let { (it * duration).toLong() } ?: position
                 Text(formatDuration(at), color = Color.White, style = MaterialTheme.typography.labelSmall)

@@ -6,12 +6,28 @@ private val VIDEO_ENDINGS = setOf("mp4", "m4v", "mkv", "webm", "3gp", "mov", "av
 
 /** By the type the sender gave or else the name; both are untrusted and only choose what is offered. */
 fun isVideo(name: String, mediaType: String): Boolean = mediaType.startsWith("video/", ignoreCase = true) ||
-    name.substringAfterLast('.', "").lowercase() in VIDEO_ENDINGS
+    !mediaType.startsWith("audio/", ignoreCase = true) && name.substringAfterLast('.', "").lowercase() in VIDEO_ENDINGS
+
+private val AUDIO_ENDINGS = setOf("mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "flac", "amr", "3ga")
+
+fun isAudio(name: String, mediaType: String): Boolean = mediaType.startsWith("audio/", ignoreCase = true) ||
+    !mediaType.startsWith("video/", ignoreCase = true) && name.substringAfterLast('.', "").lowercase() in AUDIO_ENDINGS
 
 /** A video whose whole file is stored here: one that was sent, or one received to the end. */
 fun canPlay(message: Message): Boolean {
     val attachment = message.attachment ?: return false
-    if (!attachment.available || !isVideo(attachment.name, attachment.mediaType)) return false
+    return isVideo(attachment.name, attachment.mediaType) && storedWhole(message)
+}
+
+/** As [canPlay], for the player inside the chat. */
+fun canPlayAudio(message: Message): Boolean {
+    val attachment = message.attachment ?: return false
+    return isAudio(attachment.name, attachment.mediaType) && storedWhole(message)
+}
+
+private fun storedWhole(message: Message): Boolean {
+    val attachment = message.attachment ?: return false
+    if (!attachment.available) return false
     return message.direction == Direction.Outgoing ||
         attachment.transfer.let { it == null || it.phase == TransferPhase.Done }
 }

@@ -100,10 +100,19 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         message = invalid.takeIf { error.code == ErrorCode.Invalid } ?: errorText(error)
     }
 
+    /** Told the clips a deletion removed, by the beginning of their keys. */
+    var onDeleted: (String) -> Unit = {}
+
     fun <T> submit(command: Command<T>, onAccepted: (T) -> Unit = {}) {
         viewModelScope.launch {
+            val deletes = deletedClips(command) { contact ->
+                engine.conversations.value.find { it.contact == contact }?.id
+            }
             when (val result = engine.submit(command)) {
-                is Admission.Accepted -> onAccepted(result.value)
+                is Admission.Accepted -> {
+                    deletes?.let(onDeleted)
+                    onAccepted(result.value)
+                }
                 is Admission.Rejected -> report(result.error)
             }
         }

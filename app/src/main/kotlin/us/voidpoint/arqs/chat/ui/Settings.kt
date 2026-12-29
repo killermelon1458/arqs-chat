@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.BuildConfig
+import us.voidpoint.arqs.chat.Playback
 import us.voidpoint.arqs.chat.TransferLog
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.*
@@ -116,6 +117,14 @@ fun SettingsScreen(model: AppViewModel) {
                 update(preferences.copy(notificationPreviews = it))
             }
             DeliverySettings()
+            Heading("Playback")
+            val playback = remember(context) { Playback.of(context) }
+            SwitchRow("Keep playing in the background", playback.background) { playback.keepInBackground(it) }
+            Note(
+                "Off: video and audio pause when you leave the player. On: they go on, with controls in the " +
+                    "notification and on the lock screen. Names show there only if notifications may show sender " +
+                    "and message.",
+            )
             Heading("Automatic downloads")
             DownloadChoices(diagnostics.downloads) { model.submit(Command.SetDownloadLimits(null, it)) }
 

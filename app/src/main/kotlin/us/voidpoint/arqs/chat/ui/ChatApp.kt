@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import us.voidpoint.arqs.chat.Playback
 import us.voidpoint.arqs.chat.contract.IdentityStatus
 import us.voidpoint.arqs.chat.ui.logic.Screen
 import us.voidpoint.arqs.chat.ui.logic.encode
@@ -23,6 +24,12 @@ import us.voidpoint.arqs.chat.ui.logic.encode
 fun ChatApp(model: AppViewModel) {
     val preferences by model.engine.preferences.collectAsStateWithLifecycle()
     val installation by model.engine.installation.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val playback = remember(context) { Playback.of(context) }
+    SideEffect {
+        playback.showNames = preferences.notificationPreviews
+        model.onDeleted = playback::forget
+    }
     ChatTheme(preferences.appearance, preferences.accent) {
         Surface(Modifier.fillMaxSize()) {
             val avatars = remember(model) { avatarCache { model.engine.avatar(it) } }

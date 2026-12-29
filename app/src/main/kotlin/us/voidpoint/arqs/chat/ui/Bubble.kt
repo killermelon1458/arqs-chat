@@ -111,6 +111,8 @@ fun MessageBubble(
     onSendAgain: () -> Unit = {},
     /** The network changed or the server cannot be reached just now. */
     reconnecting: Boolean = false,
+    /** The player of an audio file that is stored here. */
+    audio: (@Composable () -> Unit)? = null,
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -136,7 +138,7 @@ fun MessageBubble(
             }
             if (!outgoing && picture != PictureSlot.None) beside()
             Box(Modifier.weight(1f, fill = false)) {
-                BubbleBody(message, highlighted, photo, quoted, onJump, onMenu, onOpenPhoto, video)
+                BubbleBody(message, highlighted, photo, quoted, onJump, onMenu, onOpenPhoto, video, audio)
             }
             if (outgoing && picture != PictureSlot.None) beside()
         }
@@ -234,6 +236,7 @@ fun BubbleBody(
     onMenu: ((IntRect) -> Unit)?,
     onOpenPhoto: () -> Unit,
     video: VideoPreview? = null,
+    audio: (@Composable () -> Unit)? = null,
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val haptic = LocalHapticFeedback.current
@@ -323,6 +326,7 @@ fun BubbleBody(
                         Label(formatSize(attachment.size), style = MaterialTheme.typography.labelSmall)
                     }
                 }
+                audio?.invoke()
             } else {
                 MessageText(message, inChat = onMenu != null)
             }

@@ -53,6 +53,16 @@ class VideosTest {
     }
 
     @Test
+    fun audioAndVideoAreToldApart() {
+        assertTrue(canPlayAudio(message(Direction.Incoming, TransferPhase.Done, name = "a.MP3")))
+        assertFalse(canPlayAudio(message(Direction.Incoming, TransferPhase.Active, name = "a.mp3")))
+        assertFalse(canPlayAudio(message(Direction.Incoming, TransferPhase.Done)))
+        assertTrue(isAudio("voice.mp4", "audio/mp4"))
+        assertFalse(isVideo("voice.mp4", "audio/mp4"))
+        assertFalse(isAudio("clip.ogg", "video/ogg"))
+    }
+
+    @Test
     fun lengthsAndTroublesAreSaidPlainly() {
         assertEquals("0:05", formatDuration(5_400))
         assertEquals("1:01:01", formatDuration(3_661_000))
