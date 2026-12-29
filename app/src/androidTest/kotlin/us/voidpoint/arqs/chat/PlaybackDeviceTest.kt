@@ -184,6 +184,8 @@ class PlaybackDeviceTest {
         await("button plays") { playback.view.playing }
 
         // The notification's own buttons.
+        // The notification is redrawn a moment after the player changes.
+        await("offers pause") { notice()?.actions?.any { it.title == "Pause" } == true }
         notice()!!.actions.first { it.title == "Pause" }.actionIntent.send()
         await("notification pauses") { !playback.view.wanted }
         await("offers play") { notice()?.actions?.any { it.title == "Play" } == true }
