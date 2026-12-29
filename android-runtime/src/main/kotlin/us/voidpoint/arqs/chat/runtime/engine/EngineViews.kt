@@ -14,6 +14,7 @@ import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
 import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
 import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
+import us.voidpoint.arqs.chat.runtime.groups.MEMBER_LEFT_CONTENT
 import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
@@ -33,6 +34,9 @@ internal class EngineViews(
     private val chat: ChatStore,
     private val unconfirmed: (conversation: UUID, message: UUID) -> Boolean,
     private val waitsForWifi: (relationship: String, message: String, size: Long) -> Boolean = { _, _, _ -> false },
+    /** The identity whose groups are shown; null in a build without them. */
+    private val groupIdentity: () -> String? = { null },
+    private val groupUnconfirmed: (local: String, message: UUID) -> Boolean = { _, _ -> false },
 ) {
     private val lifecycle = RoomLifecycleStore(chat)
 
@@ -97,8 +101,10 @@ internal class EngineViews(
         val limit = window.limit.coerceIn(1, MAX_PAGE)
         val rows = chat.messageDao().pageBefore(conversation, window.beforeOrder ?: Long.MAX_VALUE, limit + 1)
         val page = rows.take(limit)
+        val group = chat.groupDao().byConversation(conversation)
+        val names = group?.let { memberNames() }
         return MessagePage(
-            page.mapNotNull { message(it) },
+            page.mapNotNull { if (group == null) message(it) else groupMessage(it, checkNotNull(names)) },
             page.lastOrNull()?.localOrder?.takeIf { rows.size > limit },
         )
     }
@@ -111,11 +117,13 @@ internal class EngineViews(
         val pattern = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         val hits = mutableListOf<SearchHit>()
         var rows = 0
+        val groups = groupIdentity()
         chat.supportDatabase().query(
             "SELECT id, conversationId, content FROM message WHERE content LIKE ? ESCAPE '\\' " +
-                "AND conversationId IN (SELECT conversationId FROM contact WHERE retiredAtMs IS NULL) " +
+                "AND (conversationId IN (SELECT conversationId FROM contact WHERE retiredAtMs IS NULL) " +
+                "OR conversationId IN (SELECT conversationId FROM group_chat WHERE localIdentity = ?)) " +
                 "ORDER BY localOrder DESC LIMIT ? OFFSET ?",
-            arrayOf<Any>(pattern, limit + 1, offset),
+            arrayOf<Any>(pattern, groups ?: "", limit + 1, offset),
         ).use {
             while (it.moveToNext()) {
                 if (++rows > limit) break
@@ -146,6 +154,63 @@ internal class EngineViews(
             error = if (status == SendStatus.Failed) failure(row.failureReason) else null,
             attachment = if (row.contentType == FILE_CONTENT) attachment(row) else null,
         )
+    }
+
+    /** Full fingerprint to local label; the rest are shown by a fingerprint prefix. */
+    private fun memberNames(): Map<String, String> {
+        val contacts = chat.installationDao().activeContacts()
+        val labels = labels(contacts)
+        return contacts.mapNotNull { c -> c.activeIdentityId?.let { it to labels.getValue(c.id) } }.toMap()
+    }
+
+    /** A line of a group: its author by fingerprint, and each recipient of an own message. */
+    private fun groupMessage(row: MessageEntity, names: Map<String, String>): Message? {
+        val outgoing = row.direction == StoredDirection.Outgoing
+        val dao = chat.groupDao()
+        if (row.contentType == MEMBER_LEFT_CONTENT) {
+            val id = uuidOrNull(row.messageId) ?: return null
+            return Message(
+                id = MessageId(id), direction = Direction.Incoming, text = "", order = row.localOrder,
+                timestamp = Instant.ofEpochMilli(row.acceptedAtMs), reply = null, evidence = null, sendStatus = null,
+                sender = row.senderIdentityId, notice = MessageNotice.MemberLeft,
+            )
+        }
+        val quotedSender = dao.message(row.senderIdentityId, row.messageId)?.replySender
+        val base = message(row.copy(replyToId = null)) ?: return null
+        val deliveries = if (!outgoing) emptyList() else {
+            dao.deliveries(row.senderIdentityId, row.messageId).map {
+                RecipientDelivery(
+                    member = it.member,
+                    label = names[it.member] ?: it.member.take(8),
+                    evidence = Evidence.valueOf(it.evidence.name),
+                    sendStatus = it.sendStatus?.let { s -> SendStatus.valueOf(s.name) },
+                    leftBeforeArrival = it.gone && it.evidence.name != Evidence.PeerAccepted.name &&
+                        it.evidence.name != Evidence.Read.name,
+                )
+            }
+        }
+        return base.copy(
+            reply = row.replyToId?.let { groupReply(row, quotedSender, it) },
+            sender = row.senderIdentityId,
+            deliveries = deliveries,
+            unconfirmed = outgoing && groupUnconfirmed(row.senderIdentityId, base.id.value),
+        )
+    }
+
+    /** The quoted message of this group by exactly that author. */
+    private fun groupReply(row: MessageEntity, sender: String?, target: String): Reply? {
+        val id = uuidOrNull(target) ?: return null
+        if (sender == null) return Reply(MessageId(id), null, ReplyAvailability.Missing)
+        // Every row of a group is stored under this installation.
+        val local = row.recipientIdentityId
+        val quoted = chat.messageDao().message(local, sender, target)?.takeIf { it.conversationId == row.conversationId }
+        val deleted = chat.messageDao().tombstone(local, sender, target)?.conversationId == row.conversationId
+        val availability = when {
+            quoted != null -> ReplyAvailability.Available
+            deleted -> ReplyAvailability.Deleted
+            else -> ReplyAvailability.Missing
+        }
+        return Reply(MessageId(id), quoted?.content?.take(PREVIEW_CHARS), availability, sender)
     }
 
     private fun attachment(row: MessageEntity): Attachment? {

@@ -42,7 +42,8 @@ import us.voidpoint.arqs.chat.runtime.storage.IncomingMessage
 import us.voidpoint.arqs.chat.runtime.storage.MessageInsertion
 import us.voidpoint.arqs.chat.runtime.storage.QuarantineState
 import us.voidpoint.arqs.chat.runtime.storage.ReceiptKind
-import us.voidpoint.arqs.chat.runtime.storage.ReceiptState
+import us.voidpoint.arqs.chat.runtime.storage.REPLY_REARM_SUPPRESSION_MS
+import us.voidpoint.arqs.chat.runtime.storage.armReply
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
 import us.voidpoint.arqs.chat.runtime.storage.SendStatus
 import us.voidpoint.arqs.chat.runtime.storage.Trust
@@ -544,10 +545,8 @@ class InboundAcceptor(
                 applyOffer(local, contact, message.relationshipId.toHex(), event, content, hex(payload))
             is ChatContent.FileAccept, is ChatContent.FileFlow -> Unit
             is ChatContent.GroupInvite, is ChatContent.GroupVote, is ChatContent.GroupEnd,
-            is ChatContent.GroupControlAck,
+            is ChatContent.GroupControlAck, is ChatContent.GroupText, is ChatContent.GroupReceipt,
             -> groups?.receive(local, sender, event, payload, hex(payload))
-            // Group messages and their receipts are not implemented yet.
-            is ChatContent.GroupText, is ChatContent.GroupReceipt -> Unit
         }
     }
 
@@ -917,7 +916,7 @@ class InboundAcceptor(
                         }
                     }
                 } else if (event != null && event.content !is ChatContent.Text) {
-                    // Only a group control event is remembered; anything else is unknown to it.
+                    // Only group events are remembered there; anything else is unknown to it.
                     groups?.duplicate(local, sender, event, hex(payload))
                 } else if (event != null) {
                     val id = event.id.toString()
@@ -939,19 +938,8 @@ class InboundAcceptor(
     private fun armDeliveryReceipt(peer: String, messageId: String, conversationId: String) =
         armReply(ReceiptKind.Delivered, peer, messageId, conversationId)
 
-    private fun armReply(kind: ReceiptKind, peer: String, messageId: String, conversationId: String) {
-        val now = nowMs()
-        val intent = store.recordReceiptIntentIfAbsent(store.newId(), peer, kind, messageId, conversationId, now)
-        val finished = intent.state == ReceiptState.Sent || intent.state == ReceiptState.Failed
-        if (finished && now - intent.updatedAtMs >= RECEIPT_REARM_SUPPRESSION_MS) {
-            store.outboxDao().updateReceiptIntent(
-                intent.copy(
-                    state = ReceiptState.Pending, attemptCount = 0, nextAttemptAtMs = null, lastError = null,
-                    updatedAtMs = now,
-                ),
-            )
-        }
-    }
+    private fun armReply(kind: ReceiptKind, peer: String, messageId: String, conversationId: String) =
+        store.armReply(kind, peer, messageId, conversationId, nowMs())
 
     private fun decode(payload: ByteArray): ChatEvent? = try {
         (codec.decode(payload, CODEC_LIMITS) as? CodecResult.Value)?.value

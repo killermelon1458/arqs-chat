@@ -63,7 +63,8 @@ class MigrationTest {
                 "SELECT name, sql FROM scratch.sqlite_master WHERE type = 'table' AND name NOT IN " +
                     "(SELECT name FROM main.sqlite_master) AND name NOT LIKE 'sqlite_%' " +
                     "AND name NOT IN ('file_transfer', 'chunk_transfer', 'room_table_modification_log', " +
-                    "'group_chat', 'group_member', 'group_event', 'group_outbound')",
+                    "'group_chat', 'group_member', 'group_event', 'group_outbound', " +
+                    "'group_message', 'group_delivery')",
                 null,
             ).use { c -> generateSequence { if (c.moveToNext()) c.getString(0) to c.getString(1) else null }.toList() }
             for ((table, sql) in extra) {

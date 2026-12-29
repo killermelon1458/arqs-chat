@@ -18,6 +18,7 @@ import us.voidpoint.arqs.chat.core.outbound.ReceiptRequest
 import us.voidpoint.arqs.chat.core.outbound.ReplyIntent
 import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
+import us.voidpoint.arqs.chat.runtime.groups.saveDelivery
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence as StoredEvidence
@@ -78,6 +79,33 @@ class RoomOutboundStore(
         return if (missing) PathResult.Unavailable(ErrorCode.RouteUnavailable, false, path) else PathResult.Ready(path)
     }
 
+    /**
+     * A recipient's copy of a group message is a message of its own here: it has its own evidence
+     * and status, and travels on the member's direct conversation.
+     */
+    private fun groupCopy(recipient: String, id: UUID): OutboundMessage? {
+        val delivery = chat.groupDao().delivery(recipient, id.toString()) ?: return null
+        if (delivery.localIdentity != localIdentity()) return null
+        val row = messages.message(delivery.localIdentity, delivery.localIdentity, delivery.messageId) ?: return null
+        val conversation = outbox.outboxDedupe(recipient, OutboundKind.Message.name, id.toString())?.conversationId
+            ?: app.contactByActiveIdentity(recipient)?.conversationId ?: return null
+        return OutboundMessage(
+            id = id,
+            conversationId = UUID.fromString(conversation),
+            recipient = recipient,
+            text = row.content,
+            replyTo = row.replyToId?.let(UUID::fromString),
+            digest = row.contentDigest,
+            evidence = Evidence.valueOf(delivery.evidence.name),
+            status = delivery.sendStatus?.let { SendStatus.valueOf(it.name) },
+            retryable = delivery.retryable,
+            failure = delivery.failureReason,
+            createdAtMs = row.acceptedAtMs,
+            updatedAtMs = delivery.updatedAtMs,
+            contentType = row.contentType,
+        )
+    }
+
     override fun message(recipient: String, id: UUID): OutboundMessage? =
         entity(recipient, id)?.takeIf { it.direction == Direction.Outgoing }?.let {
             OutboundMessage(
@@ -95,7 +123,7 @@ class RoomOutboundStore(
                 updatedAtMs = it.updatedAtMs,
                 contentType = it.contentType,
             )
-        }
+        } ?: groupCopy(recipient, id)
 
     override fun isDeleted(recipient: String, id: UUID): Boolean =
         messages.tombstone(recipient, localIdentity(), id.toString()) != null
@@ -129,7 +157,19 @@ class RoomOutboundStore(
 
     /** Writes attempt state only; identity, content and ordering are immutable. */
     override fun updateMessage(message: OutboundMessage) {
-        val current = entity(message.recipient, message.id) ?: return
+        val current = entity(message.recipient, message.id) ?: run {
+            val delivery = chat.groupDao().delivery(message.recipient, message.id.toString()) ?: return
+            chat.saveDelivery(
+                delivery.copy(
+                    evidence = StoredEvidence.valueOf(message.evidence.name),
+                    sendStatus = message.status?.let { StoredStatus.valueOf(it.name) },
+                    retryable = message.retryable && !delivery.gone,
+                    failureReason = message.failure,
+                    updatedAtMs = message.updatedAtMs,
+                ),
+            )
+            return
+        }
         messages.updateMessage(
             current.copy(
                 evidence = StoredEvidence.valueOf(message.evidence.name),
@@ -229,7 +269,10 @@ class RoomOutboundStore(
                 setReceipt(it.id, ReceiptProgress.Failed, null, ErrorCode.Invalid.name)
                 return@mapNotNull null
             }
+            // A receipt for a group message says which group it was in.
+            val group = chat.groupDao().message(it.recipientIdentityId, it.targetMessageId)?.groupId
             ReceiptRequest(
+                groupId = group,
                 id = it.id,
                 recipient = it.recipientIdentityId,
                 conversationId = conversationId,

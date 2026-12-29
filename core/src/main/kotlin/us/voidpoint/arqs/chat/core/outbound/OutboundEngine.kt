@@ -214,6 +214,35 @@ class OutboundEngine(
     }
 
     /**
+     * Gives one recipient's copy of a group message, which the caller has recorded, its outbox item.
+     * While the link is missing it is held for the same link. Repeating it adds nothing. Safe inside
+     * the caller's admission transaction.
+     */
+    fun queueCopy(conversationId: UUID, messageId: UUID, payload: ByteArray): Admission<Unit> = store.transaction {
+        val path = when (val found = store.path(conversationId)) {
+            is PathResult.Ready -> found.path
+            is PathResult.Unavailable ->
+                found.queueOn ?: return@transaction rejected(
+                    found.code, if (found.permanent) NextAction.RestoreRoute else NextAction.Retry,
+                )
+        }
+        val key = messageId.toString()
+        if (store.itemByKey(path.recipient, OutboundKind.Message, key) == null) {
+            store.insertItem(newItem(OutboundKind.Message, conversationId, path, key, payload, clock()))
+        }
+        Admission.Accepted(Unit)
+    }
+
+    /**
+     * Ends automatic work for one copy without saying it failed to arrive: its recipient left, or
+     * this user did. What is already with the server may still arrive.
+     */
+    fun endCopy(recipient: String, messageId: UUID) = store.transaction {
+        val item = store.itemByKey(recipient, OutboundKind.Message, messageId.toString()) ?: return@transaction
+        if (item.state != OutboundState.Terminal) finish(item, "ended", clock())
+    }
+
+    /**
      * Records the history entry of a file that travels in frames of its own, not through the outbox.
      * The caller records the file in the same transaction.
      */
@@ -614,9 +643,18 @@ class OutboundEngine(
             val item = store.itemByKey(request.recipient, OutboundKind.Receipt, key)
             if (item == null) {
                 val target = request.targetMessageId
+                val group = request.groupId
                 val content = when (request.intent) {
-                    ReplyIntent.Delivered -> ChatContent.Receipt(target, ChatContent.Receipt.Kind.Delivered)
-                    ReplyIntent.Read -> ChatContent.Receipt(target, ChatContent.Receipt.Kind.Read)
+                    ReplyIntent.Delivered -> if (group != null) {
+                        ChatContent.GroupReceipt(group, target, ChatContent.Receipt.Kind.Delivered)
+                    } else {
+                        ChatContent.Receipt(target, ChatContent.Receipt.Kind.Delivered)
+                    }
+                    ReplyIntent.Read -> if (group != null) {
+                        ChatContent.GroupReceipt(group, target, ChatContent.Receipt.Kind.Read)
+                    } else {
+                        ChatContent.Receipt(target, ChatContent.Receipt.Kind.Read)
+                    }
                     ReplyIntent.RefusedNoSpace ->
                         ChatContent.FileCancel(target, ChatContent.FileCancel.Reason.NoSpace)
                     ReplyIntent.RefusedQuota -> ChatContent.FileCancel(target, ChatContent.FileCancel.Reason.Quota)

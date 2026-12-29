@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 6,
-    "identityHash": "51c33e982979c74e4cf2b718eb898963",
+    "identityHash": "84511870e11625bab585801c96c507e1",
     "entities": [
       {
         "tableName": "installation",
@@ -1769,7 +1769,7 @@
       },
       {
         "tableName": "group_event",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`senderIdentityId` TEXT NOT NULL, `eventId` TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, `digest` TEXT NOT NULL, `payload` BLOB, `receivedAtMs` INTEGER NOT NULL, `expiresAtMs` INTEGER NOT NULL, PRIMARY KEY(`senderIdentityId`, `eventId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`senderIdentityId` TEXT NOT NULL, `eventId` TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, `digest` TEXT NOT NULL, `payload` BLOB, `receivedAtMs` INTEGER NOT NULL, `expiresAtMs` INTEGER NOT NULL, `isText` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`senderIdentityId`, `eventId`))",
         "fields": [
           {
             "fieldPath": "senderIdentityId",
@@ -1817,6 +1817,13 @@
             "columnName": "expiresAtMs",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "isText",
+            "columnName": "isText",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -1929,11 +1936,160 @@
             "createSql": "CREATE INDEX IF NOT EXISTS `index_group_outbound_groupId` ON `${TABLE_NAME}` (`groupId`)"
           }
         ]
+      },
+      {
+        "tableName": "group_message",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`senderIdentityId` TEXT NOT NULL, `messageId` TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, `replySender` TEXT, `payload` BLOB, PRIMARY KEY(`senderIdentityId`, `messageId`))",
+        "fields": [
+          {
+            "fieldPath": "senderIdentityId",
+            "columnName": "senderIdentityId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "messageId",
+            "columnName": "messageId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "localIdentity",
+            "columnName": "localIdentity",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "groupId",
+            "columnName": "groupId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "replySender",
+            "columnName": "replySender",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "payload",
+            "columnName": "payload",
+            "affinity": "BLOB"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "senderIdentityId",
+            "messageId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_group_message_groupId",
+            "unique": false,
+            "columnNames": [
+              "groupId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_group_message_groupId` ON `${TABLE_NAME}` (`groupId`)"
+          }
+        ]
+      },
+      {
+        "tableName": "group_delivery",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`member` TEXT NOT NULL, `messageId` TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, `evidence` TEXT NOT NULL, `sendStatus` TEXT, `retryable` INTEGER NOT NULL, `failureReason` TEXT, `gone` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`member`, `messageId`))",
+        "fields": [
+          {
+            "fieldPath": "member",
+            "columnName": "member",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "messageId",
+            "columnName": "messageId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "localIdentity",
+            "columnName": "localIdentity",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "groupId",
+            "columnName": "groupId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evidence",
+            "columnName": "evidence",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sendStatus",
+            "columnName": "sendStatus",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "retryable",
+            "columnName": "retryable",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "failureReason",
+            "columnName": "failureReason",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "gone",
+            "columnName": "gone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "member",
+            "messageId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_group_delivery_messageId",
+            "unique": false,
+            "columnNames": [
+              "messageId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_group_delivery_messageId` ON `${TABLE_NAME}` (`messageId`)"
+          },
+          {
+            "name": "index_group_delivery_groupId",
+            "unique": false,
+            "columnNames": [
+              "groupId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_group_delivery_groupId` ON `${TABLE_NAME}` (`groupId`)"
+          }
+        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '51c33e982979c74e4cf2b718eb898963')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '84511870e11625bab585801c96c507e1')"
     ]
   }
 }

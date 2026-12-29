@@ -138,6 +138,8 @@ data class ReceiptRequest(
     val targetMessageId: UUID,
     val intent: ReplyIntent,
     val createdAtMs: Long,
+    /** Set for a message of this group. */
+    val groupId: String? = null,
 )
 
 enum class ReceiptProgress { Pending, Sending, Sent, Failed }

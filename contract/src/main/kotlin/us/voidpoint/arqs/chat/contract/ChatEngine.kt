@@ -104,7 +104,7 @@ data class ConversationSummary(
 enum class GroupSupport { Unknown, No, Yes }
 
 /** [Invited] and [Waiting] are a pending setup; [Waiting] means this user has agreed. */
-enum class GroupState { Invited, Waiting, Active, Declined, Cancelled, Expired }
+enum class GroupState { Invited, Waiting, Active, Declined, Cancelled, Expired, Left }
 
 enum class GroupAnswer { None, Accepted, Declined, Cancelled, Left }
 
@@ -141,7 +141,18 @@ data class GroupView(
     val canAccept: Boolean,
     val muted: Boolean,
     val unread: Int,
+    /** Active, with someone to write to, and everyone in it still trusted. */
+    val canSend: Boolean = false,
+    /** Why an active group cannot be written to: Blocked, VerificationRequired, or nobody is left. */
+    val sendBlockedBy: ErrorCode? = null,
+    val preview: String? = null,
+    val updatedAt: Instant = Instant.EPOCH,
+    val draft: Draft? = null,
+    val outgoingEvidence: Evidence? = null,
 )
+
+/** A line of the history that is not a message. Its [Message.sender] is who it is about. */
+enum class MessageNotice { MemberLeft }
 
 /** One intended recipient of a sent group message. */
 data class RecipientDelivery(
@@ -178,7 +189,13 @@ data class HeldContact(
     val cleanupPending: Boolean,
 )
 
-data class Reply(val target: MessageId, val preview: String?, val availability: ReplyAvailability)
+data class Reply(
+    val target: MessageId,
+    val preview: String?,
+    val availability: ReplyAvailability,
+    /** In a group, who wrote the quoted message. */
+    val sender: String? = null,
+)
 
 data class Message(
     val id: MessageId,
@@ -203,6 +220,8 @@ data class Message(
     val sender: String? = null,
     /** In a group, one entry for each intended recipient of an outgoing message. */
     val deliveries: List<RecipientDelivery> = emptyList(),
+    /** Set for a line that is not a message; [text] is then empty. */
+    val notice: MessageNotice? = null,
 )
 
 /** Why a file was not kept, or why its recipient refused it. */
@@ -277,7 +296,7 @@ class SendFile(
     val mobileData: Boolean = false,
 )
 
-data class Draft(val text: String, val replyTo: MessageId?)
+data class Draft(val text: String, val replyTo: MessageId?, val replySender: String? = null)
 data class HistoryWindow(val beforeOrder: Long?, val limit: Int)
 data class MessagePage(val messages: List<Message>, val nextBeforeOrder: Long?)
 data class SearchQuery(val text: String, val after: String?, val limit: Int)

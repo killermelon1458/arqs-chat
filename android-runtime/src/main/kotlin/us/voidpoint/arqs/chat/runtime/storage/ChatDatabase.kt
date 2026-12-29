@@ -26,7 +26,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroupEntity::class,
         GroupMemberEntity::class,
         GroupEventEntity::class,
-        GroupOutboundEntity::class,
+        GroupOutboundEntity::class, GroupMessageEntity::class,
+        GroupDeliveryEntity::class,
     ],
     version = 6,
     exportSchema = true,
@@ -150,7 +151,8 @@ val MIGRATION_5_6: Migration = object : Migration(5, 6) {
             "CREATE TABLE IF NOT EXISTS `group_event` (`senderIdentityId` TEXT NOT NULL, `eventId` " +
                 "TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, `digest` TEXT " +
                 "NOT NULL, `payload` BLOB, `receivedAtMs` INTEGER NOT NULL, `expiresAtMs` INTEGER NOT " +
-                "NULL, PRIMARY KEY(`senderIdentityId`, `eventId`))",
+                "NULL, `isText` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`senderIdentityId`, " +
+                "`eventId`))",
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_group_event_groupId` ON `group_event` (`groupId`)",
@@ -167,6 +169,29 @@ val MIGRATION_5_6: Migration = object : Migration(5, 6) {
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_group_outbound_groupId` ON `group_outbound` " +
+                "(`groupId`)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `group_message` (`senderIdentityId` TEXT NOT NULL, " +
+                "`messageId` TEXT NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, " +
+                "`replySender` TEXT, `payload` BLOB, PRIMARY KEY(`senderIdentityId`, `messageId`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_group_message_groupId` ON `group_message` " +
+                "(`groupId`)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `group_delivery` (`member` TEXT NOT NULL, `messageId` TEXT " +
+                "NOT NULL, `localIdentity` TEXT NOT NULL, `groupId` TEXT NOT NULL, `evidence` TEXT NOT " +
+                "NULL, `sendStatus` TEXT, `retryable` INTEGER NOT NULL, `failureReason` TEXT, `gone` " +
+                "INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`member`, `messageId`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_group_delivery_messageId` ON `group_delivery` " +
+                "(`messageId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_group_delivery_groupId` ON `group_delivery` " +
                 "(`groupId`)",
         )
     }

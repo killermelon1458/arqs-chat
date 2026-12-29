@@ -10,13 +10,13 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Update
 
-/** Setup is pending while [Invited] or [Accepted]. The last three are final. */
-enum class GroupState { Invited, Accepted, Active, Declined, Cancelled, Expired }
+/** Setup is pending while [Invited] or [Accepted]. The last four are final. */
+enum class GroupState { Invited, Accepted, Active, Declined, Cancelled, Expired, Left }
 
 enum class GroupDecision { Accept, Decline }
 
-/** How a member took themself out of a group. */
-enum class GroupExit { Cancel, Leave }
+/** How a member took themself out of a group. [Replaced]: this device no longer has that identity. */
+enum class GroupExit { Cancel, Leave, Replaced }
 
 enum class GroupOutboundKind { Invite, Accept, Decline, End, Ack }
 
@@ -69,8 +69,8 @@ data class GroupMemberEntity(
 )
 
 /**
- * A control event taken from a peer, for deduplication. [payload] is kept only while the event
- * waits for its group's proposal.
+ * An event taken from a peer, for deduplication. [payload] is kept only while a control event
+ * waits for its group's proposal, or a text ([isText]) for its group to become active.
  */
 @Entity(
     tableName = "group_event",
@@ -86,6 +86,7 @@ data class GroupEventEntity(
     val payload: ByteArray?,
     val receivedAtMs: Long,
     val expiresAtMs: Long,
+    @ColumnInfo(defaultValue = "0") val isText: Boolean = false,
 )
 
 /**
@@ -111,8 +112,78 @@ data class GroupOutboundEntity(
     val updatedAtMs: Long,
 )
 
+/**
+ * What a group message has beyond its history row, which is keyed by this installation, the sender
+ * and the ID. [payload] holds the protected bytes of an own message for as long as a recipient has
+ * no outbox item yet.
+ */
+@Entity(tableName = "group_message", primaryKeys = ["senderIdentityId", "messageId"], indices = [Index(value = ["groupId"])])
+data class GroupMessageEntity(
+    val senderIdentityId: String,
+    val messageId: String,
+    val localIdentity: String,
+    val groupId: String,
+    /** Who wrote the quoted message; null without a reply. */
+    val replySender: String?,
+    val payload: ByteArray?,
+)
+
+/** How far an own group message has come to one intended recipient. Rows are never taken away. */
+@Entity(
+    tableName = "group_delivery",
+    primaryKeys = ["member", "messageId"],
+    indices = [Index(value = ["messageId"]), Index(value = ["groupId"])],
+)
+data class GroupDeliveryEntity(
+    val member: String,
+    val messageId: String,
+    val localIdentity: String,
+    val groupId: String,
+    val evidence: Evidence,
+    val sendStatus: SendStatus?,
+    val retryable: Boolean,
+    val failureReason: String?,
+    /** The member left before the message was confirmed; nothing more is sent to them. */
+    val gone: Boolean,
+    val updatedAtMs: Long,
+)
+
 @Dao
 interface GroupDao {
+    @Query("SELECT * FROM group_message WHERE senderIdentityId = :sender AND messageId = :messageId")
+    fun message(sender: String, messageId: String): GroupMessageEntity?
+
+    @Query("SELECT * FROM group_message WHERE localIdentity = :local AND senderIdentityId = :local AND payload IS NOT NULL")
+    fun unsentMessages(local: String): List<GroupMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun save(entity: GroupMessageEntity)
+
+    @Query("DELETE FROM group_message WHERE senderIdentityId = :sender AND messageId = :messageId")
+    fun deleteMessage(sender: String, messageId: String)
+
+    @Query("SELECT * FROM group_delivery WHERE member = :member AND messageId = :messageId")
+    fun delivery(member: String, messageId: String): GroupDeliveryEntity?
+
+    @Query("SELECT * FROM group_delivery WHERE messageId = :messageId AND localIdentity = :local ORDER BY member")
+    fun deliveries(local: String, messageId: String): List<GroupDeliveryEntity>
+
+    /** Those that may still have work: not confirmed, and the member is still there. */
+    @Query(
+        "SELECT * FROM group_delivery WHERE localIdentity = :local AND gone = 0 " +
+            "AND evidence IN ('Queued', 'ServerAccepted')",
+    )
+    fun openDeliveries(local: String): List<GroupDeliveryEntity>
+
+    @Query("SELECT * FROM group_delivery WHERE groupId = :groupId")
+    fun deliveriesOfGroup(groupId: String): List<GroupDeliveryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun save(entity: GroupDeliveryEntity)
+
+    @Query("DELETE FROM group_delivery WHERE messageId = :messageId AND localIdentity = :local")
+    fun deleteDeliveries(local: String, messageId: String)
+
     @Query("SELECT * FROM group_chat WHERE groupId = :groupId")
     fun group(groupId: String): GroupEntity?
 
@@ -143,13 +214,16 @@ interface GroupDao {
     @Query("SELECT * FROM group_event WHERE senderIdentityId = :sender AND eventId = :eventId")
     fun event(sender: String, eventId: String): GroupEventEntity?
 
-    @Query("SELECT * FROM group_event WHERE groupId = :groupId AND payload IS NOT NULL ORDER BY receivedAtMs, eventId")
+    @Query("SELECT * FROM group_event WHERE groupId = :groupId AND payload IS NOT NULL AND isText = 0 ORDER BY receivedAtMs, eventId")
     fun staged(groupId: String): List<GroupEventEntity>
 
-    @Query("SELECT * FROM group_event WHERE localIdentity = :local AND payload IS NOT NULL")
+    @Query("SELECT * FROM group_event WHERE localIdentity = :local AND payload IS NOT NULL AND isText = 0")
     fun allStaged(local: String): List<GroupEventEntity>
 
-    @Query("SELECT COUNT(*) FROM group_event WHERE senderIdentityId = :sender AND groupId = :groupId")
+    @Query("SELECT * FROM group_event WHERE localIdentity = :local AND payload IS NOT NULL AND isText = 1 ORDER BY receivedAtMs, eventId")
+    fun heldTexts(local: String): List<GroupEventEntity>
+
+    @Query("SELECT COUNT(*) FROM group_event WHERE senderIdentityId = :sender AND groupId = :groupId AND isText = 0")
     fun eventsFrom(sender: String, groupId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

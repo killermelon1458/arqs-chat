@@ -6,6 +6,10 @@ import us.voidpoint.arqs.chat.contract.Admission
 import us.voidpoint.arqs.chat.contract.ChatError
 import us.voidpoint.arqs.chat.contract.ContactId
 import us.voidpoint.arqs.chat.contract.ConversationId
+import us.voidpoint.arqs.chat.contract.Draft
+import us.voidpoint.arqs.chat.contract.Evidence
+import us.voidpoint.arqs.chat.contract.MessageId
+import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.GroupAnswer
 import us.voidpoint.arqs.chat.contract.GroupMemberView
@@ -58,7 +62,16 @@ object GroupLimits {
     const val MAX_EVENTS_PER_MEMBER = 32
 }
 
+/** Whom this device still trusts, and the record of what it had to refuse. */
+internal interface GroupTrust {
+    /** The published contact whose trust still holds for [fingerprint], or null. */
+    fun trusted(fingerprint: String): ContactEntity?
+    fun blocked(fingerprint: String): Boolean
+    fun refuse()
+}
+
 private val SETUP = setOf(GroupState.Invited, GroupState.Accepted)
+private const val PREVIEW_CHARS = 200
 private val CODEC_LIMITS = CodecLimits(maxBytes = GROUP_CONTROL_MAX_BYTES, maxDepth = 4)
 private val UNWANTED = Regex("[\\p{Cc}\\u061C\\u200B\\u200E\\u200F\\u2028-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]")
 
@@ -90,6 +103,15 @@ class GroupCoordinator(
 ) {
     private val dao get() = chat.groupDao()
     private val app get() = chat.installationDao()
+
+    private val trust = object : GroupTrust {
+        override fun trusted(fingerprint: String) = this@GroupCoordinator.trusted(fingerprint)
+        override fun blocked(fingerprint: String) = this@GroupCoordinator.blocked(fingerprint)
+        override fun refuse() = this@GroupCoordinator.refuse()
+    }
+
+    /** Sending, receiving and reading the messages of groups. */
+    val messages = GroupMessaging(chat, engine, nowMs, codec, trust)
 
     // User actions
 
@@ -144,7 +166,7 @@ class GroupCoordinator(
             GroupState.Accepted, GroupState.Active -> return@action done()
             GroupState.Invited -> Unit
             GroupState.Expired -> return@action rejected(ErrorCode.Expired)
-            GroupState.Declined, GroupState.Cancelled -> return@action rejected(ErrorCode.Cancelled)
+            GroupState.Declined, GroupState.Cancelled, GroupState.Left -> return@action rejected(ErrorCode.Cancelled)
         }
         if (nowMs() >= group.deadlineMs) {
             expire(group)
@@ -185,6 +207,64 @@ class GroupCoordinator(
         done()
     }
 
+    /** Leaves an active group, which the others carry on. */
+    fun leave(local: String, conversationId: String): Admission<Unit> = action(local, conversationId) { group ->
+        when (group.state) {
+            GroupState.Left -> done()
+            GroupState.Active -> {
+                leaveGroup(group, except = null)
+                done()
+            }
+            else -> rejected(ErrorCode.Invalid)
+        }
+    }
+
+    /**
+     * This user blocked or removed [identity]: they leave the active groups with it, and end the
+     * setups they had agreed to. Call in the transaction that blocks or removes. Nothing is sent to
+     * [identity], and why is never said.
+     */
+    fun contactEnded(local: String, identity: String) {
+        if (!enabled) return
+        chat.inTransaction {
+            for (group in dao.groups(local)) {
+                val member = dao.members(group.groupId).firstOrNull { it.fingerprint == identity } ?: continue
+                dao.outbound(group.groupId).filter { it.recipientIdentityId == identity }.forEach(::drop)
+                if (member.exit != null) continue
+                when (group.state) {
+                    GroupState.Active -> leaveGroup(group, except = identity)
+                    GroupState.Accepted -> {
+                        leaveMember(group, local, GroupExit.Cancel)
+                        cancelSetup(group, GroupState.Cancelled, notify = true, except = identity)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun leaveGroup(group: GroupEntity, except: String?) {
+        val local = group.localIdentity
+        val others = present(group).map { it.fingerprint }.filter { it != local && it != except }
+        leaveMember(group, local, GroupExit.Leave)
+        dao.update(group.copy(state = GroupState.Left, updatedAtMs = nowMs()))
+        messages.end(group.groupId, null)
+        messages.drop(local, group.groupId, counted = false)
+        owe(
+            local, group.groupId, others, GroupOutboundKind.End,
+            ChatContent.GroupEnd(group.groupId, ChatContent.GroupEnd.Kind.Leave),
+        )
+    }
+
+    /** A member is no longer there: nothing more is owed to them, and the history says so. */
+    private fun departed(group: GroupEntity, fingerprint: String, exit: GroupExit) {
+        leaveMember(group, fingerprint, exit)
+        dropOwed(group.groupId, fingerprint)
+        messages.end(group.groupId, fingerprint)
+        val shown = group.state == GroupState.Active || group.state in SETUP && exit != GroupExit.Cancel
+        if (shown) messages.addLeftLine(group, fingerprint)
+    }
+
     fun rename(local: String, conversationId: String, name: String?): Admission<Unit> {
         val cleaned = cleanName(name)
         if (cleaned != null && !fits(cleaned)) return rejected(ErrorCode.Oversize)
@@ -215,6 +295,8 @@ class GroupCoordinator(
         val eventId = event.id.toString()
         val content = event.content
         if (content is ChatContent.GroupControlAck) return acknowledged(local, sender, content)
+        if (content is ChatContent.GroupText) return messages.receive(local, sender, event, content, payload)
+        if (content is ChatContent.GroupReceipt) return messages.receipt(local, sender, content)
         val groupId = groupIdOf(content) ?: return
         dao.event(sender, eventId)?.let {
             if (it.digest == digest && it.localIdentity == local) acknowledge(local, sender, it.groupId, eventId)
@@ -253,7 +335,9 @@ class GroupCoordinator(
     /** The same envelope again: its acknowledgement may have been lost. */
     fun duplicate(local: String, sender: String, event: ChatEvent, digest: String) {
         if (!enabled) return
-        val known = dao.event(sender, event.id.toString()) ?: return
+        val content = event.content
+        if (content is ChatContent.GroupText) return messages.duplicate(local, sender, event, content, digest)
+        val known = dao.event(sender, event.id.toString())?.takeIf { !it.isText } ?: return
         if (known.digest == digest && known.localIdentity == local) {
             acknowledge(local, sender, known.groupId, known.eventId)
         }
@@ -329,8 +413,7 @@ class GroupCoordinator(
                 if (member.decision == decision) return
                 if (group.state == GroupState.Active) {
                     // A contradiction after activation only means that its sender has left.
-                    leaveMember(group, sender, GroupExit.Leave)
-                    dropOwed(group.groupId, sender)
+                    departed(group, sender, GroupExit.Leave)
                 } else if (decision == GroupDecision.Decline) {
                     answer(group, sender, decision)
                     dropOwed(group.groupId, sender)
@@ -345,8 +428,7 @@ class GroupCoordinator(
                 val exit = if (content.kind == ChatContent.GroupEnd.Kind.Leave) GroupExit.Leave else GroupExit.Cancel
                 // Leaving proves that the sender had activated, so it had accepted.
                 if (exit == GroupExit.Leave && member.decision == null) answer(group, sender, GroupDecision.Accept)
-                leaveMember(group, sender, exit)
-                dropOwed(group.groupId, sender)
+                departed(group, sender, exit)
                 if (exit == GroupExit.Cancel && group.state in SETUP) {
                     cancelSetup(group, GroupState.Cancelled, notify = group.state == GroupState.Accepted, except = sender)
                 }
@@ -393,8 +475,20 @@ class GroupCoordinator(
         chat.inTransaction {
             val now = nowMs()
             for (group in dao.pending(local)) {
-                if (now >= group.deadlineMs) expire(group) else evaluate(group.groupId)
+                // A block or removal whose groups were not ended with it.
+                val ended = group.state == GroupState.Accepted && present(group).any {
+                    it.fingerprint != local && trusted(it.fingerprint) == null &&
+                        (blocked(it.fingerprint) || removed(it.fingerprint))
+                }
+                if (ended) {
+                    val who = present(group).first { blocked(it.fingerprint) || removed(it.fingerprint) }.fingerprint
+                    contactEnded(local, who)
+                } else if (now >= group.deadlineMs) expire(group) else evaluate(group.groupId)
             }
+            for (group in dao.groups(local)) {
+                if (group.state == GroupState.Active) reconcile(group.groupId)
+            }
+            messages.expire(local)
             for (early in dao.allStaged(local)) {
                 if (now >= early.expiresAtMs) dao.save(early.copy(payload = null))
             }
@@ -407,11 +501,40 @@ class GroupCoordinator(
     }
 
     /**
+     * What happened to the contacts of an active group. A block or removal means this user leaves.
+     * An identity no contact carries any more was replaced: it is gone, and the group goes on.
+     * Trust that is only in question suspends writing and changes nothing.
+     */
+    private fun reconcile(groupId: String) {
+        var group = dao.group(groupId) ?: return
+        for (member in present(group)) {
+            val who = member.fingerprint
+            if (who == group.localIdentity || trusted(who) != null) continue
+            if (blocked(who) || removed(who)) return leaveGroup(group, except = who)
+            if (!known(who)) departed(group, who, GroupExit.Replaced)
+            group = dao.group(groupId) ?: return
+        }
+        messages.release(groupId)
+    }
+
+    private fun removed(fingerprint: String) = exists(
+        "SELECT 1 FROM contact WHERE identityId = ? AND retiredAtMs IS NOT NULL LIMIT 1", fingerprint,
+    )
+
+    private fun known(fingerprint: String) = exists(
+        "SELECT 1 FROM contact WHERE identityId = ? OR activeIdentityId = ? LIMIT 1", fingerprint, fingerprint,
+    )
+
+    private fun exists(sql: String, vararg args: String): Boolean =
+        chat.supportDatabase().query(sql, arrayOf<Any>(*args)).use { it.moveToFirst() }
+
+    /**
      * Gives the outbox what is owed to members who can be sent to now. The rest waits: without a
      * route, without trust, and to a contact that has not said it has groups, nothing is sent.
      */
     suspend fun pump(local: String, repeatGroup: String? = null) {
         if (!enabled) return
+        messages.pump(local)
         for (owed in chat.inTransaction { dao.pendingOutbound(local) }) {
             val contact = trusted(owed.recipientIdentityId) ?: continue
             val ack = owed.kind == GroupOutboundKind.Ack
@@ -435,7 +558,10 @@ class GroupCoordinator(
 
     /** The earliest time [advance] has something to expire, or null. */
     fun nextDeadlineMs(local: String): Long? = if (!enabled) null else chat.inTransaction {
-        (dao.pending(local).map { it.deadlineMs } + dao.allStaged(local).map { it.expiresAtMs }).minOrNull()
+        (
+            dao.pending(local).map { it.deadlineMs } + dao.allStaged(local).map { it.expiresAtMs } +
+                listOfNotNull(messages.nextDeadlineMs(local))
+            ).minOrNull()
     }
 
     private fun expire(group: GroupEntity) =
@@ -452,6 +578,7 @@ class GroupCoordinator(
             return
         }
         dao.update(group.copy(state = GroupState.Active, updatedAtMs = nowMs()))
+        messages.release(groupId)
     }
 
     /** Ends a pending setup. [notify] tells the members who are still in it. */
@@ -468,6 +595,7 @@ class GroupCoordinator(
     /** Makes the setup final. Nothing changes a final state. */
     private fun finish(group: GroupEntity, state: GroupState) {
         dao.update(group.copy(state = state, updatedAtMs = nowMs()))
+        messages.drop(group.localIdentity, group.groupId, counted = state != GroupState.Declined)
         dao.outbound(group.groupId)
             .filter { it.kind == GroupOutboundKind.Invite || it.kind == GroupOutboundKind.Accept }
             .forEach(::drop)
@@ -526,7 +654,7 @@ class GroupCoordinator(
                         isSelf = self,
                         isCreator = member.fingerprint == group.creator,
                         answer = when {
-                            member.exit == GroupExit.Leave -> GroupAnswer.Left
+                            member.exit == GroupExit.Leave || member.exit == GroupExit.Replaced -> GroupAnswer.Left
                             member.exit == GroupExit.Cancel -> GroupAnswer.Cancelled
                             member.decision == GroupDecision.Accept -> GroupAnswer.Accepted
                             member.decision == GroupDecision.Decline -> GroupAnswer.Declined
@@ -537,6 +665,8 @@ class GroupCoordinator(
                     )
                 }
                 val others = members.filterNot { it.isSelf }
+                val blocker = messages.blocker(group)
+                val last = chat.messageDao().pageBefore(group.conversationId, Long.MAX_VALUE, 1).firstOrNull()
                 GroupView(
                     conversation = ConversationId(UUID.fromString(group.conversationId)),
                     title = group.localName ?: group.suggestedName ?: others.joinToString(", ") { it.label },
@@ -552,9 +682,23 @@ class GroupCoordinator(
                         others.all { it.answer == GroupAnswer.Left || it.requirement == GroupRequirement.Ready },
                     muted = group.muted,
                     unread = group.unreadCount,
+                    canSend = blocker == null,
+                    sendBlockedBy = blocker.takeIf { group.state == GroupState.Active },
+                    preview = last?.content?.take(PREVIEW_CHARS)?.ifEmpty { null },
+                    updatedAt = Instant.ofEpochMilli(group.lastMessageAtMs ?: group.createdAtMs),
+                    draft = draft(group),
+                    outgoingEvidence = last?.takeIf { it.direction == Direction.Outgoing }
+                        ?.let { Evidence.valueOf(it.evidence.name) },
                 )
             }
         }
+    }
+
+    private fun draft(group: GroupEntity): Draft? {
+        val quoted = group.draftReplyTo?.split(':')
+        val reply = quoted?.getOrNull(1)?.let { MessageId(UUID.fromString(it)) }
+        if (group.draft == null && reply == null) return null
+        return Draft(group.draft.orEmpty(), reply, quoted?.first())
     }
 
     // Shared

@@ -84,7 +84,7 @@ private const val MAX_BYTES_IN_MEMORY = 48L * 1024 * 1024
 
 private val SNAPSHOT_TABLES = arrayOf(
     "installation", "contact", "conversation", "message", "file_transfer", "chunk_transfer", "server", "route", "cleanup_task",
-    "group_chat", "group_member", "group_outbound",
+    "group_chat", "group_member", "group_outbound", "group_delivery",
 )
 
 /** State that is not in the database. */
@@ -126,9 +126,12 @@ class RoomChatEngine(
     private val clock = deps.clock
     private val views = EngineViews(
         chat, { conversation, message -> runtime.outbound.unconfirmed(conversation, message) },
-    ) { relationship, message, size ->
-        runtime.transfers.waitsForWifi(TransferKey(relationship, UUID.fromString(message)), size)
-    }
+        { relationship, message, size ->
+            runtime.transfers.waitsForWifi(TransferKey(relationship, UUID.fromString(message)), size)
+        },
+        groupIdentity = { if (runtime.groupChats.enabled) runtime.groupIdentity() else null },
+        groupUnconfirmed = { local, message -> runtime.groupChats.messages.unconfirmed(local, message) },
+    )
     private val local = MutableStateFlow(Local())
 
     private val identityLock = Mutex()
@@ -351,7 +354,10 @@ class RoomChatEngine(
 
     override fun history(id: ConversationId, window: HistoryWindow): Flow<Load<MessagePage>> =
         observe(
-            combine(chat.changes("message", "message_tombstone", "file_transfer", "chunk_transfer"), waits) { _, _ -> },
+            combine(
+                chat.changes("message", "message_tombstone", "file_transfer", "chunk_transfer", "group_delivery", "group_member"),
+                waits,
+            ) { _, _ -> },
         ) { Load.Data(views.history(id, window)) }
 
     override fun search(query: SearchQuery): Flow<Load<SearchPage>> =
@@ -377,7 +383,9 @@ class RoomChatEngine(
 
     override suspend fun send(action: SendText): Admission<MessageId> = guarded {
         identityError()?.let { return@guarded it }
-        runtime.outbound.send(action).also {
+        val group = groupLocal(action.conversation.value)
+        val sent = if (group != null) runtime.groupChats.messages.send(group, action) else runtime.outbound.send(action)
+        sent.also {
             if (it is Admission.Accepted) runtime.onLocalChange()
         }
     }
@@ -523,7 +531,20 @@ class RoomChatEngine(
         return Admission.Accepted(Unit)
     }
 
+    /** The local identity when [conversation] is a group of it, otherwise null. */
+    private fun groupLocal(conversation: UUID): String? {
+        if (!runtime.groupChats.enabled) return null
+        val group = chat.groupDao().byConversation(conversation.toString()) ?: return null
+        return group.localIdentity.takeIf { it == runtime.groupIdentity() }
+    }
+
     private suspend fun retryMessage(command: Command.RetryMessage): Admission<OperationId> {
+        groupLocal(command.conversation.value)?.let { local ->
+            val result = runtime.groupChats.messages
+                .retry(local, command.conversation.value.toString(), command.message.value)
+            runtime.onLocalChange()
+            return result
+        }
         val again = runtime.transfers.sendAgain(command.conversation.value, command.message.value)
         val result = when (again) {
             null -> runtime.outbound.retry(command.conversation.value, command.message.value)
@@ -531,6 +552,21 @@ class RoomChatEngine(
             is Admission.Rejected -> again
         }
         runtime.onLocalChange()
+        return result
+    }
+
+    /**
+     * Blocking or removing also leaves the groups with that person. The change is committed first,
+     * outside any outer transaction, since it takes the pairing lock; if the process dies in
+     * between, the next maintenance pass leaves the groups.
+     */
+    private fun <T> endingContact(contactId: String, ends: Boolean, change: () -> Admission<T>): Admission<T> {
+        val identity = chat.installationDao().contact(contactId)?.identityId
+        val result = change()
+        val local = if (ends && runtime.groupChats.enabled) runtime.groupIdentity() else null
+        if (result is Admission.Accepted && local != null && identity != null) {
+            runtime.groupChats.contactEnded(local, identity)
+        }
         return result
     }
 
@@ -604,8 +640,9 @@ class RoomChatEngine(
             is Command.RenameGroup ->
                 group { runtime.groupChats.rename(it, command.conversation.value.toString(), command.name) }
             is Command.RetryGroup -> group { runtime.groupChats.retry(it, command.conversation.value.toString()) }
-            // Leaving an active group comes with group messages.
-            is Command.LeaveGroup -> rejected(ErrorCode.Unsupported)
+            is Command.LeaveGroup -> group { runtime.groupChats.leave(it, command.conversation.value.toString()) }
+            is Command.SetGroupMute ->
+                group { runtime.groupChats.messages.setMuted(it, command.conversation.value.toString(), command.muted) }
             is Command.SetOwnName -> runtime.lifecycle.setOwnName(command.name).also { if (it is Admission.Accepted) kick() }
             is Command.SetOwnAvatar ->
                 runtime.pictures.setOwn(command.avatar).also { if (it is Admission.Accepted) kick() }
@@ -654,11 +691,15 @@ class RoomChatEngine(
                 runtime.onLocalChange()
                 result
             }
-            is Command.ConfirmDelete -> runtime.lifecycle
-                .deleteHistory(
+            is Command.ConfirmDelete -> (
+                groupLocal(command.conversation.value)?.let {
+                    runtime.groupChats.messages.delete(
+                        it, command.conversation.value.toString(), command.message?.value, command.order,
+                    )
+                } ?: runtime.lifecycle.deleteHistory(
                     command.conversation.value.toString(), command.message?.value?.toString(), command.order,
                 )
-                .also {
+                ).also {
                     runtime.notifications.cancel(command.conversation.value.toString())
                     runtime.onLocalChange()
                 }
@@ -685,9 +726,12 @@ class RoomChatEngine(
             is Command.Disconnect -> runtime.lifecycle.disconnect(command.contact.value.toString()).also { kick() }
             is Command.RepairRoute -> rejected(ErrorCode.Unsupported)
             is Command.SetBlocked ->
-                runtime.lifecycle.setBlocked(command.contact.value.toString(), command.blocked).also { kick() }
-            is Command.ConfirmRemove -> runtime.lifecycle
-                .remove(command.contact.value.toString(), command.deleteHistory).also { kick() }
+                endingContact(command.contact.value.toString(), command.blocked) {
+                    runtime.lifecycle.setBlocked(command.contact.value.toString(), command.blocked)
+                }.also { kick() }
+            is Command.ConfirmRemove -> endingContact(command.contact.value.toString(), ends = true) {
+                runtime.lifecycle.remove(command.contact.value.toString(), command.deleteHistory)
+            }.also { kick() }
             is Command.RetryCleanup -> runtime.lifecycle.retryCleanup(command.contact.value.toString())
             is Command.FinishIncompletePairing -> finishIncomplete(command.id)
             is Command.RemoveIncompleteTrust -> {
@@ -1032,6 +1076,13 @@ class RoomChatEngine(
 
     private fun saveDraft(command: Command.SaveDraft): Admission<Unit> {
         val draft = command.draft
+        groupLocal(command.conversation.value)?.let { local ->
+            val reply = draft?.replyTo?.let { target -> draft.replySender?.let { it to target.value } }
+            val result = runtime.groupChats.messages
+                .saveDraft(local, command.conversation.value.toString(), draft?.text, reply)
+            refresh()
+            return result
+        }
         val saved = chat.installationDao().saveDraft(
             command.conversation.value.toString(), draft?.text, draft?.replyTo?.value?.toString(), clock(),
         )
@@ -1046,6 +1097,13 @@ class RoomChatEngine(
      */
     private fun markShown(command: Command.MarkShown): Admission<Unit> {
         val conversationId = command.conversation.value.toString()
+        groupLocal(command.conversation.value)?.let { local ->
+            val shown = command.messages.mapTo(HashSet()) { it.value }
+            val armed = runtime.groupChats.messages.markShown(local, conversationId, shown)
+            refresh()
+            if (armed) runtime.onLocalChange()
+            return Admission.Accepted(Unit)
+        }
         var armed = false
         chat.inTransaction {
             val send = chat.installation()?.sendReadReceipts == true

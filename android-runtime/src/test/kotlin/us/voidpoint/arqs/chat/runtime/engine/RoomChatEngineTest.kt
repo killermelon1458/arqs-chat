@@ -396,11 +396,52 @@ class RoomChatEngineTest {
             invitee.engine.submit(Command.AcceptGroup(invitee.engine.groups.value.single().conversation)).ok()
         }
         for (device in three) await { device.engine.groups.value.single().state == GroupState.Active }
-        assertEquals(
-            ErrorCode.Unsupported,
-            alice.engine.submit(Command.LeaveGroup(conversation)).code(),
-        )
         assertEquals("no direct message came of it", listOf(null, null), alice.engine.conversations.value.map { it.preview })
+
+        suspend fun Device.page(id: ConversationId) =
+            (engine.history(id, HistoryWindow(null, 50)).first { it !is Load.Loading } as Load.Data).value.messages
+        val first = alice.engine.send(SendText(UUID.randomUUID(), conversation, "hello both", null)).ok()
+        for (device in listOf(bob, carol)) await { device.engine.groups.value.single().unread == 1 }
+        await { alice.page(conversation).single().evidence == Evidence.PeerAccepted }
+        assertEquals("hello both", alice.engine.groups.value.single().preview)
+        assertEquals(2, alice.page(conversation).single().deliveries.size)
+
+        val bobs = bob.engine.groups.value.single().conversation
+        val incoming = bob.page(bobs).single()
+        assertEquals(alice.engine.groups.value.single().members.single { it.isSelf }.fingerprint, incoming.sender)
+        bob.engine.submit(Command.SaveDraft(bobs, Draft("part of an answer", first, incoming.sender))).ok()
+        await { bob.engine.groups.value.single().draft?.replySender == incoming.sender }
+        bob.engine.submit(Command.MarkShown(bobs, setOf(incoming.id), ForegroundToken(UUID.randomUUID()))).ok()
+        await { bob.engine.groups.value.single().unread == 0 }
+        await { alice.page(conversation).single().deliveries.count { it.evidence == Evidence.Read } == 1 }
+        assertEquals("read by all only", Evidence.PeerAccepted, alice.page(conversation).single().evidence)
+
+        bob.engine.send(SendText(UUID.randomUUID(), bobs, "hello back", first, incoming.sender)).ok()
+        await { alice.page(conversation).size == 2 }
+        val reply = alice.page(conversation).single { it.text == "hello back" }.reply!!
+        assertEquals("hello both", reply.preview)
+        assertEquals(incoming.sender, reply.sender)
+        assertEquals(
+            1, (alice.engine.search(SearchQuery("back", null, 10)).first { it !is Load.Loading } as Load.Data).value.hits.size,
+        )
+
+        bob.engine.submit(Command.SetGroupMute(bobs, true)).ok()
+        await { bob.engine.groups.value.single().muted }
+        carol.engine.submit(Command.LeaveGroup(carol.engine.groups.value.single().conversation)).ok()
+        await { carol.engine.groups.value.single().state == GroupState.Left }
+        await { alice.page(conversation).any { it.notice == MessageNotice.MemberLeft } }
+
+        // Blocking the last other member leaves the group.
+        await { alice.engine.groups.value.single().members.any { it.answer == GroupAnswer.Left } }
+        val bobAtAlice = alice.engine.groups.value.single().members.single { it.label != "Alice" && it.answer != GroupAnswer.Left }
+        alice.engine.submit(Command.SetBlocked(bobAtAlice.contact!!, true)).ok()
+        await { alice.engine.groups.value.single().state == GroupState.Left }
+        assertEquals("the blocked person is not told", GroupState.Active, bob.engine.groups.value.single().state)
+        assertTrue(bob.engine.groups.value.single().members.single { it.label == "Alice" }.answer == GroupAnswer.Accepted)
+
+        val row = alice.page(conversation).first { it.text == "hello both" }
+        alice.engine.submit(Command.ConfirmDelete(conversation, row.id, row.order)).ok()
+        await { alice.page(conversation).none { it.text == "hello both" } }
     }
 
     @Test fun aBuildWithoutGroupsRefusesThem() = runBlocking<Unit> {
