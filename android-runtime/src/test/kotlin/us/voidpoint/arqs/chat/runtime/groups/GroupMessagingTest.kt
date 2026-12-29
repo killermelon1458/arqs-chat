@@ -30,6 +30,7 @@ import us.voidpoint.arqs.chat.runtime.platform.harness.Node
 import us.voidpoint.arqs.chat.runtime.platform.harness.connect
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.GroupState as StoredState
 import us.voidpoint.arqs.chat.runtime.storage.MessageEntity
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
 import us.voidpoint.arqs.chat.runtime.storage.SendStatus
@@ -331,6 +332,25 @@ class GroupMessagingTest {
         assertEquals(listOf("early"), c.texts())
         assertEquals(1, c.view().unread)
         assertEquals(Evidence.PeerAccepted, a.deliveries(id).getValue(c.identity).evidence)
+    }
+
+    @Test
+    fun aHeldTextWaitsWhileItsSendersTrustIsInQuestion() = runBlocking {
+        val (a, b, _) = active()
+        val dao = a.chat.installationDao()
+        val contact = dao.contact(a.contactId(b))!!
+        a.receive(b, ChatContent.GroupText("4".repeat(64), "other group", null))
+        dao.updateContact(contact.copy(trust = Trust.ReplacementRequired))
+        val group = a.groupId()
+        val stored = a.chat.groupDao().group(group)!!
+        a.chat.groupDao().update(stored.copy(state = StoredState.Accepted))
+        a.receive(b, ChatContent.GroupText(group, "later", null))
+        a.chat.groupDao().update(stored)
+        a.runtime.groupChats.advance(a.identity)
+        assertTrue(a.texts().isEmpty())
+        dao.updateContact(contact)
+        a.runtime.groupChats.advance(a.identity)
+        assertEquals(listOf("later"), a.texts())
     }
 
     @Test

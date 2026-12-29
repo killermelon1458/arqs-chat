@@ -394,3 +394,32 @@ The three added protected fields (`kind`, `name`, `member_names`) work as writte
 **Left for stage 5.** Screens, invitation notifications, `ScenarioEngine` and demo group behaviour, the test-build switch, and an update on a real device over an installation with history and queued messages.
 
 **Limitations.** A clock set far forward expires pending setups early; one set back delays expiry. Records of control events are kept like message deduplication records and are not pruned.
+
+### Stage 4: messages and lifecycle (2026-12-29)
+
+Branch: `task/GROUPS`, after stage 3. Not reviewed, not merged, no APK. Groups are still off.
+
+**What works, through the engine only.** Sending with one delivery per member, receiving, held texts, delivery and read receipts, replies, drafts, search, mute, local deletion, leaving, and the effects of block, removal and identity replacement. No screens yet.
+
+**How it is built.**
+
+- Group messages are rows of `message`, so history, search, deletion records and duplicate handling are the direct ones. `group_message` adds the quoted author and, only while a copy still has no outbox item, the bytes. `group_delivery` holds one row for each intended recipient.
+- Each copy is an ordinary outbox item on the direct conversation with that member. Retries, packet lifetime, early resend, the rate cap and confirmation rules are therefore the direct ones.
+- Database version 6 was extended: `group_message`, `group_delivery` and `group_event.isText`. A version 6 installed from the stage 3 build cannot be updated in place; no such build was given out.
+
+**Choices where the plan left room, or differs from the code.** None changes a wire byte, consent or who receives a message.
+
+- Paging stays in local arrival order, as for direct messages (section 8.3 allows this). Sender time is not used to reorder.
+- Held texts are kept in the group tables, not in the deferred-custody machinery: at most 32 from one sender for one group, 128 and 1 MiB in all, for 7 days. Excess, expiry and an ended setup are counted in `Diagnostics.refusedGroupEvents`, except after the user declines.
+- A copy that cannot be sent because there is no route to that member fails and waits for the user's retry, as a direct message would be refused. A missing link or an offline member is waited out.
+- A block or removal is committed first and the groups are left right after. If the process dies in between, the next maintenance pass does it.
+- When no other member remains the group stays `Active` with `canSend` false.
+
+**Left for stage 5.** As listed under stage 3, and:
+
+- Screens for all of the above, including the aggregate delivery line (from `Message.deliveries`), the "left the group" line (`Message.notice`), and the warning naming the groups a block or removal will leave.
+- Notifications for group messages. Group conversations are skipped by the message notifications now; lines with a `notice` must not notify.
+- Deciding how a finished group is taken off the conversation list. Clearing its history leaves the entry.
+- Showing whether a "leave" or "cancel" notice has reached the others.
+
+**Limitations.** Only Robolectric tests with a simulated relay. Nothing was run between real devices.

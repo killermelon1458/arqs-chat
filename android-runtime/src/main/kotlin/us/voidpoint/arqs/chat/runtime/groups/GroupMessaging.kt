@@ -330,11 +330,14 @@ class GroupMessaging internal constructor(
         for (held in dao.heldTexts(dao.group(groupId)?.localIdentity ?: return)) {
             val group = dao.group(groupId) ?: return
             if (held.groupId != groupId || group.state != GroupState.Active) continue
+            val sender = held.senderIdentityId
+            val member = sender in group.members.split(',')
+            // Trust in question is waited out, until the text expires.
+            if (member && trust.trusted(sender) == null) continue
             dao.save(held.copy(payload = null))
+            if (!member) continue
             val event = decode(held.payload!!) ?: continue
             val text = event.content as? ChatContent.GroupText ?: continue
-            val sender = held.senderIdentityId
-            if (sender !in group.members.split(',') || trust.trusted(sender) == null) continue
             deliver(group, sender, event, text, held.digest)
         }
     }
