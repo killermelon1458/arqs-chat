@@ -309,6 +309,18 @@ class GroupDeviceTest {
                 engine.submit(Command.RetryPairingRoute(session))
                 await("active route") { (contacts() - before).values.firstOrNull { it.route == Route.Active } }
             }
+            // Answers an invitation a person sent from their own phone, and leaves them time to take the response.
+            "answer" -> {
+                val before = contacts().keys
+                val session = engine.importPairing(incoming(), PairingSource.Paste).ok()
+                report("review=" + (engine.pairing(session).first { it !is Load.Loading } as Load.Data).value)
+                approve(session)
+                outgoing(session)
+                engine.submit(Command.RetryPairingRoute(session))
+                await("active route", 720) { (contacts() - before).values.firstOrNull { it.route == Route.Active } }
+                delay(20_000)
+                report("paired with ${contacts().values.map { it.fingerprint }}")
+            }
             // A direct message each way, after which each side knows the other has groups.
             "hello" -> {
                 for (peer in peers) {
