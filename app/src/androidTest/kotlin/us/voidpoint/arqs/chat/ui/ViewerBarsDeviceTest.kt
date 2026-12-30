@@ -83,7 +83,7 @@ class ViewerBarsDeviceTest {
         shell("input tap ${size.x / 2} ${size.y / 2}")
         SystemClock.sleep(500)
         onMain { open = true }
-        val playback = Playback.of(context)
+        val playback = onMain { Playback.of(context) } // the app makes its one player on the main thread
         val end = SystemClock.elapsedRealtime() + 15_000
         while (!onMain { playback.view.playing }) {
             if (SystemClock.elapsedRealtime() > end) {

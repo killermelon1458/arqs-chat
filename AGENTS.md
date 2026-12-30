@@ -39,6 +39,16 @@ Until release 1, do not add or keep features for older versions. Only the owner 
 - Keep the existing database upgrades.
 - The same applies to TACR: Draft 3 may replace the current format without supporting it.
 
+## Test APKs go out at once (owner, 2026-12-30)
+
+It applies to every agent.
+
+- **A test APK holds only test data, and the owner is a tester.** Give him each one as soon as it builds and starts, before the test suite or device tests are finished. He wants to test alongside the agent, so that what he finds is fixed in the same round.
+- Give the location, the version, what is new, and what is not tested yet in a line or two. Never tell him to wait or not to install it, and do not warn him about losing test data.
+- Keep testing meanwhile, and take in what he reports.
+- During long work, give out an APK whenever a feature is usable, not only at the end.
+- The careful treatment is for **release** builds only.
+
 ## Versions and APK delivery
 
 Owner rules, 2026-12-25. They apply to every APK given to the owner.
