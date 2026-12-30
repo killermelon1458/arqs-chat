@@ -37,11 +37,13 @@ public class ShareSource extends Activity {
         } catch (Exception failure) {
             throw new RuntimeException(failure);
         }
-        startActivity(new Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+        Intent share = new Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
             .setClassName(app, "us.voidpoint.arqs.chat.ShareInto")
             .putParcelableArrayListExtra(Intent.EXTRA_STREAM, files)
             .putExtra(Intent.EXTRA_TEXT, "Shared from another app")
-            .setClipData(clip(files)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        share.setClipData(clip(files));
+        startActivity(share);
         finish();
         getWindow().getDecorView().postDelayed(() -> System.exit(0), 1_000);
     }
