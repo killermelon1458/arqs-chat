@@ -96,8 +96,8 @@ fun SettingsScreen(model: AppViewModel) {
             if (installation.serverKeyLost) {
                 Text(
                     "The saved server key is lost, so this phone cannot use its server account any more. " +
-                        "Connecting again makes a new one. Your identity and chats stay; pair with each contact " +
-                        "again to talk. Links of the old account may remain on the server.",
+                        "Connecting again makes a new one. Your identity and chats stay; use Fix link with " +
+                        "each contact to talk again. Links of the old account may remain on the server.",
                     color = MaterialTheme.colorScheme.error,
                 )
                 WideOutlinedButton("Connect again") { model.submit(Command.ConnectAgain) }
@@ -205,7 +205,8 @@ fun SettingsScreen(model: AppViewModel) {
     switchTo?.let { target ->
         Confirm(
             "Change server?",
-            "Links on the current server are retired and contacts must be paired again on the new one. History is kept.",
+            "The links to your contacts on the current server end. Each contact has to change to the new server too, and then the two " +
+                "of you use Fix link in your chat. You don't have to pair again, and your chats stay.",
             "Change", { model.submit(Command.ConfirmServerSwitch(target)) }, { switchTo = null },
         )
     }

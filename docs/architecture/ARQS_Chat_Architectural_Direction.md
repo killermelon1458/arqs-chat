@@ -1,5 +1,7 @@
 # ARQS Chat — Architectural Direction
 
+> **Planning document from before the app existed.** Kept for its reasons and limits. The app has since gained groups, files, photos, video, audio and [Fix link](../implementation/FIX_LINK_DESIGN.md). What it does now is in the [README](../../README.md).
+
 **Date:** December 21, 2026  
 **Status:** Agreed direction for an engineering proof of concept; not a technical specification.
 

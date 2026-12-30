@@ -1,5 +1,7 @@
 # PAIR: UI and application integration requirements
 
+> **Historical.** A working record of the first pairing implementation, kept for its reasons. The current rules are in the [pairing specification](../technical/ARQS_Chat_Pairing_and_Identity_Specification.md) and the open points in the [release blockers](PAIR_RELEASE_BLOCKERS.md).
+
 For the future UI agent and the coordinator. This describes what the pairing subsystem in
 `android-runtime/.../runtime/pairing/` provides and what its callers must do. It builds no UI and does not
 change the [UI specification](../ui/ARQS_Chat_UI_Specification.md), the

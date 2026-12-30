@@ -1,6 +1,6 @@
 # File transfer design
 
-**Date:** 2026-12-25. **Status:** design for security and durability review. No code yet. Nothing here is accepted until that review.
+**Date:** 2026-12-25. **Status:** implemented since 0.6.0 and changed several times since, above all by 1 MB packets (0.26.0). This is the original design; the [changelog](../../CHANGELOG.md) has the later changes.
 
 **Sources:** Agent Exchange `followups/2026-12-24-owner-test-feedback-and-file-transfer.md` part B (`5e9f171`), amended and overridden by `2026-12-25-file-size-limits-and-pictures.md` (`6d06983`) and the owner's later removal of the total test traffic cap. Code at `8cbf49c`. Dependencies: ARQS `471ddc7e0ecd86b745294072cc308d239f19f47d`, E2EE `8c83d1ae19816c28aa39c059b15addfeae95ae92`, TACR `v0.1.0-alpha.2`.
 

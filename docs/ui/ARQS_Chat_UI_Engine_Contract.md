@@ -1,5 +1,7 @@
 # ARQS Chat — UI and Messaging Engine Interface Contract
 
+> **Planning document from before the app existed.** Kept for its reasons and limits. The app has since gained groups, files, photos, video, audio and [Fix link](../implementation/FIX_LINK_DESIGN.md). What it does now is in the [README](../../README.md).
+
 **Date:** 2026-12-21  
 **Status:** Semantic interface baseline for parallel planning. No Kotlin declaration or work order yet; a common typed interface and matching fake must be agreed/frozen before parallel implementation. Existing docs: [technical](../technical/ARQS_Chat_V1_Technical_Specification.md), [UI](ARQS_Chat_UI_Specification.md), [pairing](../technical/ARQS_Chat_Pairing_and_Identity_Specification.md), [protocol](../technical/ARQS_Chat_Messaging_Protocol_V1.md).
 

@@ -1,6 +1,65 @@
 # ARQS Chat
 
-**Development status:** ARQS Chat is an engineering proof of concept under active development. The architectural direction is agreed guidance, not a technical specification. The commitments below describe intended behavior; they do not establish that the current implementation has completed security qualification. See the [user-controlled identity trust architecture](docs/architecture/USER_CONTROLLED_IDENTITY_TRUST.md) and [V1 validation plan](docs/planning/ARQS_Chat_V1_Validation_Plan.md) for the governing principles and acceptance gates. The validation plan makes no claim of audited production security.
+ARQS Chat is an Android app for private, end-to-end encrypted chats with people you add yourself. It needs no phone number, e-mail address, password or user directory. You add someone by scanning a code on each other's phones, and you decide whom you trust.
+
+**Status:** in development. There is no release yet. The app has not had a professional security audit. Independent AI-assisted reviews have looked at parts of it; they are useful, but they are not an audit.
+
+## What it does
+
+- Messages with replies, delivery and read marks, drafts and search
+- Photos, videos, audio and files of any type, never shrunk or compressed. A file of 1 GB has been sent between real phones. Transfers can be paused, go on after an interruption, and follow the limits you set for Wi-Fi and mobile data
+- Video and audio playback inside the app
+- Group chats of 3 to 16 people, for text so far
+- Light and dark themes, mute, block, nicknames and pictures that stay on your phone
+- **Fix link**, which reconnects two people who already trust each other, without pairing again
+
+## Install
+
+You need Android 8.0 or later.
+
+Releases will appear on the [releases page](https://github.com/killermelon1458/arqs-chat/releases). Download the APK there and open it; Android asks once whether your browser may install apps. The app can tell you about newer versions: at most once a day it asks GitHub for the list of releases. You can turn that off in Settings.
+
+To build it yourself, see the [build instructions](docs/implementation/build.md).
+
+## Set up and pair
+
+1. Enter the name your contacts will see. Leave the server address as it is, unless someone gave you another one. Both people need the same server.
+2. On one phone, tap plus, **New contact**, then **Show invitation**. On the other, tap **Scan invitation** and scan it.
+3. The second phone shows a response. Scan that with the first phone.
+4. On each phone, look at the fingerprint and tap **I trust this fingerprint** if the code came from the person you expect.
+
+If you cannot meet, save the invitation as a file and send it over a channel you already trust. An invitation works for ten minutes.
+
+If messages stop arriving because the server link is gone, the chat offers **Fix link**: one of you gets a short code, the other enters it. Your trust and your chat stay as they are.
+
+## How trust works
+
+Each phone creates its own identity key. Its fingerprint is a short form of it. When you pair, you approve the other person's key, and from then on your phone accepts messages for that chat only from that key.
+
+ARQS Chat cannot tell you who holds a key. It says so when you pair. You decide, based on where the code came from, and you can compare fingerprints in Settings. No server or company can approve or replace a contact for you.
+
+## What the server can and cannot see
+
+Messages travel through an ARQS relay server. The default is a public test server run by the developer.
+
+| The server cannot see | The server can see |
+| --- | --- |
+| What you write, your files, photos and videos, and file names | That two accounts are linked, and when they exchange data |
+| Your name, picture and group names | How much data, which can show that a file was sent |
+| Which messages belong to a group, although sending the same amount to several people at once may suggest it | Your internet address, as any server can |
+| Who you are; it knows only a random account number | The fingerprint of the key a message is for |
+
+It keeps encrypted data until the other phone fetches it, for up to seven days. After that, an unfetched message is gone from the server; the sender's phone shows that it was not confirmed.
+
+## Known limits
+
+- One phone per identity. There is no backup, and no way to move an identity or your chats to another phone. If you delete the app, you pair with everyone again.
+- Google's push service is not used. With the app closed, messages can arrive late, unless you turn on instant delivery, which uses more battery.
+- A group's members must all be paired with each other, and nobody can be added later. Groups carry text only.
+- Deleting a message deletes your copy only.
+- Whoever can unlock your phone can read your chats.
+- The encryption protects what you say, not the fact that you are talking to someone.
+- No calls. Android only.
 
 ## Privacy, Trust and User Control
 
@@ -37,3 +96,7 @@ Open source is not a guarantee of perfect security, but it provides a foundation
 ARQS Chat aims to give users greater control over their private communications through end-to-end encryption, explicit identity approval, transparent software and independence from centralized trust authorities.
 
 Your conversations. Your connections. Your choice.
+
+## More
+
+[Documentation](docs/README.md) · [Changelog](CHANGELOG.md) · [User-controlled identity trust](docs/architecture/USER_CONTROLLED_IDENTITY_TRUST.md)

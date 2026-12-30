@@ -1,6 +1,6 @@
 # KEY-R1 design: one Keystore key for pairing-session rows
 
-Status: **design only, not implemented.** Independent review and the decisions at the end come first. Base `cb89cba`; revised after independent review of `d898d24`; E2EE pinned at `8c83d1ae19816c28aa39c059b15addfeae95ae92`.
+Status: implemented on 2026-12-24. This is the original design. Base `cb89cba`; revised after independent review of `d898d24`; E2EE pinned at `8c83d1ae19816c28aa39c059b15addfeae95ae92`.
 
 ## Problem
 

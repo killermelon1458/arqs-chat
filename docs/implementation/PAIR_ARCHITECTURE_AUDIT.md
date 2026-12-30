@@ -1,5 +1,7 @@
 # PAIR architecture, implementation, and reuse audit
 
+> **Historical.** A working record of the first pairing implementation, kept for its reasons. The current rules are in the [pairing specification](../technical/ARQS_Chat_Pairing_and_Identity_Specification.md) and the open points in the [release blockers](PAIR_RELEASE_BLOCKERS.md).
+
 **Status:** Historical read-only audit for owner review · 2026-12-22
 **Scope:** PAIR implementation at the preserved task worktree; no PAIR code, dependencies, or architecture were changed during this audit.
 

@@ -581,6 +581,26 @@ class RoomChatEngineTest {
         await { alice.engine.linkFixes.value.isEmpty() && alice.engine.unfinished.value == null }
     }
 
+    @Test fun contactsWhoBothMovedToAnotherServerNeedNoNewPairing() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        val trust = alice.contact().fingerprint
+        alice.switchServer()
+        bob.switchServer()
+        val contact = alice.engine.conversations.value.single().contact
+        alice.engine.submit(Command.GetLinkCode(contact)).ok()
+        await { alice.engine.linkFixes.value.singleOrNull()?.code != null }
+        val code = alice.engine.linkFixes.value.single().code!!
+        bob.engine.submit(Command.EnterLinkCode(bob.engine.conversations.value.single().contact, code)).ok()
+        for (device in listOf(alice, bob)) await {
+            device.engine.linkFixes.value.singleOrNull()?.result == LinkFixResult.Fixed
+        }
+        assertEquals(trust, alice.contact().fingerprint)
+        alice.send("from the new server")
+        bob.received("from the new server")
+        bob.send("here too")
+        alice.received("here too")
+    }
+
     @Test fun aServerChangedWhileAnEnrollmentIsBeingStoredIsNotMarkedActive() = runBlocking<Unit> {
         val alice = device()
         alice.ready()

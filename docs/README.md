@@ -1,9 +1,15 @@
 # ARQS Chat documentation
 
-This directory is the canonical home for ARQS Chat planning documentation.
-The original planning set is retained in the [Agent Exchange snapshot](https://github.com/killermelon1458/agent-exchange/tree/db1bbb0e392e666a58acecc3f62650b7834ff7bd/projects/arqs-chat).
+This directory holds the design, the rules and the working records of ARQS Chat. For what the app is and does, start with the [README](../README.md).
 
-Follow the sections in order, reading each section from top to bottom.
+Most planning documents were written before the app existed. They still give the reasons and the limits that apply, but where they differ from the app, these describe it as it is now:
+
+- [User-controlled identity trust](architecture/USER_CONTROLLED_IDENTITY_TRUST.md), the governing principle
+- [Pairing and identity](technical/ARQS_Chat_Pairing_and_Identity_Specification.md) and [Fix link](implementation/FIX_LINK_DESIGN.md)
+- [Group messaging](technical/ARQS_Chat_Group_Messaging_V1.md) and [file transfer](implementation/FILE_TRANSFER_DESIGN.md)
+- [Building](implementation/build.md), [making a release](implementation/RELEASING.md) and the [changelog](../CHANGELOG.md)
+
+The original planning set is retained in the [Agent Exchange snapshot](https://github.com/killermelon1458/agent-exchange/tree/db1bbb0e392e666a58acecc3f62650b7834ff7bd/projects/arqs-chat).
 
 ## 1. Architecture and reuse
 

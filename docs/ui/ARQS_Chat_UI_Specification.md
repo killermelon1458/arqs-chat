@@ -1,5 +1,7 @@
 # ARQS Chat — UI Specification (V1)
 
+> **Planning document from before the app existed.** Kept for its reasons and limits. The app has since gained groups, files, photos, video, audio and [Fix link](../implementation/FIX_LINK_DESIGN.md). What it does now is in the [README](../../README.md).
+
 **Date:** 2026-12-21  
 **Status:** Design requirements for future work, not an execution assignment.  
 **Sources:** [product requirements](../product/ARQS_Chat_V1_Product_Requirements.md), [pairing](../technical/ARQS_Chat_Pairing_and_Identity_Specification.md), [engine contract](ARQS_Chat_UI_Engine_Contract.md), [reuse audit](../architecture/ARQS_Chat_Pairing_Reuse_Audit.md).

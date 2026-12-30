@@ -1,5 +1,7 @@
 # ARQS Chat — Implementation Planning and Agent Responsibilities (V1)
 
+> **Planning document from before the app existed.** Kept for its reasons and limits. The app has since gained groups, files, photos, video, audio and [Fix link](../implementation/FIX_LINK_DESIGN.md). What it does now is in the [README](../../README.md).
+
 **Date:** 2026-12-21  
 **Status:** Coordination design only. No implementation instructions, work orders, execution, repository creation, build, commit in another repository, or release authorization. This document describes the intended split after the owner explicitly launches future work.
 

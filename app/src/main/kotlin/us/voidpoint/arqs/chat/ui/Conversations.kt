@@ -68,7 +68,8 @@ fun ConversationsScreen(model: AppViewModel) {
                 )
                 PairingEntries(model)
                 if (conversations.isEmpty() && groups.isEmpty()) {
-                    Text("No conversations yet. Tap the plus button to add a contact.", Modifier.padding(24.dp))
+                    Text("No chats yet. Tap the plus button to add someone. They need ARQS Chat on their phone too, and you scan a code " +
+                                "on each other's phones.", Modifier.padding(24.dp))
                 } else {
                     val rows = remember(conversations, groups) { chatList(conversations, groups) }
                     // The last chat can be scrolled clear of the buttons.
@@ -156,7 +157,7 @@ private fun AddChoice(text: String, icon: ImageVector, onClick: () -> Unit) {
 @Composable
 fun OfflineBanner(enrollment: EnrollmentStatus) {
     val text = when (enrollment) {
-        EnrollmentStatus.Uncertain -> "Server enrollment is unconfirmed. Check Settings."
+        EnrollmentStatus.Uncertain -> "The server has not confirmed this phone yet. Check Settings."
         else -> return
     }
     Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
