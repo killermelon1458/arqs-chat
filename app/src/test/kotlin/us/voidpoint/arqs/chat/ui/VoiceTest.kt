@@ -56,7 +56,11 @@ class VoiceTest {
         )
     }
 
-    private fun until(condition: () -> Boolean) = compose.waitUntil(5_000, condition)
+    /** The model works on the main looper, which has to run meanwhile. */
+    private fun until(condition: () -> Boolean) = compose.waitUntil(5_000) {
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        condition()
+    }
 
     /** A recording under way, which will be readable with this length; null leaves it unreadable. */
     private fun record(ms: Long? = 4_000): File {
@@ -92,8 +96,6 @@ class VoiceTest {
         compose.onNodeWithContentDescription("Send").assertIsNotEnabled()
         canAttach = true
         since = android.os.SystemClock.elapsedRealtime()
-        compose.mainClock.autoAdvance = false
-        compose.mainClock.advanceTimeBy(100)
         compose.onNodeWithContentDescription("Delete recording").assertIsDisplayed()
         compose.onNodeWithContentDescription("Stop recording").performClick()
         assertEquals(1, stopped)
