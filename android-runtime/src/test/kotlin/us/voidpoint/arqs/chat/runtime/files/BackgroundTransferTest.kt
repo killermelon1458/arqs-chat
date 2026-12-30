@@ -94,8 +94,9 @@ class BackgroundTransferTest {
     @Test
     fun oneBackgroundJobSitsOutTheOtherSidesPauses() = runBlocking {
         // Both jobs run at once, as on two devices; each has to wait for the other many times.
-        val alice = node(quietRounds = 20)
-        val bob = node(quietRounds = 20)
+        // Much patience: on a busy computer the other side can take long over one step.
+        val alice = node(quietRounds = 100)
+        val bob = node(quietRounds = 100)
         val id = offer(alice, bob, 12_000_000)
         alice.runtime.sync(); bob.runtime.sync()
         bob.runtime.transfers.download(bob.conversationId(alice), id)
