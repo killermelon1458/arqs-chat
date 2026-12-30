@@ -232,11 +232,16 @@ class GroupDeviceTest {
             }
             // The codes of a real invitation, read back on this device, and what the scanner's camera gives.
             "codes" -> {
+                var before = android.os.SystemClock.elapsedRealtime()
+                fun took(): Long = android.os.SystemClock.elapsedRealtime().let { now -> (now - before).also { before = now } }
                 val session = engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
                 val text = engine.exportPairing(session).ok().copyBytes().toString(Charsets.UTF_8)
+                val made = took()
                 engine.submit(Command.CancelPairing(session)).ok()
+                took()
                 val whole = us.voidpoint.arqs.chat.ui.logic.pairingCode(text)!!
                 check(us.voidpoint.arqs.chat.ui.reads(us.voidpoint.arqs.chat.ui.singlePairingImage(whole)!!, whole)) { "unreadable" }
+                report("invitation made in ${made}ms, one code drawn and read in ${took()}ms")
                 report("single=${whole.length} modules=${us.voidpoint.arqs.chat.ui.pairingQr(whole, 1)!!.width - 8}")
                 val codes = pairingCodes(text)!!
                 val reader = PairingCodeReader()
