@@ -43,6 +43,8 @@ class MainActivity : ComponentActivity() {
     /** The conversation of a tapped notification, until it has been opened. */
     private var requested by mutableStateOf<String?>(null)
 
+    private lateinit var model: AppViewModel
+
     private val engine get() = (application as ChatApplication).engine
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,7 +56,7 @@ class MainActivity : ComponentActivity() {
         // included (owner decision): receiving pairing data never establishes trust.
         enableEdgeToEdge()
         val engine = engine
-        val model = ViewModelProvider(this, viewModelFactory {
+        model = ViewModelProvider(this, viewModelFactory {
             initializer { AppViewModel(engine, createSavedStateHandle()) }
         })[AppViewModel::class.java]
         setContent {
@@ -99,6 +101,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         NotificationOpen.take()?.let { requested = it }
+        // Shown once the app is set up.
+        ShareInto.take()?.let(model::share)
     }
 
     override fun onStart() {

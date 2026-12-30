@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- A stand-in for another app that shares files into ARQS Chat. -->
+        <activity android:name="us.voidpoint.arqs.chat.other.ShareSource" android:exported="true" />
+        <provider
+            android:name="us.voidpoint.arqs.chat.other.ShareSource$Files"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

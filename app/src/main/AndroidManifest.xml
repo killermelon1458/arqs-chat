@@ -62,6 +62,20 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <!-- What another app shares. It only passes it on to the app's own screen, where the user chooses the chat. -->
+        <activity
+            android:name=".ShareInto"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <!-- Read-only, and only through a grant for one file the user chose to open elsewhere. -->
         <provider
             android:name=".ui.OpenFileProvider"

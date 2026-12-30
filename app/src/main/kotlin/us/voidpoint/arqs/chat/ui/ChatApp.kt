@@ -83,6 +83,7 @@ private fun Screens(model: AppViewModel) {
                 Screen.Search -> SearchScreen(model)
                 Screen.NewChat -> NewChatScreen(model)
                 Screen.Settings -> SettingsScreen(model)
+                Screen.ShareTo -> ShareScreen(model)
                 is Screen.Chat -> ChatScreen(model, screen)
                 is Screen.Contact -> ContactScreen(model, screen.id)
                 is Screen.Group -> GroupScreen(model, screen)

@@ -258,13 +258,13 @@ class ChatScreensTest {
             Column {
                 ComposerBar(
                     "Look at this", null, true, {}, {}, {},
-                    attachment = PendingAttachment(UUID.randomUUID(), true, "hills.png", "image/png", png.size.toLong(), png),
+                    waiting = listOf(PendingAttachment(UUID.randomUUID(), true, "hills.png", "image/png", png.size.toLong(), png)),
                 )
                 ComposerBar(
                     "", null, false, {}, {}, {},
-                    attachment = PendingAttachment(
+                    waiting = listOf(PendingAttachment(
                         UUID.randomUUID(), false, "holiday.zip", "application/zip", 4_000_000, error = "That file is too large.",
-                    ),
+                    )),
                 )
             }
         }

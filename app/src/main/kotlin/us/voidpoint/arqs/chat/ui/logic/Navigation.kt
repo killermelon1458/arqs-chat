@@ -8,6 +8,8 @@ sealed interface Screen {
     data object Search : Screen
     data object NewChat : Screen
     data object Settings : Screen
+    /** Choosing the chat for what another app shared. */
+    data object ShareTo : Screen
     data class Chat(
         val id: ConversationId, val contact: ContactId, val target: MessageId? = null, val targetOrder: Long? = null,
     ) : Screen
@@ -25,6 +27,8 @@ fun encode(screen: Screen): String = when (screen) {
     Screen.Search -> "search"
     Screen.NewChat -> "new"
     Screen.Settings -> "settings"
+    // Not found again after the process ended, as what was shared is gone then.
+    Screen.ShareTo -> "share"
     is Screen.Chat -> listOfNotNull("chat", screen.id.value, screen.contact.value, screen.target?.value, screen.targetOrder).joinToString("/")
     is Screen.Contact -> "contact/${screen.id.value}"
     is Screen.Group -> listOfNotNull("group", screen.id.value, screen.target?.value, screen.targetOrder).joinToString("/")

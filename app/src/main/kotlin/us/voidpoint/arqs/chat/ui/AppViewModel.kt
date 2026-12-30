@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -49,8 +50,51 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     /** Kept here so that moving between screens does not restart its waits. */
     val banner = us.voidpoint.arqs.chat.ui.logic.BannerState()
 
-    /** The photo or file waiting in each message box. Not kept across process death. */
-    val attachments = mutableStateMapOf<ConversationId, PendingAttachment>()
+    /** The photos and files waiting in each message box, in the order they are sent. Not kept across process death. */
+    val attachments = mutableStateMapOf<ConversationId, List<PendingAttachment>>()
+
+    fun attach(id: ConversationId, item: PendingAttachment) {
+        attachments[id] = attachments[id].orEmpty() + item
+    }
+
+    fun isAttached(id: ConversationId, item: UUID) = attachments[id].orEmpty().any { it.id == item }
+
+    /** Puts [result] in the place of [item], or takes the item away for null. False when the user already did. */
+    fun prepared(id: ConversationId, item: UUID, result: PendingAttachment?): Boolean {
+        val waiting = attachments[id].orEmpty()
+        if (!isAttached(id, item)) return false
+        setAttachments(id, waiting.mapNotNull { if (it.id == item) result else it })
+        return true
+    }
+
+    fun removeAttachment(id: ConversationId, item: UUID) {
+        attachments[id].orEmpty().find { it.id == item }?.source?.delete()
+        prepared(id, item, null)
+    }
+
+    private fun setAttachments(id: ConversationId, items: List<PendingAttachment>) {
+        if (items.isEmpty()) attachments.remove(id) else attachments[id] = items
+    }
+
+    /** What another app shared, until a chat is chosen for it. In memory only. */
+    var shared by mutableStateOf<Shared?>(null)
+        private set
+
+    /** Asks which chat [content] is for. Nothing is sent before the user taps Send there. */
+    fun share(content: Shared) {
+        shared = content
+        update(listOf(Screen.Conversations, Screen.ShareTo))
+    }
+
+    /** Puts what was shared into the message box of [target]. */
+    fun shareInto(target: Screen, id: ConversationId, addText: SharedText, attach: (List<Uri>) -> Unit) {
+        val content = shared ?: return
+        val composer = composer(id)
+        content.text?.let { edit(id, sharedText(composer.text, it, addText), composer.replyTo, composer.replySender) }
+        update(listOf(Screen.Conversations, target))
+        shared = null
+        if (content.files.isNotEmpty()) attach(content.files)
+    }
 
     /** Decoded pictures of the chat, so that scrolling does not decode them again. */
     val photos = LoadCache<PhotoKey, ImageBitmap>(12) { key ->
@@ -72,6 +116,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     fun navigate(target: Screen) = update(stack + target)
     fun back() {
+        if (screen == Screen.ShareTo) shared = null
         if (stack.size > 1) update(stack.dropLast(1))
     }
     fun replace(target: Screen) = update(stack.dropLast(1) + target)
@@ -163,7 +208,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     fun send(id: ConversationId, mobileData: Boolean = false) {
         val composer = composer(id)
         if (composer.inFlight) return
-        attachments[id]?.let { return sendWithAttachment(id, composer, it, mobileData) }
+        attachments[id]?.let { return sendWithAttachments(id, composer, it, mobileData) }
         if (composer.text.isBlank()) return
         val action = composer.pending
             ?.takeIf {
@@ -192,33 +237,40 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         }
     }
 
-    /** The text, if any, is its own message; the engine queues both or neither. */
-    private fun sendWithAttachment(
-        id: ConversationId, composer: Composer, attachment: PendingAttachment, mobileData: Boolean,
+    /**
+     * The text, if any, is its own message before the first file; the engine queues both or neither.
+     * What could not be queued stays in the message box.
+     */
+    private fun sendWithAttachments(
+        id: ConversationId, composer: Composer, items: List<PendingAttachment>, mobileData: Boolean,
     ) {
-        if (!attachment.ready) return
-        val source = attachment.source
-        val bytes = if (source == null) checkNotNull(attachment.bytes) else ByteArray(0)
+        if (items.any { !it.ready }) return
         val text = composer.text
         val replyTo = composer.replyTo
         if (text.isBlank() && replyTo != null) {
             message = "A photo or file alone cannot be a reply. Add some text, or cancel the reply."
             return
         }
-        val caption = text.takeIf { it.isNotBlank() }?.let { SendText(UUID.randomUUID(), id, it, replyTo) }
+        var caption = text.takeIf { it.isNotBlank() }?.let { SendText(UUID.randomUUID(), id, it, replyTo) }
         composer.inFlight = true
         viewModelScope.launch {
             try {
-                val action = SendFile(attachment.id, id, attachment.name, attachment.mediaType, bytes, caption, source, mobileData)
-                when (val result = engine.sendFile(action)) {
-                    is Admission.Accepted -> {
-                        if (attachments[id]?.id == attachment.id) attachments.remove(id)
-                        source?.delete()
-                        if (caption != null) {
-                            edit(id, composer.text.removePrefix(text), composer.replyTo.takeIf { it != replyTo })
+                for (item in items) {
+                    // Taken out while the ones before it were queued.
+                    if (!isAttached(id, item.id)) continue
+                    val action = SendFile(
+                        item.id, id, item.name, item.mediaType, item.bytes ?: ByteArray(0), caption, item.source, mobileData,
+                    )
+                    when (val result = engine.sendFile(action)) {
+                        is Admission.Accepted -> {
+                            removeAttachment(id, item.id)
+                            if (caption != null) {
+                                edit(id, composer.text.removePrefix(text), composer.replyTo.takeIf { it != replyTo })
+                            }
+                            caption = null
                         }
+                        is Admission.Rejected -> return@launch reportFile(result.error)
                     }
-                    is Admission.Rejected -> reportFile(result.error)
                 }
             } finally {
                 composer.inFlight = false

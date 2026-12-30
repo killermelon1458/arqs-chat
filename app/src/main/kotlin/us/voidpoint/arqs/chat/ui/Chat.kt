@@ -1,5 +1,9 @@
 package us.voidpoint.arqs.chat.ui
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import us.voidpoint.arqs.chat.ui.logic.formatSize
 import us.voidpoint.arqs.chat.ui.logic.asksForMobileData
 import android.net.ConnectivityManager
@@ -167,20 +171,21 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 val replyTo = composer.replyTo
                 val acceptsFiles = summary?.acceptsFiles == true
                 val original = replyTo?.let { id -> shown.messages.find { it.id == id } }
-                val pending = model.attachments[screen.id]
+                val pending = model.attachments[screen.id].orEmpty()
                 ComposerBar(
                     text = composer.text,
                     reply = replyTo?.let { original?.text ?: "Original message" },
                     replyThumbnail = original?.let { rememberPhoto(model, screen.id, it) },
-                    canSend = if (pending == null) canSend(gate, composer.text, composer.inFlight)
-                    else gate.live && !composer.inFlight && pending.ready,
+                    canSend = if (pending.isEmpty()) canSend(gate, composer.text, composer.inFlight)
+                    else gate.live && acceptsFiles && !composer.inFlight && pending.all { it.ready },
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
                     onSend = {
-                        if (pending != null && asksForMobileData(metered(appContext), pending.size, limits)) {
+                        val asking = pending.filter { asksForMobileData(metered(appContext), it.size, limits) }
+                        if (asking.isNotEmpty()) {
                             // Sent without the agreement, it is held until Wi-Fi by itself.
                             mobile = MobileAsk(
-                                "Send ${formatSize(pending.size)} on mobile data?",
+                                "Send ${formatSize(asking.sumOf { it.size })} on mobile data?",
                                 { model.send(screen.id, mobileData = true) },
                                 { model.send(screen.id) },
                             )
@@ -195,8 +200,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     onAttachUnavailable = {
                         model.message = "This person cannot receive files yet. Their app may need an update."
                     },
-                    attachment = pending,
-                    onRemoveAttachment = { model.attachments.remove(screen.id)?.source?.delete() },
+                    waiting = pending,
+                    onRemove = { model.removeAttachment(screen.id, it) },
                 )
             }
         },
@@ -458,8 +463,8 @@ fun ComposerBar(
     /** The attach button looks disabled but still handles taps, to explain why. */
     attachDisabledButTappable: Boolean = false,
     onAttachUnavailable: () -> Unit = {},
-    attachment: PendingAttachment? = null,
-    onRemoveAttachment: () -> Unit = {},
+    waiting: List<PendingAttachment> = emptyList(),
+    onRemove: (UUID) -> Unit = {},
     replyThumbnail: ImageBitmap? = null,
     /** False where files cannot be sent at all, as in a group. */
     attachments: Boolean = true,
@@ -495,7 +500,18 @@ fun ComposerBar(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
                 Column {
-                    attachment?.let { AttachmentPreview(it, onRemoveAttachment) }
+                    if (waiting.isNotEmpty()) {
+                        // Scrolls, so that many of them leave room for the text and the chat.
+                        Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                            waiting.forEach { key(it.id) { AttachmentPreview(it) { onRemove(it.id) } } }
+                        }
+                        if (waiting.size > 1) {
+                            Text(
+                                "${waiting.size} files, ${formatSize(waiting.sumOf { it.size })}",
+                                Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
                     TextField(
                         text, onText, Modifier.fillMaxWidth(), placeholder = { Label("Message") }, maxLines = 6,
                         colors = TextFieldDefaults.colors(
@@ -514,8 +530,11 @@ fun ComposerBar(
 
 @Composable
 private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Unit) {
-    val thumbnail by produceState<ImageBitmap?>(null, attachment.id, attachment.bytes) {
-        value = if (attachment.photo) attachment.bytes?.let { decodeImage(it, 256) } else null
+    val thumbnail by produceState<ImageBitmap?>(null, attachment.id, attachment.ready) {
+        value = if (!attachment.photo) null else {
+            val bytes = attachment.bytes ?: withContext(Dispatchers.IO) { runCatching { attachment.source?.readBytes() }.getOrNull() }
+            bytes?.let { decodeImage(it, 256) }
+        }
     }
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
