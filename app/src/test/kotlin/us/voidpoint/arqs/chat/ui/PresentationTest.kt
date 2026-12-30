@@ -60,6 +60,9 @@ class PresentationTest {
         assertFalse("files and retries are not", missing.live)
         Trust.entries.filter { it != Trust.Verified }.forEach { assertFalse(sendGate(it, Route.Active, false).allowed) }
         assertEquals(RouteHelp.Unblock, sendGate(Trust.Verified, Route.Active, true).help)
+        Route.entries.filter { it != Route.Active }
+            .forEach { assertEquals(RouteHelp.FixLink, sendGate(Trust.Verified, it, false).help) }
+        assertEquals("without trust only a pairing helps", RouteHelp.ReviewTrust, sendGate(Trust.Revoked, Route.Missing, false).help)
         val open = sendGate(Trust.Verified, Route.Active, false)
         assertFalse(canSend(open, "  ", false))
         assertFalse(canSend(open, "hi", true))

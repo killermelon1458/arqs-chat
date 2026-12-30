@@ -64,7 +64,7 @@ class MigrationTest {
                     "(SELECT name FROM main.sqlite_master) AND name NOT LIKE 'sqlite_%' " +
                     "AND name NOT IN ('file_transfer', 'chunk_transfer', 'room_table_modification_log', " +
                     "'group_chat', 'group_member', 'group_event', 'group_outbound', " +
-                    "'group_message', 'group_delivery')",
+                    "'group_message', 'group_delivery', 'link_fix')",
                 null,
             ).use { c -> generateSequence { if (c.moveToNext()) c.getString(0) to c.getString(1) else null }.toList() }
             for ((table, sql) in extra) {
@@ -89,7 +89,7 @@ class MigrationTest {
         }
 
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
@@ -136,7 +136,7 @@ class MigrationTest {
             )
         }
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_5_6).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_5_6, MIGRATION_6_7).allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
             assertEquals(0, chat.installation()!!.groupRefusals)
@@ -144,6 +144,34 @@ class MigrationTest {
             assertEquals("kept", chat.messageDao().history("v").single().content)
             assertEquals(OutboxState.Pending, chat.outboxDao().outbox("o")!!.state)
             assertEquals(emptyList<GroupEntity>(), chat.groupDao().groups("me"))
+        } finally {
+            database.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    /** The released versions 0.24.0 to 0.28.0 use version 6. */
+    @Test
+    fun versionSixLosesOnlyWhatTheOldRouteRepairLeft() {
+        val name = "migration-${UUID.randomUUID()}"
+        val file = context.getDatabasePath(name)
+        file.parentFile!!.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            createVersion(db, 6)
+            for ((id, kind) in listOf("life:RepairWindow:c:x" to "life.RepairWindow", "life:Link:c:y" to "life.Link")) {
+                db.execSQL(
+                    "INSERT INTO cleanup_task (id,type,targetKind,targetId,state,attemptCount,nextAttemptAtMs," +
+                        "lastError,terminalReason,createdAtMs,updatedAtMs) VALUES " +
+                        "('$id','Other','$kind','y','Pending',0,NULL,NULL,NULL,1,1)",
+                )
+            }
+        }
+        val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
+            .addMigrations(MIGRATION_6_7).allowMainThreadQueries().build()
+        try {
+            val chat = ChatStore(database)
+            assertEquals(listOf("life:Link:c:y"), chat.transportDao().dueCleanup(Long.MAX_VALUE, 10).map { it.id })
+            assertEquals(emptyList<LinkFixEntity>(), chat.linkFixDao().all())
         } finally {
             database.close()
             context.deleteDatabase(name)
