@@ -13,7 +13,16 @@ import java.io.ByteArrayInputStream
 import android.graphics.ImageDecoder
 import android.os.Build
 import androidx.compose.foundation.Image
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -100,6 +109,26 @@ fun WideButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 @Composable
 fun WideOutlinedButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Label(text) }
+}
+
+/**
+ * For the one box of a screen that is only for typing into it: the cursor is in it and the keyboard
+ * shows when the screen opens, but not again when the user comes back to it.
+ */
+@Composable
+fun rememberFirstFocus(): Modifier {
+    val focus = remember { FocusRequester() }
+    var opened by rememberSaveable { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        if (opened) return@LaunchedEffect
+        // A dialog's window needs a frame before it can take the keyboard.
+        withFrameNanos {}
+        focus.requestFocus()
+        keyboard?.show()
+        opened = true
+    }
+    return Modifier.focusRequester(focus)
 }
 
 /** Decoded pictures shared by every place that shows one. A stored picture never changes under its reference. */

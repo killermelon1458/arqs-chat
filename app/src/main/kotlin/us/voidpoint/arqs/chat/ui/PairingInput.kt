@@ -20,10 +20,10 @@ import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.PairingSource
 
 /** Dark on white with a quiet zone in every theme. Null when the data does not fit; never truncated. */
-fun pairingQr(text: String, size: Int = 1024): Bitmap? = runCatching {
+fun pairingQr(text: String, size: Int = 1024, level: ErrorCorrectionLevel = ErrorCorrectionLevel.L): Bitmap? = runCatching {
+    // Naming a character set would only make the code of plain characters larger.
     val hints = mapOf(
-        EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
-        EncodeHintType.CHARACTER_SET to "UTF-8",
+        EncodeHintType.ERROR_CORRECTION to level,
         EncodeHintType.MARGIN to 4,
     )
     val matrix = MultiFormatWriter().encode(text, BarcodeFormat.QR_CODE, size, size, hints)
@@ -43,9 +43,6 @@ fun rememberPairingInput(model: AppViewModel): PairingInput {
     // Deliberately not saveable: pasted pairing data never enters saved instance state.
     var pasting by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf("") }
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.let { model.import(it.toByteArray(Charsets.UTF_8), PairingSource.Camera) }
-    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -59,13 +56,21 @@ fun rememberPairingInput(model: AppViewModel): PairingInput {
             else model.import(bytes, PairingSource.File)
         }
     }
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val text = result.contents
+        if (text != null) model.import(text.toByteArray(Charsets.UTF_8), PairingSource.Camera)
+        else if (result.originalIntent?.getBooleanExtra(PairingScannerActivity.USE_FILE, false) == true) {
+            model.message = "Ask the other person to tap Save as file and send you the file, then choose it here."
+            picker.launch(arrayOf("*/*"))
+        }
+    }
     if (pasting) {
         AlertDialog(
             onDismissRequest = { pasting = false; pasted = "" },
             title = { Text("Paste pairing data") },
             text = {
                 OutlinedTextField(
-                    pasted, { pasted = it.take(AppViewModel.MAX_ARTIFACT_BYTES) }, maxLines = 6,
+                    pasted, { pasted = it.take(AppViewModel.MAX_ARTIFACT_BYTES) }, rememberFirstFocus(), maxLines = 6,
                     label = { Label("Pairing data") },
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                 )
@@ -90,7 +95,7 @@ fun rememberPairingInput(model: AppViewModel): PairingInput {
             scanner.launch(
                 ScanOptions().setCaptureActivity(PairingScannerActivity::class.java)
                     .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setOrientationLocked(false).setBeepEnabled(false)
-                    .setPrompt("Scan the ARQS Chat pairing code"),
+                    .setPrompt("Hold the camera on the ARQS Chat pairing code"),
             )
         },
         paste = { pasting = true },

@@ -205,18 +205,19 @@ fun AlertDialog(
     text = text?.let { { OwnTextMenu { Selectable { it() } } } },
 )
 
-/** A message from the app. It stays until dismissed, so that it can be read and copied. */
+/** A message from the app. It closes by itself; see [rememberClosing]. */
 @Composable
 fun NoticeBar(message: String, onDismiss: () -> Unit, modifier: Modifier = Modifier, open: (() -> Unit)? = null) {
+    val closing = rememberClosing(message, onDismiss)
     Surface(
-        modifier.fillMaxWidth().padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        modifier.then(closing.whole).fillMaxWidth().padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite },
         color = MaterialTheme.colorScheme.inverseSurface,
         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
         shape = MaterialTheme.shapes.medium,
         shadowElevation = 4.dp,
     ) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(message, Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
+            Text(message, Modifier.weight(1f).then(closing.words).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
             val colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary)
             open?.let { TextButton(it, colors = colors) { Label("Open") } }
             TextButton(onDismiss, colors = colors) { Label("Dismiss") }

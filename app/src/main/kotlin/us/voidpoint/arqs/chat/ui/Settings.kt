@@ -180,6 +180,9 @@ fun SettingsScreen(model: AppViewModel) {
                 Text("Received data lost before it could be read: " + diagnostics.lostMessages)
                 TextButton(onClick = { model.submit(Command.AcknowledgeLostMessages(diagnostics.lossMark)) }) { Label("Dismiss loss record") }
             }
+            if (diagnostics.linksLeftBehind > 0) Text(linksLeftText(diagnostics.linksLeftBehind))
+            if (diagnostics.setAsidePairings > 0) Text(setAsideText(diagnostics.setAsidePairings))
+            diagnostics.unreadablePairings.map(::unreadableText).distinct().forEach { Text(it) }
             if (diagnostics.waitingMessages > 0) {
                 Text("Received data waiting for a pairing to finish: " + diagnostics.waitingMessages)
             }

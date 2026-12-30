@@ -22,6 +22,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import java.time.Duration
+import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -134,9 +136,17 @@ fun messageInfo(message: Message): List<String> = buildList {
         add("Size: ${formatSize(it.size)}")
         add("Type: ${it.mediaType}")
     }
-    val time = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
-        .format(message.timestamp.atZone(ZoneId.systemDefault()))
-    add(if (message.direction == Direction.Outgoing) "Sent: $time" else "Received: $time")
+    fun time(at: Instant) = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).format(at.atZone(ZoneId.systemDefault()))
+    val written = message.writtenAt
+    if (message.direction == Direction.Outgoing) {
+        add("Sent: ${time(message.timestamp)}")
+    } else {
+        // By the sender's clock, so it is only told and never used to put messages in order.
+        if (written != null && Duration.between(written, message.timestamp) > Duration.ofMinutes(1)) {
+            add("Written: ${time(written)}, by the sender's clock")
+        }
+        add("Received: ${time(message.timestamp)}")
+    }
     delivery(message)?.let { add("Status: ${it.label}") }
     message.deliveries.forEach { add(recipientLine(it)) }
 }

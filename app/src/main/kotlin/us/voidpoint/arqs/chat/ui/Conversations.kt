@@ -1,13 +1,24 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -15,6 +26,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,49 +46,100 @@ fun ConversationsScreen(model: AppViewModel) {
     val conversations by model.engine.conversations.collectAsStateWithLifecycle()
     val installation by model.engine.installation.collectAsStateWithLifecycle()
     val groups by model.engine.groups.collectAsStateWithLifecycle()
-    Page(
-        "ARQS Chat", null,
-        actions = {
-            IconButton(onClick = { model.navigate(Screen.Settings) }, Modifier.size(48.dp)) { Icon(Icons.Default.Settings, "Settings") }
-        },
-        bottomBar = {
-            Row(
-                Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-            ) {
-                FilledTonalButton({ model.navigate(Screen.Search) }, Modifier.heightIn(min = 56.dp)) {
-                    Icon(Icons.Default.Search, null)
-                    Spacer(Modifier.width(8.dp))
-                    Label("Search")
-                }
-                Button({ model.navigate(Screen.NewChat) }, Modifier.heightIn(min = 56.dp)) {
-                    Icon(Icons.Default.Add, null)
-                    Spacer(Modifier.width(8.dp))
-                    Label("New chat")
-                }
-            }
-        },
-    ) { modifier ->
-        Column(modifier) {
-            OfflineBanner(installation.enrollment)
-            ConnectionNotice(model)
-            Notices(model)
-            DeliveryNotices()
-            if (conversations.isEmpty() && groups.isEmpty()) {
-                Text("No conversations yet. Tap New chat to pair with someone.", Modifier.padding(24.dp))
-            } else {
-                val rows = remember(conversations, groups) { chatList(conversations, groups) }
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(rows, key = { it.id.value.toString() }) { row ->
-                        when (row) {
-                            is ChatRow.Direct -> ConversationRow(row.summary) {
-                                model.navigate(Screen.Chat(row.summary.id, row.summary.contact))
+    Box(Modifier.fillMaxSize()) {
+        Page(
+            "ARQS Chat", null,
+            actions = {
+                IconButton(onClick = { model.navigate(Screen.Settings) }, Modifier.size(48.dp)) { Icon(Icons.Default.Settings, "Settings") }
+            },
+        ) { modifier ->
+            Column(modifier) {
+                OfflineBanner(installation.enrollment)
+                ConnectionNotice(model)
+                Notices(model)
+                DeliveryNotices()
+                if (conversations.isEmpty() && groups.isEmpty()) {
+                    Text("No conversations yet. Tap the plus button to add a contact.", Modifier.padding(24.dp))
+                } else {
+                    val rows = remember(conversations, groups) { chatList(conversations, groups) }
+                    // The last chat can be scrolled clear of the buttons.
+                    LazyColumn(Modifier.fillMaxSize().testTag("chats"), contentPadding = PaddingValues(bottom = 88.dp)) {
+                        items(rows, key = { it.id.value.toString() }) { row ->
+                            when (row) {
+                                is ChatRow.Direct -> ConversationRow(row.summary) {
+                                    model.navigate(Screen.Chat(row.summary.id, row.summary.contact))
+                                }
+                                is ChatRow.Group -> GroupRow(row.view) { model.navigate(Screen.Group(row.view.conversation)) }
                             }
-                            is ChatRow.Group -> GroupRow(row.view) { model.navigate(Screen.Group(row.view.conversation)) }
                         }
                     }
                 }
             }
+        }
+        ListButtons(
+            onSearch = { model.navigate(Screen.Search) },
+            onContact = { model.navigate(Screen.NewChat) },
+            onGroup = if (model.engine.groupsAvailable) { { model.navigate(Screen.NewGroup()) } } else null,
+        )
+    }
+}
+
+/** Search and plus at the bottom right. Plus opens the choice of what to add; without groups there is none. */
+@Composable
+fun BoxScope.ListButtons(onSearch: () -> Unit, onContact: () -> Unit, onGroup: (() -> Unit)?) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (open) 45f else 0f, label = "plus")
+    val choose = { action: () -> Unit -> { open = false; action() } }
+    BackHandler(open) { open = false }
+    if (open) {
+        // A tap anywhere else closes the menu and does nothing else.
+        Box(
+            Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { open = false } }
+                .semantics { onClick("Close menu") { open = false; true } },
+        )
+    }
+    Column(
+        Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(16.dp),
+        horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        AnimatedVisibility(
+            open && onGroup != null,
+            enter = fadeIn() + scaleIn(transformOrigin = TransformOrigin(1f, 1f)),
+            exit = fadeOut() + scaleOut(transformOrigin = TransformOrigin(1f, 1f)),
+        ) {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AddChoice("New contact", Icons.Default.PersonAdd, choose(onContact))
+                AddChoice("New group", Icons.Default.GroupAdd, choose(onGroup ?: {}))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            FloatingActionButton(
+                choose(onSearch), shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            ) { Icon(Icons.Default.Search, "Search") }
+            FloatingActionButton({ if (onGroup == null) onContact() else open = !open }, shape = CircleShape) {
+                Icon(
+                    Icons.Default.Add,
+                    if (onGroup == null) "New contact" else if (open) "Close menu" else "New contact or group",
+                    Modifier.rotate(turn),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddChoice(text: String, icon: ImageVector, onClick: () -> Unit) {
+    // Not the extended button, whose fixed height would cut large text.
+    Surface(
+        onClick, shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 6.dp,
+    ) {
+        Row(
+            Modifier.heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(icon, null)
+            Label(text, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -157,7 +225,7 @@ fun SearchScreen(model: AppViewModel) {
     Page("Search", model::back) { modifier ->
         Column(modifier.padding(horizontal = 16.dp)) {
             OutlinedTextField(
-                text, { text = it }, Modifier.fillMaxWidth(), singleLine = true,
+                text, { text = it }, Modifier.fillMaxWidth().then(rememberFirstFocus()), singleLine = true,
                 label = { Label("Search contacts and messages") },
             )
             // Contact names are matched here; message text is searched by the engine.

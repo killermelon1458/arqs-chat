@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.SystemClock
@@ -36,19 +37,17 @@ fun Notices(model: AppViewModel) {
         ) { model.submit(Command.AcknowledgeLostMessages(diagnostics.lossMark)) }
     }
     // Only about a size the user chose; the default falls back without a word.
-    diagnostics.limits.refusedPacketKib?.takeIf { diagnostics.limits.packetKib != null }?.let { Notice(refusedPacketText(it), null) {} }
+    diagnostics.limits.refusedPacketKib?.takeIf { diagnostics.limits.packetKib != null }?.let {
+        PassingNotice("packet", refusedPacketText(it))
+    }
     if (lost.isNotEmpty()) {
         Notice("Saved pairings whose protection key is lost: ${lost.size}. New pairing may be blocked.", "Set aside") {
             confirmLost = lost
         }
     }
     diagnostics.unreadablePairings.filterNot { it.rowId in lost }.forEach { pairing ->
-        val action = if (pairing.canSetAside) "Set aside" else null
-        Notice(
-            if (pairing.keyLost) "A saved pairing can no longer be read because its key is lost."
-            else "A saved pairing cannot be read right now.",
-            action,
-        ) { confirm = pairing }
+        val text = unreadableText(pairing)
+        if (pairing.canSetAside) Notice(text, "Set aside") { confirm = pairing } else PassingNotice("unreadable", text)
     }
     diagnostics.incompletePairings.forEach { pairing ->
         Notice(
@@ -61,13 +60,10 @@ fun Notices(model: AppViewModel) {
         IncompletePairingDialog(model, pairing) { incomplete = null }
     }
     if (diagnostics.linksLeftBehind > 0) {
-        Notice("A server link from an earlier pairing may remain (${diagnostics.linksLeftBehind}).", null) {}
+        PassingNotice("links", linksLeftText(diagnostics.linksLeftBehind))
     }
     if (diagnostics.setAsidePairings > 0) {
-        Notice(
-            "Pairings set aside: ${diagnostics.setAsidePairings}. Trust or server links they made may remain.",
-            null,
-        ) {}
+        PassingNotice("aside", setAsideText(diagnostics.setAsidePairings))
     }
     confirmLost?.let { rows ->
         Confirm(
@@ -152,6 +148,8 @@ fun ConnectionNotice(
         }
     }
     banner?.let { NetworkBanner(it) }
+    LaunchedEffect(diagnostics.connection == null) { if (diagnostics.connection == null) forgetNotice("connection") }
+    LaunchedEffect(diagnostics.problem == null) { if (diagnostics.problem == null) forgetNotice("problem") }
     // What the banner does not cover: the server answers, or the fault is not the network's.
     // Never two banners at once.
     if (banner != null || !network || diagnostics.unreached || diagnostics.reconnecting) return
@@ -159,11 +157,11 @@ fun ConnectionNotice(
     if (connection != null) {
         val known = diagnostics.connectionDetails?.takeIf { details }
         if (details || connection != ConnectionProblem.Unreachable) {
-            Notice(connectionText(connection), known?.let { "Copy details" }) {
-                copyText(context, "Connection details", connectionDetailsReport(known.orEmpty()))
-            }
+            val text = connectionText(connection)
+            if (known == null) PassingNotice("connection", text, passing = true)
+            else Notice(text, "Copy details") { copyText(context, "Connection details", connectionDetailsReport(known)) }
         }
-    } else diagnostics.problem?.let { Notice(plainProblem(it.what, it.reason), null) {} }
+    } else diagnostics.problem?.let { PassingNotice("problem", plainProblem(it.what, it.reason), passing = true) }
 }
 
 @Composable
@@ -178,12 +176,53 @@ private fun NetworkBanner(banner: Banner) {
     }
 }
 
+/** Something the user has to act on. It stays until they do, so it needs an [action]. */
 @Composable
-internal fun Notice(text: String, action: String?, onAction: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.errorContainer) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(text)
-            action?.let { TextButton(onClick = onAction) { Label(it) } }
-        }
+internal fun Notice(text: String, action: String, onAction: () -> Unit) {
+    NoticeFrame { Text(text); TextButton(onClick = onAction) { Label(action) } }
+}
+
+@Composable
+private fun NoticeFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Surface(modifier, color = MaterialTheme.colorScheme.errorContainer) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), content = content)
     }
 }
+
+/** What was already shown and closed, by kind; the same words are not shown again until they change. */
+private val closedNotices = mutableStateMapOf<String, String>()
+
+private fun dismissed(context: Context) = context.getSharedPreferences("notices", Context.MODE_PRIVATE)
+
+/**
+ * Something to know and nothing to do. What it says stays in Settings under Diagnostics. Closed by
+ * itself, it comes back when the app is started again; after Dismiss, only when its words change.
+ * With [passing], it is about something that ends, and [forgetNotice] lets it be shown the next time.
+ */
+@Composable
+internal fun PassingNotice(kind: String, text: String, passing: Boolean = false) {
+    val context = LocalContext.current.applicationContext
+    val seen = remember(kind, text) { !passing && dismissed(context).getString(kind, null) == text }
+    if (seen || closedNotices[kind] == text) return
+    val close = { closedNotices[kind] = text }
+    val closing = rememberClosing(text, close)
+    NoticeFrame(closing.whole) {
+        Text(text, closing.words)
+        TextButton(onClick = {
+            if (!passing) dismissed(context).edit().putString(kind, text).apply()
+            close()
+        }) { Label("Dismiss") }
+    }
+}
+
+internal fun forgetNotice(kind: String) {
+    closedNotices.remove(kind)
+}
+
+internal fun linksLeftText(count: Int) = "A server link from an earlier pairing may remain ($count)."
+
+internal fun setAsideText(count: Int) = "Pairings set aside: $count. Trust or server links they made may remain."
+
+internal fun unreadableText(pairing: UnreadablePairing) =
+    if (pairing.keyLost) "A saved pairing can no longer be read because its key is lost."
+    else "A saved pairing cannot be read right now."

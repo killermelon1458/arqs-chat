@@ -119,6 +119,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     FollowNewest(list, shown.messages)
     MarkVisible(model, screen.id, list, shown.messages)
 
+    val openFile = rememberFileOpening(model, screen.id)
     val gate = if (view == null) SendGate(false, null) else sendGate(view.trust, view.route, view.blocked)
     val title = summary?.title ?: view?.nickname ?: view?.peerName ?: "Chat"
     Scaffold(
@@ -238,6 +239,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     },
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
                                     onOpenPhoto = { viewing = key },
+                                    onOpenFile = { menu -> openFile(message, menu) },
                                     onDownload = {
                                         val size = message.attachment?.size ?: 0
                                         if (asksForMobileData(metered(appContext), size, limits)) {

@@ -1,12 +1,7 @@
 package us.voidpoint.arqs.chat.ui
 
-import us.voidpoint.arqs.chat.ui.logic.confirms
-import us.voidpoint.arqs.chat.ui.logic.CONFIRMATION_MS
-import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
-import android.view.accessibility.AccessibilityManager
-import android.os.Build
 import us.voidpoint.arqs.chat.contract.Command
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -55,24 +50,6 @@ fun ChatApp(model: AppViewModel) {
                     )
                 }
                 model.message?.let {
-                    val accessibility = LocalContext.current.getSystemService(AccessibilityManager::class.java)
-                    // A success closes by itself; anything else waits to be read.
-                    if (confirms(it)) {
-                        LaunchedEffect(it) {
-                            delay(
-                                if (Build.VERSION.SDK_INT >= 29) {
-                                    accessibility.getRecommendedTimeoutMillis(
-                                        CONFIRMATION_MS.toInt(),
-                                        AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
-                                    ).toLong()
-                                } else {
-                                    CONFIRMATION_MS
-                                },
-                            )
-                            model.message = null
-                            model.opens = null
-                        }
-                    }
                     NoticeBar(
                         it, { model.message = null; model.opens = null },
                         Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding().imePadding(),

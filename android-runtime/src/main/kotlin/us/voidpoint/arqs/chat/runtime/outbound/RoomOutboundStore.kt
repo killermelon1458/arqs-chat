@@ -270,6 +270,13 @@ class RoomOutboundStore(
     override fun runnable(nowMs: Long, limit: Int): List<String> =
         outbox.runnable(nowMs, limit).map { it.id }
 
+    override fun earlierText(item: OutboundItem): String? {
+        val earlier = outbox.earlierTexts(item.recipient, item.id, item.createdAtMs).ifEmpty { return null }
+        fun group(key: String) = chat.groupDao().delivery(item.recipient, key)?.groupId
+        val group = group(item.key)
+        return earlier.firstOrNull { group(it.key) == group }?.id
+    }
+
     /** Works on the raw row, so a row that cannot be mapped still leaves the due window. */
     override fun postpone(itemId: String, nowMs: Long, untilMs: Long) {
         val row = outbox.outbox(itemId) ?: return

@@ -16,6 +16,7 @@ import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
+import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
 
 internal const val PEER = "peer"
@@ -104,6 +105,13 @@ internal class MemoryStore : OutboundStore {
         val states = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
         items.values.filter { it.state in states && (it.nextAttemptAtMs ?: 0) <= nowMs }
             .sortedBy { it.nextAttemptAtMs ?: it.createdAtMs }.take(limit).map { it.id }
+    }
+    override fun earlierText(item: OutboundItem) = inside {
+        items.values.toList().takeWhile { it.id != item.id }.firstOrNull {
+            it.recipient == item.recipient && it.kind == OutboundKind.Message && it.payload?.let(::isFileFrame) == false &&
+                it.state in setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending) &&
+                it.lastError != "internal-error"
+        }?.id
     }
     override fun postpone(itemId: String, nowMs: Long, untilMs: Long) = inside {
         val row = items[itemId]

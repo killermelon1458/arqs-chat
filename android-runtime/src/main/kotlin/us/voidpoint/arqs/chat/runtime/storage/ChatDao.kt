@@ -25,6 +25,8 @@ data class UnreadRow(
 
 data class OutboxKey(val conversationId: String?, val dedupeKey: String)
 
+data class QueuedText(val id: String, val key: String)
+
 @Dao
 interface AppDao {
     @Query("SELECT * FROM installation WHERE id = 1")
@@ -269,6 +271,17 @@ interface OutboxDao {
             "COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
     )
     fun runnable(nowMs: Long, limit: Int): List<OutboxItemEntity>
+
+    /** Texts to [recipient] queued before the item [id] and not sent yet, in order. */
+    @Query(
+        "SELECT id, dedupeKey AS `key` FROM outbox WHERE recipientIdentityId = :recipient AND kind = 'Message' " +
+            "AND state IN ('Pending', 'Waiting', 'Sending') AND (lastError IS NULL OR lastError != 'internal-error') " +
+            "AND payload IS NOT NULL AND substr(payload, 1, 1) != X'00' " +
+            "AND (createdAtMs < :createdAtMs OR " +
+            "(createdAtMs = :createdAtMs AND rowid < (SELECT rowid FROM outbox WHERE id = :id))) " +
+            "ORDER BY createdAtMs ASC, rowid ASC",
+    )
+    fun earlierTexts(recipient: String, id: String, createdAtMs: Long): List<QueuedText>
 
     /** Sent but unreceipted texts and group events that may still be repeated; no payloads are read. */
     @Query(

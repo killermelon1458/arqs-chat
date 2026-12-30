@@ -64,7 +64,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     private val composers = mutableMapOf<ConversationId, Composer>()
     private val pairings = mutableStateMapOf<SessionId, PairingUiState>()
 
-    /** Unfinished or just finished pairings, offered again from New chat. */
+    /** Unfinished or just finished pairings, offered again under New contact. */
     var openPairings by mutableStateOf(
         saved.get<ArrayList<String>>(OPEN).orEmpty().map { SessionId(UUID.fromString(it)) },
     )

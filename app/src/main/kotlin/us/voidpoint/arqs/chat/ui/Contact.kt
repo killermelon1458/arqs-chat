@@ -116,10 +116,10 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
     } else if (contact.route == Route.Unavailable) {
         Note(
             "The server stopped listing this link. It resumes by itself if the same link returns, and " +
-                "waiting messages are then sent. To give up, disconnect and pair again from New chat.",
+                "waiting messages are then sent. To give up, disconnect and pair again with New contact.",
         )
     } else if (contact.route != Route.Active) {
-        Note("To restore a connection, pair with this person again from New chat.")
+        Note("To restore a connection, pair with this person again with New contact.")
     }
     if (contact.route == Route.Active || contact.route == Route.Pending || contact.route == Route.Unavailable) {
         WideOutlinedButton("Disconnect") { ask = Ask.Disconnect }

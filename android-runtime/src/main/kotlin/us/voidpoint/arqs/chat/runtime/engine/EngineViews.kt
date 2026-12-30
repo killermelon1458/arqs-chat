@@ -153,6 +153,7 @@ internal class EngineViews(
                 row.evidence.name == Evidence.ServerAccepted.name && unconfirmed(UUID.fromString(row.conversationId), id),
             error = if (status == SendStatus.Failed) failure(row.failureReason) else null,
             attachment = if (row.contentType == FILE_CONTENT) attachment(row) else null,
+            writtenAt = if (outgoing) null else Instant.ofEpochMilli(row.senderTimestampMs),
         )
     }
 

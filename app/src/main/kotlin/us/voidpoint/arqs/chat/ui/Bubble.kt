@@ -85,7 +85,7 @@ class Quoted(val thumbnail: ImageBitmap)
 /**
  * One message. The sender's picture sits beside the bubble; time and marks go below both and do not
  * move it. A tap on text opens the actions and holding it selects text; a photo or file is held for
- * the actions and a photo is tapped to open it. [onMenu] gets where the bubble is on screen.
+ * the actions and tapped to open it. [onMenu] gets where the bubble is on screen.
  */
 @Composable
 fun MessageBubble(
@@ -113,6 +113,7 @@ fun MessageBubble(
     reconnecting: Boolean = false,
     /** The player of an audio file that is stored here. */
     audio: (@Composable () -> Unit)? = null,
+    onOpenFile: (menu: () -> Unit) -> Unit = { it() },
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -138,7 +139,7 @@ fun MessageBubble(
             }
             if (!outgoing && picture != PictureSlot.None) beside()
             Box(Modifier.weight(1f, fill = false)) {
-                BubbleBody(message, highlighted, photo, quoted, onJump, onMenu, onOpenPhoto, video, audio)
+                BubbleBody(message, highlighted, photo, quoted, onJump, onMenu, onOpenPhoto, video, audio, onOpenFile)
             }
             if (outgoing && picture != PictureSlot.None) beside()
         }
@@ -237,6 +238,8 @@ fun BubbleBody(
     onOpenPhoto: () -> Unit,
     video: VideoPreview? = null,
     audio: (@Composable () -> Unit)? = null,
+    /** A tap on a file that is neither a photo nor a video shown here; it gets a way to open the menu. */
+    onOpenFile: (menu: () -> Unit) -> Unit = { it() },
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val haptic = LocalHapticFeedback.current
@@ -259,7 +262,7 @@ fun BubbleBody(
     val text = message.attachment == null
     fun menuKey(event: KeyEvent): Boolean {
         val pressed = event.key == Key.Menu || (event.isShiftPressed && event.key == Key.F10) ||
-            (photo == null && video == null && (event.key == Key.Enter || event.key == Key.DirectionCenter))
+            (text && (event.key == Key.Enter || event.key == Key.DirectionCenter))
         if (pressed && event.type == KeyEventType.KeyUp) open()
         return pressed
     }
@@ -281,10 +284,11 @@ fun BubbleBody(
                 onClick(label = actionsLabel(message)) { open(); true }
             }
         else -> placed.combinedClickable(
-            onClickLabel = if (photo != null) "Open photo" else if (video != null) "Play video" else null,
+            onClickLabel = if (photo != null) "Open photo" else if (video != null) "Play video"
+            else if (message.attachment?.available == true) "Open file" else "Actions",
             onLongClickLabel = actionsLabel(message),
             onLongClick = hold,
-            onClick = { if (photo != null || video != null) onOpenPhoto() },
+            onClick = { if (photo != null || video != null) onOpenPhoto() else onOpenFile(open) },
         )
     }
     val reply: (@Composable () -> Unit)? = message.reply?.let { { Quote(it, quoted, onJump, onMenu != null, hold) } }

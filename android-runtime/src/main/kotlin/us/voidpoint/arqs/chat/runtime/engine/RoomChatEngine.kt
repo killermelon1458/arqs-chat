@@ -1310,11 +1310,14 @@ class RoomChatEngine(
         val all = sessions()
         val now = deps.pairingClock.nowMillis()
         confirmedState.value = all.filter { it.peerConfirmation == PeerConfirmation.Confirmed }.map { it.id }
-        // A responder can show its response again while the inviter could still answer it.
+        // A responder can show its response again while the inviter could still answer it, unless
+        // both have paired in another attempt since.
+        val paired = chat.installationDao().activeContacts().associate { it.activeIdentityId to it.relationshipId }
         val sessions = all.filter {
             it.needsRoute() || it.isPending() && !it.isExpired(now) ||
                 it.role == PairingRole.Responder && it.peerConfirmation == PeerConfirmation.Awaited &&
-                !it.routeAbandoned && !it.isExpired(now)
+                !it.routeAbandoned && !it.isExpired(now) &&
+                paired[it.expectedPeerIdentityId].let { now -> now == null || now == it.relationshipId?.toHex() }
         }
         pendingState.value = sessions.sortedBy { it.startedAtMs }.map { it.id }
         val awaiting = sessions.filter { it.needsRoute() }.mapNotNullTo(HashSet()) { it.expectedPeerIdentityId }

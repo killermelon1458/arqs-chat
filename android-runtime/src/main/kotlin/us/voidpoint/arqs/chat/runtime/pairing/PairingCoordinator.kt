@@ -2043,19 +2043,30 @@ class PairingCoordinator(
 
     /**
      * An authenticated message of this relationship was accepted: both sides approved and the link
-     * carries traffic. Call outside any app transaction. Repeating it changes nothing.
+     * carries traffic. Call outside any app transaction. Repeating it changes nothing. True when
+     * this is what a session was waiting for.
      */
-    fun confirmPeer(relationshipId: String) {
-        synchronized(lock) {
-            if (relationshipId in nothingAwaited) return
-            val scan = store.scan()
-            scan.sessions.filter {
-                it.peerConfirmation == PeerConfirmation.Awaited && it.relationshipId?.toHex() == relationshipId
-            }.forEach {
-                store.save(it.copy(peerConfirmation = PeerConfirmation.Confirmed, remoteCompletionKnown = true))
-            }
-            if (scan.unreadable.isEmpty()) nothingAwaited += relationshipId
+    fun confirmPeer(relationshipId: String): Boolean = synchronized(lock) {
+        if (relationshipId in nothingAwaited) return false
+        val scan = store.scan()
+        val waiting = scan.sessions.filter {
+            it.peerConfirmation == PeerConfirmation.Awaited && it.relationshipId?.toHex() == relationshipId
         }
+        waiting.forEach {
+            store.save(it.copy(peerConfirmation = PeerConfirmation.Confirmed, remoteCompletionKnown = true))
+        }
+        if (scan.unreadable.isEmpty()) nothingAwaited += relationshipId
+        waiting.isNotEmpty()
+    }
+
+    /**
+     * Relationships whose inviter has not been heard from, so it may never have received or approved
+     * our response. What is sent to it now could only be lost with its invitation.
+     */
+    fun unansweredResponses(): Set<String> = synchronized(lock) {
+        store.scan().sessions.filter {
+            it.role == PairingRole.Responder && it.peerConfirmation == PeerConfirmation.Awaited
+        }.mapNotNullTo(HashSet()) { it.relationshipId?.toHex() }
     }
 
     /** The user has been told that this pairing succeeded. */

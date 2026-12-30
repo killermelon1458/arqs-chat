@@ -47,6 +47,12 @@ interface OutboundStore {
     fun runnable(nowMs: Long, limit: Int): List<String>
 
     /**
+     * The first text to the same person in the same direct chat or group that was written before the
+     * message [item] and has not reached the server, or null. Files and unreadable rows never count.
+     */
+    fun earlierText(item: OutboundItem): String?
+
+    /**
      * Moves an item still due at [nowMs] to [untilMs] after processing it threw. Must work on a
      * row that [item] cannot read.
      */

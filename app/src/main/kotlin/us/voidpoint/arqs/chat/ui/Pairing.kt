@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.ui
 
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -12,12 +14,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -25,9 +30,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.*
@@ -37,7 +44,7 @@ import us.voidpoint.arqs.chat.ui.logic.*
 fun NewChatScreen(model: AppViewModel) {
     val input = rememberPairingInput(model)
     var advanced by remember { mutableStateOf(false) }
-    Page("New chat", model::back) { modifier ->
+    Page("New contact", model::back) { modifier ->
         Column(
             modifier.verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -48,12 +55,11 @@ fun NewChatScreen(model: AppViewModel) {
             WideButton("Scan invitation", onClick = input.scan)
             WideOutlinedButton("Paste pairing data", onClick = input.paste)
             WideOutlinedButton("Import pairing file", onClick = input.file)
-            if (model.engine.groupsAvailable) {
-                WideOutlinedButton("Create group") { model.navigate(Screen.NewGroup()) }
-            }
             // The engine also reports pairings that outlived the process.
             val stored by model.engine.pendingPairings.collectAsStateWithLifecycle()
-            (stored + model.openPairings).distinct().asReversed().forEach { id -> key(id) { ResumeButton(model, id) } }
+            (stored + model.openPairings).distinct().asReversed().forEach { id ->
+                key(id) { ResumeButton(model, id, listed = id in stored) }
+            }
             TextButton(onClick = { advanced = !advanced }) { Label(if (advanced) "Hide advanced" else "Advanced") }
             if (advanced) {
                 WideOutlinedButton("Identity-only invitation") { model.startPairing(PairingMode.IdentityOnly) }
@@ -64,12 +70,20 @@ fun NewChatScreen(model: AppViewModel) {
 }
 
 @Composable
-private fun ResumeButton(model: AppViewModel, id: SessionId) {
+private fun ResumeButton(model: AppViewModel, id: SessionId, listed: Boolean) {
     val load by remember(id) { model.engine.pairing(id) }.collectAsStateWithLifecycle(Load.Loading)
     val view = (load as? Load.Data)?.value ?: return
+    // A response is over once the engine no longer waits for its answer, also when the two paired otherwise.
+    if (!listed && panel(view, reviewDismissed = false, responseClosed = false) == PairingPanel.ResponseQr) return
     val label = resumeLabel(view) ?: return
     WideOutlinedButton(label) { model.resumePairing(id) }
+    if (view.awaitingPeer) Note(unfinishedText(view))
 }
+
+/** Says what an answered invitation still waits for. */
+fun unfinishedText(view: PairingView): String =
+    (shownName(view.displayHint) ?: "The other person") +
+        " has not scanned and approved your response yet. Until then this pairing is not finished."
 
 fun resumeLabel(view: PairingView): String? {
     val who = shownName(view.displayHint)?.let { " ($it)" }.orEmpty()
@@ -209,24 +223,7 @@ private fun Artifact(model: AppViewModel, view: PairingView, state: PairingUiSta
     when {
         exported != null -> {
             val text = remember(exported) { exported.copyBytes().toString(Charsets.UTF_8) }
-            // Encoded off the main thread. An empty result means encoding is still running.
-            val encoded by produceState<Result<ImageBitmap?>?>(null, text) {
-                value = withContext(Dispatchers.Default) { Result.success(pairingQr(text)?.asImageBitmap()) }
-            }
-            val bitmap = encoded?.getOrNull()
-            if (encoded == null) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            } else if (bitmap != null) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Image(
-                        bitmap, if (response) "Response QR code" else "Invitation QR code",
-                        Modifier.widthIn(max = 360.dp).fillMaxWidth().aspectRatio(1f).background(Color.White)
-                            .padding(8.dp).testTag("pairing-qr"),
-                    )
-                }
-            } else {
-                Text("This data does not fit in a QR code. Use copy or a file.")
-            }
+            PairingCode(text, if (response) "Response QR code" else "Invitation QR code")
             Note("This is short-lived private routing data. Share it only with the intended person.")
             WideOutlinedButton("Copy pairing data") { copyText(context, "ARQS Chat pairing", text, sensitive = true) }
             WideOutlinedButton("Save as file") { save.launch("arqs-chat-pairing.txt") }
@@ -242,6 +239,68 @@ private fun Artifact(model: AppViewModel, view: PairingView, state: PairingUiSta
             }
         }
         else -> LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+private const val CODE_MS = 800L
+
+/** The codes of [text], one after the other, as large and as bright as the screen allows. */
+@Composable
+private fun PairingCode(text: String, description: String) {
+    // Versions before 0.27.0 read only the single, finer code.
+    var single by rememberSaveable { mutableStateOf(false) }
+    // Encoded off the main thread. Null means encoding is still running.
+    val images by produceState<List<ImageBitmap?>?>(null, text, single) {
+        value = null
+        value = withContext(Dispatchers.Default) {
+            val codes = if (single) null else pairingCodes(text)
+            codes?.map { pairingQr(it, level = ErrorCorrectionLevel.M)?.asImageBitmap() }
+                ?: listOf(pairingQr(text)?.asImageBitmap())
+        }
+    }
+    val shown = images
+    if (shown == null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
+    if (null in shown) {
+        Text("This data does not fit in a QR code. Use copy or a file.")
+        return
+    }
+    BrightScreen()
+    val current by produceState(0, shown) {
+        while (shown.size > 1) {
+            delay(CODE_MS)
+            value = (value + 1) % shown.size
+        }
+    }
+    // As wide as the page, but never higher than the screen.
+    val side = (LocalConfiguration.current.screenHeightDp * 0.75f).dp
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Image(
+            shown[current % shown.size]!!, description,
+            Modifier.widthIn(max = side).fillMaxWidth().aspectRatio(1f).background(Color.White).testTag("pairing-qr"),
+        )
+    }
+    if (shown.size > 1) Note("The code changes by itself. The other person holds the camera on it until all ${shown.size} are read.")
+    TextButton(onClick = { single = !single }) {
+        Label(if (single) "Show the normal codes" else "Their app is older: show one code")
+    }
+}
+
+/** Full brightness and no sleep while a code is on screen, for this window only. */
+@Composable
+private fun BrightScreen() {
+    val view = LocalView.current
+    val window = LocalActivity.current?.window
+    DisposableEffect(window) {
+        fun brightness(value: Float) = window?.let { it.attributes = it.attributes.apply { screenBrightness = value } }
+        brightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL)
+        view.keepScreenOn = true
+        onDispose {
+            brightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+            view.keepScreenOn = false
+        }
     }
 }
 

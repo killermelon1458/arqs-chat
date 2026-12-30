@@ -4,6 +4,9 @@ import us.voidpoint.arqs.chat.core.inbound.RetainReason
 import us.voidpoint.arqs.chat.core.inbound.InboundDisposition
 import us.voidpoint.arqs.chat.core.limits.Limits
 import us.voidpoint.arqs.chat.contract.Admission
+import us.voidpoint.arqs.chat.contract.ChatError
+import us.voidpoint.arqs.chat.contract.ErrorCode
+import us.voidpoint.arqs.chat.contract.NextAction
 import us.voidpoint.arqs.chat.runtime.storage.Trust
 import us.voidpoint.arqs.chat.runtime.lifecycle.prepareSharedAvatar
 import us.voidpoint.arqs.chat.runtime.lifecycle.SHARED_AVATAR_MAX_BYTES
@@ -228,13 +231,23 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     private val transferWake = Channel<Unit>(Channel.CONFLATED)
     private val maintenanceWake = Channel<Unit>(Channel.CONFLATED)
 
+    /**
+     * Chats whose inviter has not answered yet. The own name and picture wait: sent now they would be
+     * lost with an invitation that never finishes, and the other side warned about it.
+     */
+    @Volatile private var unanswered: Set<String> = emptySet()
+
+    private fun notYet() = Admission.Rejected(ChatError(ErrorCode.RouteUnavailable, true, NextAction.None))
+
     private val lifecycleEngine = LifecycleEngine(
         lifecycleStore,
         E2eeTrustRevoker(deps.e2ee),
         PairingRouteSessions(::coordinatorFor),
         { serverId -> chat.transportDao().server(serverId)?.let(transports::transport) },
         engine::abandon,
-        engine::queueProfile,
+        { conversation, revision, name ->
+            if (conversation.toString() in unanswered) notYet() else engine.queueProfile(conversation, revision, name)
+        },
         deps.clock,
     )
 
@@ -290,7 +303,14 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         )
         val acceptor = endpoint?.let {
             InboundAcceptor(
-                chat, deps.e2ee, it, nowMs = deps.clock, onPeerTraffic = coordinator::confirmPeer,
+                chat, deps.e2ee, it, nowMs = deps.clock, onPeerTraffic = {
+                    // The own name and picture waited for this.
+                    if (coordinator.confirmPeer(it)) {
+                        maintenanceRequested = true
+                        maintenanceWake.trySend(Unit)
+                        if (foreground?.isActive != true) deps.scheduler.scheduleIn(0)
+                    }
+                },
                 files = files, storageSpace = deps.storageSpace, limits = deps.fileLimits,
                 onFileRefused = { peer, id, reason -> engine.refuseFile(peer, id, reason) },
                 pictures = pictures,
@@ -397,6 +417,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             // A promotion schedules revocation of the link it replaced.
             if (established > 0) step(0) { lifecycleEngine.runCleanup() }
             val deferred = step(0) { current.acceptor?.reprocessDeferred()?.accepted ?: 0 }
+            step(Unit) {
+                val waiting = current.coordinator.unansweredResponses()
+                unanswered = if (waiting.isEmpty()) emptySet() else chat.installationDao().activeContacts()
+                    .filter { it.relationshipId in waiting }.mapTo(HashSet()) { it.conversationId }
+            }
             step(0) { lifecycleEngine.publishOwnName() }
             step(0) { publishOwnAvatar() }
             // After publication, so a new pairing can complete a waiting group.
@@ -971,6 +996,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         }
         var queued = 0
         for (contact in eligible) {
+            if (contact.conversationId in unanswered) continue
             val conversation = uuid(contact.conversationId) ?: continue
             if (engine.queueAvatar(conversation, own.avatarRevision) { frame } is Admission.Accepted) queued++
         }

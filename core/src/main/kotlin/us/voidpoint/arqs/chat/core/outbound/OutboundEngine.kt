@@ -42,6 +42,12 @@ private const val LOST = "stored-bytes-missing"
 private const val HELD = "held"
 /** Terminal reason of an item that a later decision made unwanted. */
 private const val ENDED = "no-longer-wanted"
+/** The least time between two submissions of the same packet. */
+private const val REPEAT_GAP_MS = 5_000L
+
+/** How many earlier texts one pass sends ahead of a later one. */
+private const val MAX_EARLIER = 32
+
 private val RUNNABLE = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
 
 /** Outbox key prefix of a group control event that waits for the peer's acknowledgement. */
@@ -298,16 +304,21 @@ class OutboundEngine(
 
     /**
      * The network changed: work waiting out a connection failure is due now. An attempt whose outcome
-     * is unknown still keeps the minimum gap before it is repeated.
+     * is unknown keeps a short gap; the server knows the packet by its ID, so repeating it is safe.
      */
     fun retryNow() = store.transaction {
         val now = clock()
         for (id in store.runnable(Long.MAX_VALUE, 500)) {
             val item = store.item(id) ?: continue
+            if (item.state == OutboundState.Pending) {
+                // Waited for an earlier text, which is due now as well.
+                if ((item.nextAttemptAtMs ?: 0) > now) store.updateItem(item.copy(nextAttemptAtMs = minOf(now, item.createdAtMs)))
+                continue
+            }
             val unknown = item.lastError == TransportFailure.Uncertain.name
             if (item.state != OutboundState.Waiting || !unknown && item.lastError != TransportFailure.Temporary.name) continue
             // Due as of when it was written, so that it goes ahead of what was written after it.
-            val due = if (unknown) maxOf(now, item.updatedAtMs + 60_000) else minOf(now, item.createdAtMs)
+            val due = if (unknown) maxOf(now, item.updatedAtMs + REPEAT_GAP_MS) else minOf(now, item.createdAtMs)
             if ((item.nextAttemptAtMs ?: due) > due) store.updateItem(item.copy(nextAttemptAtMs = due))
             // The packet keeps its own time, which would otherwise put the item back to waiting.
             val packet = store.packets(id).lastOrNull() ?: continue
@@ -438,7 +449,7 @@ class OutboundEngine(
         sending.withLock {
             handOffReceipts(limit)
             for (id in store.transaction { store.runnable(clock(), limit) }) {
-                isolated({ clock().let { store.postpone(id, it, it + policy.unavailableDeferMs) } }) { process(id) }
+                isolated({ clock().let { store.postpone(id, it, it + policy.unavailableDeferMs) } }) { if (sendEarlier(id)) process(id) }
             }
         }
     }
@@ -763,11 +774,51 @@ class OutboundEngine(
         }
     }
 
-    private suspend fun process(itemId: String, manual: Boolean = false): Step {
-        var step = store.transaction { prepare(itemId, manual) }
+    /**
+     * Sends what was written earlier to the same person in the same chat, so that a text never
+     * overtakes one that only waits out a retry. False when one still has not left; [itemId] then waits.
+     */
+    private suspend fun sendEarlier(itemId: String): Boolean {
+        repeat(MAX_EARLIER) {
+            val early = store.transaction {
+                val item = store.item(itemId)?.takeIf { it.kind == OutboundKind.Message && it.state in RUNNABLE }
+                    ?: return@transaction null
+                val first = store.earlierText(item)?.let(store::item) ?: return@transaction null
+                val now = clock()
+                val due = first.nextAttemptAtMs ?: 0
+                val again = (store.packets(first.id).lastOrNull()?.lastSubmittedAtMs ?: 0) + REPEAT_GAP_MS
+                val wait = when {
+                    due <= now -> 0
+                    first.lastError == TransportFailure.RateLimited.name -> due
+                    now < again -> minOf(due, again)
+                    else -> 0
+                }
+                if (wait > 0) {
+                    store.updateItem(item.copy(nextAttemptAtMs = wait, updatedAtMs = now))
+                    return@transaction first.id to null
+                }
+                first.id to (due > now)
+            } ?: return true
+            process(early.first, early = early.second ?: return false)
+            val stuck = store.transaction {
+                val first = store.item(early.first)
+                if (first == null || first.state !in RUNNABLE) return@transaction false
+                val now = clock()
+                val next = minOf(first.nextAttemptAtMs ?: Long.MAX_VALUE, now + MINUTE_MS)
+                store.item(itemId)?.let { store.updateItem(it.copy(nextAttemptAtMs = maxOf(next, now + REPEAT_GAP_MS), updatedAtMs = now)) }
+                true
+            }
+            if (stuck) return false
+        }
+        return false
+    }
+
+    /** [early] repeats an item before it is due; like a manual repeat it spends none of the automatic budget. */
+    private suspend fun process(itemId: String, manual: Boolean = false, early: Boolean = false): Step {
+        var step = store.transaction { prepare(itemId, manual, early) }
         if (step is Step.Seal) {
             if (!requeue(itemId, step.path, PacketOrigin.Initial)) return Step.Done
-            step = store.transaction { prepare(itemId, manual) }
+            step = store.transaction { prepare(itemId, manual, early) }
         }
         if (step is Step.Submit) {
             val reservation = step.reservation
@@ -778,7 +829,7 @@ class OutboundEngine(
     }
 
     /** Checks eligibility and persists the retry accounting before anything is sent. */
-    private fun prepare(itemId: String, manual: Boolean): Step {
+    private fun prepare(itemId: String, manual: Boolean, early: Boolean = false): Step {
         val item = store.item(itemId) ?: return Step.Done
         if (item.state == OutboundState.Terminal || (!manual && item.state !in RUNNABLE)) return Step.Done
         val now = clock()
@@ -842,7 +893,7 @@ class OutboundEngine(
                 return Step.Done
             }
             val due = packet.nextRetryAtMs
-            if (due != null && due > now) {
+            if (due != null && due > now && !early) {
                 store.updateItem(item.copy(state = OutboundState.Waiting, nextAttemptAtMs = due, updatedAtMs = now))
                 return Step.Done
             }
@@ -876,9 +927,10 @@ class OutboundEngine(
             }
         }
         // A manual repeat spends none of the automatic budget and keeps its schedule.
-        val retries = if (isRetry && !manual) packet.retryCount + 1 else packet.retryCount
+        val extra = manual || early
+        val retries = if (isRetry && !extra) packet.retryCount + 1 else packet.retryCount
         val fallback = now + delay(retries)
-        val next = if (manual) packet.nextRetryAtMs else fallback
+        val next = if (extra) packet.nextRetryAtMs else fallback
         store.updatePacket(
             packet.copy(
                 lastSubmittedAtMs = now,
@@ -895,7 +947,7 @@ class OutboundEngine(
         )
         store.updateItem(updated)
         mark(updated, SendStatus.Sending, null)
-        return Step.Submit(Reservation(PacketRequest.packet(packet), packet.number, manual, isRetry && !manual))
+        return Step.Submit(Reservation(PacketRequest.packet(packet), packet.number, extra, isRetry && !extra))
     }
 
     private fun record(itemId: String, reservation: Reservation, result: TransportResult<SubmissionReceipt>) {

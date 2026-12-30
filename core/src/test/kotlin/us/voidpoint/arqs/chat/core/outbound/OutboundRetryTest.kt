@@ -136,6 +136,8 @@ class OutboundRetryTest {
         val low = h.send()
         drain()
         assertEquals(h.now + 24 * SECOND, h.item(low).nextAttemptAtMs)
+        h.store.items = emptyMap()
+        h.store.packets = emptyMap()
         h.random.value = 0.999999
         val high = h.send()
         drain()
@@ -234,7 +236,8 @@ class OutboundRetryTest {
         h.policy = OutboundPolicy(retriesPerMinute = 2)
         h.restart()
         h.transport.failure = TransportFailure.Temporary
-        repeat(4) { h.send() }
+        // Receipts, because a later text to the same person waits for an earlier one.
+        repeat(4) { h.receipt() }
         drain()
         assertEquals("first submissions are not retries", 4, h.transport.submitted.size)
         h.now += 30 * SECOND

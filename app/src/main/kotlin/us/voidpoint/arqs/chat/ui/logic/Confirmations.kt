@@ -1,9 +1,10 @@
 package us.voidpoint.arqs.chat.ui.logic
 
-/** How long a message that only confirms success stays. */
+/** How long a short message stays, such as one that confirms success. */
 const val CONFIRMATION_MS = 5_000L
 
-private val CONFIRMATIONS = setOf("File saved.", "Picture saved.", "Saved.", "Pairing file saved.")
+/** Slow enough for a careful reader, who also has to notice the message first. */
+private const val MS_PER_CHARACTER = 80L
 
-/** Whether [message] reports that something worked, so that it may close by itself. */
-fun confirms(message: String): Boolean = message in CONFIRMATIONS
+/** How long [message] stays before it closes by itself: long enough to read it. */
+fun messageTime(message: String): Long = maxOf(CONFIRMATION_MS, message.length * MS_PER_CHARACTER)

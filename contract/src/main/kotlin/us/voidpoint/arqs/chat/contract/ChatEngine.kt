@@ -222,6 +222,8 @@ data class Message(
     val deliveries: List<RecipientDelivery> = emptyList(),
     /** Set for a line that is not a message; [text] is then empty. */
     val notice: MessageNotice? = null,
+    /** When the sender's device says a received message was written; null for an own message. */
+    val writtenAt: Instant? = null,
 )
 
 /** Why a file was not kept, or why its recipient refused it. */

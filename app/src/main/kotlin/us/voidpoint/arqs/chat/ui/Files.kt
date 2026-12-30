@@ -3,6 +3,7 @@ package us.voidpoint.arqs.chat.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
@@ -69,3 +70,31 @@ fun rememberFileSaver(model: AppViewModel, conversation: ConversationId): (Messa
     }
 }
 
+/**
+ * Opens a stored file in an app of the user's choice. A file that is not all here, or that no app can
+ * open, gets its menu instead, which has Save.
+ */
+@Composable
+fun rememberFileOpening(model: AppViewModel, conversation: ConversationId): (Message, menu: () -> Unit) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    return { message, menu ->
+        val attachment = message.attachment
+        if (attachment == null || !attachment.available) menu() else scope.launch {
+            val file = model.engine.file(conversation, message.id, message.direction)
+            if (file == null || !OpenFileProvider.openElsewhere(
+                    context, file, attachment.name, openType(attachment.name, attachment.mediaType),
+                )
+            ) {
+                model.message = "No app on this device can open that file."
+                menu()
+            }
+        }
+    }
+}
+
+/** The sender's type, or the one its name suggests when the sender's says nothing. */
+private fun openType(name: String, type: String): String =
+    type.takeUnless { it == "application/octet-stream" || it == "*/*" }
+        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        ?: type
