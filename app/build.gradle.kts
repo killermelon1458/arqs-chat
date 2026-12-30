@@ -73,6 +73,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.10.1")
     // Every emoji this phone can draw, offline.
     implementation("androidx.emoji2:emoji2-emojipicker:1.6.0")
+    implementation("androidx.emoji2:emoji2:1.6.0")
     // QR display and scanning (ZXing only, no Google Play services).
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 

@@ -61,6 +61,15 @@ internal class FakeSink : NotificationSink {
     }
     override fun cancel(conversationId: String) { active -= conversationId }
     override fun shown(): Set<String> = active.toSet()
+
+    val reactions = mutableListOf<ConversationNotice>()
+    private val activeReactions = mutableSetOf<String>()
+    override fun postReaction(notice: ConversationNotice) {
+        reactions += notice
+        activeReactions += notice.conversationId
+    }
+    override fun cancelReaction(conversationId: String) { activeReactions -= conversationId }
+    override fun shownReactions(): Set<String> = activeReactions.toSet()
 }
 
 /** Endpoint inboxes of a relay whose links come from [FakeRelay]. Packets wait until acknowledged. */
@@ -85,6 +94,7 @@ internal class Node(
     private val resumeRounds: Int = quietRounds,
     /** A build with group chats on. Applies to runtimes created after it is set. */
     var groups: Boolean = false,
+    private val reactions: Boolean = false,
 ) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
@@ -209,7 +219,7 @@ internal class Node(
     private fun newRuntime(credentials: (String) -> String? = { "key" }) = ChatRuntime(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
-            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, groups = groups, limitStore = limitStore, downloads = downloads, metered = { metered },
+            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, groups = groups, reactions = reactions, limitStore = limitStore, downloads = downloads, metered = { metered },
             limits = Limits(user = limitStore::load, checks = packetChecks, clock = { now }).also { limits = it },
             transports = { transport }, clock = { now + wallJump }, elapsed = { now }, clockAnchor = clockAnchor, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds, resumeQuietRounds = resumeRounds),

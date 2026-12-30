@@ -89,7 +89,7 @@ class MigrationTest {
         }
 
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
@@ -136,7 +136,7 @@ class MigrationTest {
             )
         }
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_5_6, MIGRATION_6_7).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
             assertEquals(0, chat.installation()!!.groupRefusals)
@@ -167,11 +167,12 @@ class MigrationTest {
             }
         }
         val database = Room.databaseBuilder(context, ChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_6_7).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_6_7, MIGRATION_7_8).allowMainThreadQueries().build()
         try {
             val chat = ChatStore(database)
             assertEquals(listOf("life:Link:c:y"), chat.transportDao().dueCleanup(Long.MAX_VALUE, 10).map { it.id })
             assertEquals(emptyList<LinkFixEntity>(), chat.linkFixDao().all())
+            assertEquals(0, chat.reactionDao().held())
         } finally {
             database.close()
             context.deleteDatabase(name)
