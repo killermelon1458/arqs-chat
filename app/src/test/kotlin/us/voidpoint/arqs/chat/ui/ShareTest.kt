@@ -146,7 +146,7 @@ class ShareTest {
         )
         show()
         compose.onNodeWithText("Choose a chat for 3 files and text.", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Groups take only text for now").assertIsDisplayed()
+        compose.onNodeWithText("This group cannot receive files now").assertIsDisplayed()
         compose.onNodeWithText("Trip").performClick()
         compose.onNodeWithText("Kim").performClick()
         compose.onNodeWithText("Old").performClick()

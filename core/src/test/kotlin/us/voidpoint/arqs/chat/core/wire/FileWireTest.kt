@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import us.voidpoint.arqs.chat.core.ports.ChatContent
 import us.voidpoint.arqs.chat.core.ports.ChatEvent
+import us.voidpoint.arqs.chat.core.ports.CodecError
 import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
 
@@ -42,5 +43,25 @@ class FileWireTest {
         assertNull(parseFlatObject("""{"a":1}""".toByteArray()))
         assertNull(parseFlatObject("""{"a":"1","a":"2"}""".toByteArray()))
         assertNull(parseFlatObject("""{"a":"1"} x""".toByteArray()))
+    }
+
+    @Test
+    fun anOfferSaysWhichChatItIsFor() {
+        val transfer = UUID.fromString("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        val message = UUID.fromString("11111111-2222-4333-8444-555555555555")
+        val group = "2".repeat(64)
+        val direct = ChatContent.FileOffer(transfer, "a.jpg", "image/jpeg", 5)
+        roundTrip(direct)
+        roundTrip(direct.copy(group = ChatContent.GroupFile(group, message)))
+        fun decode(type: String, more: String) = codec.decode(
+            """{"v":1,"type":"$type","id":"$transfer","created_at":"2026-12-30T10:00:00Z","content":{$more"transfer_id":"$transfer","name":"a.jpg","media_type":"image/jpeg","size":5}}""".toByteArray(),
+            limits,
+        )
+        val named = """"group_id":"$group","message_id":"$message","""
+        assertEquals(message, ((decode("group.file.offer.v1", named) as CodecResult.Value).value.content as ChatContent.FileOffer).group!!.messageId)
+        // Never read as a file of the direct chat.
+        for (more in listOf("", """"group_id":"$group",""", """"message_id":"$message",""", """"group_id":"x","message_id":"$message",""")) {
+            assertEquals(CodecResult.Rejected(CodecError.Invalid), decode("group.file.offer.v1", more))
+        }
     }
 }

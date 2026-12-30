@@ -522,6 +522,80 @@ class GroupDeviceTest {
                 report("size=${file.length()} sha256=${sha256(file)}")
                 delay(8_000)
             }
+            // One file to the whole group; "act" is what the sender does meanwhile, to the member in "peers" if any.
+            "groupSend" -> {
+                val to = await("an active group", 300) { group()?.takeIf { it.canSendFiles } }.conversation
+                val name = arguments.getString("file")!!
+                val source = File(context.cacheDir, name)
+                report("sha256=" + writeLarge(source, arguments.getString("mib")!!.toInt()))
+                val id = UUID.randomUUID()
+                engine.sendFile(
+                    SendFile(id, to, name, "application/octet-stream", ByteArray(0), source = source, mobileData = true),
+                ).ok()
+                source.delete()
+                val member = peers.singleOrNull()
+                val act = arguments.getString("act")
+                var acted = false
+                var last = ""
+                fun over(one: RecipientDelivery) = one.leftBeforeArrival || one.transfer?.phase.let {
+                    it == TransferPhase.Done || it == TransferPhase.Cancelled || it == TransferPhase.Failed
+                }
+                await("the end of every copy", arguments.getString("limit")?.toInt() ?: 900) {
+                    val message = history(to).single { it.id.value == id }
+                    val now = message.deliveries.joinToString(" ") { one ->
+                        val part = ((one.transfer?.fraction ?: 0f) * 10).toInt() * 10
+                        "${one.member.take(6)}:${one.transfer?.phase}:$part:${one.transfer?.hold}:${one.evidence}"
+                    }
+                    if (now != last) report(now)
+                    last = now
+                    val copy = message.deliveries.find { it.member == member }?.transfer
+                    if (!acted && act != null && copy?.phase == TransferPhase.Active && copy.fraction > 0.1f) {
+                        acted = true
+                        val target = message.id
+                        when (act) {
+                            "cancel" -> engine.submit(Command.CancelFile(to, target, member)).ok()
+                            "pause" -> {
+                                engine.submit(Command.PauseFile(to, target, member)).ok()
+                                delay(20_000)
+                                report("paused at ${history(to).single { it.id == target }.deliveries.map { it.transfer?.fraction to it.transfer?.hold }}")
+                                engine.submit(Command.ResumeFile(to, target, member)).ok()
+                            }
+                        }
+                    }
+                    message.takeIf { it.deliveries.all(::over) }
+                }
+                delay(5_000)
+                val end = history(to).single { it.id.value == id }
+                report("end ${end.evidence} ${end.sendStatus} " + end.deliveries.joinToString(" ") { "${it.member.take(6)}:${it.transfer?.phase}:${it.evidence}:left=${it.leftBeforeArrival}" })
+            }
+            // Takes the file, or with "act" declines it, or leaves the group while it arrives.
+            "groupReceive" -> {
+                val to = await("the group", 300) { group()?.takeIf { it.state == GroupState.Active } }.conversation
+                val name = arguments.getString("file")!!
+                val act = arguments.getString("act")
+                val offer = await("offer", 600) { history(to).firstOrNull { it.attachment?.name == name } }
+                check(contacts().values.none { named(it.conversation, name).isNotEmpty() }) { "it is in a direct chat too" }
+                report("offered ${offer.attachment?.transfer?.phase} ${offer.attachment?.size}")
+                if (act == "decline") {
+                    engine.submit(Command.CancelFile(to, offer.id)).ok()
+                    delay(15_000)
+                } else {
+                    if (offer.attachment?.transfer?.phase == TransferPhase.Offered) engine.submit(Command.DownloadFile(to, offer.id))
+                    if (act == "leave") {
+                        await("some of it") { named(to, name).single().attachment!!.transfer!!.takeIf { it.fraction > 0.1f } }
+                        engine.submit(Command.LeaveGroup(to)).ok()
+                        delay(15_000)
+                        val left = named(to, name).single().attachment!!
+                        report("after leaving ${left.transfer?.phase} available=${left.available}")
+                        check(!left.available)
+                    } else {
+                        follow(to, name, Direction.Incoming)
+                        val file = engine.file(to, offer.id, Direction.Incoming)!!
+                        report("size=${file.length()} sha256=${sha256(file)}")
+                        delay(8_000)
+                    }
+                }
+            }
             // After the process was killed or the app ran by itself: waits for the end and checks the file.
             "followOut", "followIn" -> {
                 setLimits()

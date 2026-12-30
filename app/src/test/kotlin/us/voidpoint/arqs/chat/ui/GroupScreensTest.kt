@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import us.voidpoint.arqs.chat.BuildConfig
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.*
 
@@ -51,7 +52,7 @@ class GroupScreensTest {
         sender = sender, deliveries = deliveries, notice = notice,
     )
 
-    private fun show(engine: ScenarioEngine, screen: Screen): AppViewModel {
+    private fun show(engine: ChatEngine, screen: Screen): AppViewModel {
         val model = AppViewModel(engine)
         model.navigate(screen)
         compose.setContent {
@@ -105,7 +106,37 @@ class GroupScreensTest {
         compose.onNodeWithText("Read by 1 of 2").performClick()
         compose.onNodeWithText("Sam: Read").assertExists()
         compose.onNodeWithText("Kim: Accepted by server").assertExists()
-        compose.onNodeWithContentDescription("Attach a photo or file").assertDoesNotExist()
+        // Files in groups have a switch of their own.
+        val attach = compose.onNodeWithContentDescription("Attach a photo or file")
+        if (BuildConfig.GROUP_FILES) attach.assertExists() else attach.assertDoesNotExist()
+    }
+
+    @Test fun aFileShowsHowFarEachMemberIsAndOneCopyCanBePaused() {
+        val sam = "s".repeat(64)
+        val kim = "k".repeat(64)
+        val active = TransferState(TransferPhase.Active, .4f)
+        val file = line("trip.zip", 1, "m".repeat(64), outgoing = true, deliveries = listOf(
+            RecipientDelivery(sam, "Sam", Evidence.PeerAccepted, SendStatus.Settled, false, TransferState(TransferPhase.Done, 1f)),
+            RecipientDelivery(kim, "Kim", Evidence.Queued, SendStatus.Sending, false, active),
+            RecipientDelivery("j".repeat(64), "Jo", Evidence.Queued, SendStatus.Failed, false, TransferState(TransferPhase.Cancelled, 0f, cancelled = Cancelled.ByThem)),
+        )).copy(evidence = Evidence.Queued, sendStatus = SendStatus.Sending, attachment = Attachment("trip.zip", "application/zip", 9_000_000, true, transfer = active))
+        val submitted = mutableListOf<Command<*>>()
+        val scenario = ScenarioEngine(initialMessages = mapOf(id to listOf(file)), groups = listOf(group(GroupState.Active)))
+        val engine = object : ChatEngine by scenario {
+            override suspend fun <T> submit(command: Command<T>): Admission<T> {
+                submitted += command
+                return scenario.submit(command)
+            }
+        }
+        show(engine, Screen.Group(id))
+        compose.onNodeWithText("Sending, 40%.").assertExists()
+        compose.onNodeWithText("Delivered to 1 of 3 · 1 declined or cancelled").performClick()
+        compose.onNodeWithText("Sam: Delivered").assertExists()
+        compose.onNodeWithText("Kim: Sending, 40%").assertExists()
+        compose.onNodeWithText("Jo: Declined").assertExists()
+        compose.onAllNodesWithText("Pause").onLast().performClick()
+        compose.waitUntil(5_000) { submitted.any { it is Command.PauseFile } }
+        assertEquals(kim, submitted.filterIsInstance<Command.PauseFile>().single().member)
     }
 
     @Test fun aGroupThatWasLeftIsReadOnlyAndCanBeDeleted() {
