@@ -58,6 +58,7 @@ fun ConversationsScreen(model: AppViewModel) {
                 ConnectionNotice(model)
                 Notices(model)
                 DeliveryNotices()
+                PairingEntries(model)
                 if (conversations.isEmpty() && groups.isEmpty()) {
                     Text("No conversations yet. Tap the plus button to add a contact.", Modifier.padding(24.dp))
                 } else {

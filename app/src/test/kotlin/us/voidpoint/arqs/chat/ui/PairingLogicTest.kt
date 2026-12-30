@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
+import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -70,11 +71,43 @@ class PairingLogicTest {
 
     @Test fun successIsNeverClaimedFromLocalApproval() {
         val waiting = view(PairingStage.Paired, route = Route.Active).copy(awaitingPeer = true)
-        assertEquals("Waiting for the other device", routeOptions(waiting).headline)
+        assertEquals("Waiting for the other phone", routeOptions(waiting).headline)
         assertEquals(PairingPanel.ResponseQr, panel(waiting, false, false))
         val confirmed = waiting.copy(awaitingPeer = false, peerConfirmed = true)
         assertEquals("Pairing successful", routeOptions(confirmed).headline)
         assertEquals(PairingPanel.Outcome, panel(confirmed, false, false))
+    }
+
+    @Test fun theTimeRunsOutOnlyWhileSomethingIsStillOpen() {
+        val now = Instant.parse("2026-12-30T12:00:00Z")
+        fun PairingView.until(seconds: Long) = copy(expiresAt = now.plusSeconds(seconds))
+        val answered = view(PairingStage.Paired).copy(awaitingPeer = true)
+        val invitation = view(PairingStage.Invitation, PairingRole.Initiator)
+        for (open in listOf(answered, invitation, view(PairingStage.Review))) {
+            assertFalse(ranOut(open.until(1), now))
+            assertTrue(ranOut(open.until(0), now))
+        }
+        assertTrue(ranOut(view(PairingStage.Expired), now))
+        assertFalse("complete", ranOut(answered.copy(awaitingPeer = false, peerConfirmed = true).until(-60), now))
+        assertFalse("approved in time", ranOut(view(PairingStage.Paired, PairingRole.Initiator).copy(awaitingPeer = true).until(-60), now))
+        assertEquals("7 min left", timeLeft(invitation.until(361), now))
+        assertEquals("less than a minute left", timeLeft(invitation.until(59), now))
+        // Only the inviting phone knows exactly when it began.
+        assertEquals("at most 7 min left", timeLeft(answered.until(361), now))
+        assertNull(timeLeft(invitation.until(0), now))
+    }
+
+    @Test fun theChatListSaysWhatAnUnfinishedPairingNeeds() {
+        val now = Instant.parse("2026-12-30T12:00:00Z")
+        val answered = view(PairingStage.Paired).copy(awaitingPeer = true, displayHint = "Sam", expiresAt = now.plusSeconds(400))
+        val entry = pairingEntry(answered, now)!!
+        assertEquals("Pairing with Sam", entry.title)
+        assertTrue(entry.text, entry.text.startsWith("Open ARQS Chat on their phone to finish") && entry.text.endsWith("At most 7 min left."))
+        assertTrue(pairingEntry(answered, now.plusSeconds(400))!!.over)
+        assertNull(pairingEntry(answered.copy(awaitingPeer = false, peerConfirmed = true), now))
+        assertNull(pairingEntry(view(PairingStage.Cancelled), now))
+        assertNotNull(pairingEntry(view(PairingStage.Invitation, PairingRole.Initiator), now))
+        assertNotNull(pairingEntry(view(PairingStage.Paired, PairingRole.Initiator).copy(awaitingPeer = true), now))
     }
 
     @Test fun discardNeverDependsOnUiMemory() {

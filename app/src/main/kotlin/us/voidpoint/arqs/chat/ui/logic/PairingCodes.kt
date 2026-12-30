@@ -7,8 +7,8 @@ import java.util.zip.Deflater
 import java.util.zip.Inflater
 
 /*
- * Pairing data on screen. The text form, which files and copying use, is about 1,000 characters, and as
- * one QR code it is too fine for some cameras. Here it is packed and spread over a few coarser codes that
+ * Pairing data on screen. The text form, which files and copying use, is about 1,000 characters. Here it
+ * is packed into one code, or for a camera that finds that too fine, spread over a few coarser ones that
  * are shown in turn. Each code reads
  *
  *   AQ2:<checksum of the text>:<number>/<count>:<base 45 data>
@@ -34,14 +34,19 @@ private val DICTIONARY = (
         """"endpoint":"","fingerprint":"","link_code":""}}"""
     ).toByteArray(Charsets.UTF_8)
 
-/** The codes for [text], or null when it has another form than pairing data and has to be shown as it is. */
-fun pairingCodes(text: String): List<String>? {
+/** All of [text] in one code, or null when it is not pairing data. */
+fun pairingCode(text: String): String? = codes(text, Int.MAX_VALUE)?.single()
+
+/** The series of smaller codes for [text], or null when it is not pairing data. */
+fun pairingCodes(text: String): List<String>? = codes(text, CODE_CHARS)
+
+private fun codes(text: String, chars: Int): List<String>? {
     if (!text.startsWith(TEXT_PREFIX) || text.length > MAX_TEXT_BYTES) return null
     val body = text.substring(TEXT_PREFIX.length)
     val bytes = runCatching { Base64.getUrlDecoder().decode(body) }.getOrNull() ?: return null
     // Only what comes back exactly as it was.
     if (textOf(bytes) != text) return null
-    val data = base45(deflate(bytes)).chunked(CODE_CHARS)
+    val data = base45(deflate(bytes)).chunked(chars)
     if (data.size > MAX_CODES) return null
     val check = checksum(text)
     return data.mapIndexed { index, part -> "$CODE_PREFIX$check:${index + 1}/${data.size}:$part" }
@@ -56,7 +61,10 @@ class PairingCodeReader {
     val read: Int get() = parts.size
     val expected: Int get() = count
 
-    /** The complete text once every code was read, any other content as it is, or null to go on scanning. */
+    /**
+     * The complete text once every code was read, or null to go on scanning. What is no pairing code is
+     * returned as it is, to be refused with a reason.
+     */
     fun add(code: String): String? {
         if (!code.startsWith(CODE_PREFIX)) return code
         val match = CODE.matchEntire(code) ?: return null

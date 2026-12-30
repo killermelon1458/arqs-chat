@@ -20,11 +20,13 @@ import us.voidpoint.arqs.chat.ui.logic.PairingCodeReader
 
 /**
  * Adapted from Pumping Tracker. ZXing owns the camera permission and preview rotation. It reads until
- * every code of a pairing was seen, and offers a file when that takes too long.
+ * the whole pairing was seen, in one code or in several. When nothing is read for a while it suggests the
+ * series of smaller codes, and then a file.
  */
 class PairingScannerActivity : CaptureActivity() {
     private lateinit var scanner: DecoratedBarcodeView
     private val reader = PairingCodeReader()
+    private lateinit var file: Button
 
     override fun initializeContent(): DecoratedBarcodeView = super.initializeContent().also { scanner = it }
 
@@ -42,8 +44,10 @@ class PairingScannerActivity : CaptureActivity() {
         // Replaces CaptureManager's callback, which would end at the first code.
         scanner.decodeContinuous(object : BarcodeCallback {
             override fun barcodeResult(result: BarcodeResult) {
+                val before = reader.read
                 val text = reader.add(result.text ?: return)
                 if (text == null) {
+                    if (reader.read != before) waitForMore()
                     if (reader.expected > 1) scanner.setStatusText("${reader.read} of ${reader.expected} codes read. Hold still.")
                     return
                 }
@@ -54,7 +58,7 @@ class PairingScannerActivity : CaptureActivity() {
 
             override fun possibleResultPoints(points: MutableList<ResultPoint>) = Unit
         })
-        val file = Button(this).apply {
+        file = Button(this).apply {
             text = "Not working? Use a file"
             visibility = Button.INVISIBLE
             setOnClickListener {
@@ -67,12 +71,31 @@ class PairingScannerActivity : CaptureActivity() {
         )
         place.topMargin = (48 * resources.displayMetrics.density).toInt()
         addContentView(file, place)
-        file.postDelayed({ file.visibility = Button.VISIBLE }, FILE_AFTER_MS)
+        waitForMore()
+    }
+
+    private val suggestSeries = Runnable { if (reader.read == 0) scanner.setStatusText(SERIES_HINT) }
+    private val suggestFile = Runnable { file.visibility = Button.VISIBLE }
+
+    /** Starts the time without a new code afresh. */
+    private fun waitForMore() {
+        file.removeCallbacks(suggestSeries)
+        file.removeCallbacks(suggestFile)
+        file.postDelayed(suggestSeries, SERIES_AFTER_MS)
+        file.postDelayed(suggestFile, FILE_AFTER_MS)
+    }
+
+    override fun onDestroy() {
+        file.removeCallbacks(suggestSeries)
+        file.removeCallbacks(suggestFile)
+        super.onDestroy()
     }
 
     companion object {
         const val USE_FILE = "us.voidpoint.arqs.chat.USE_FILE"
-        private const val FILE_AFTER_MS = 12_000L
+        private const val SERIES_AFTER_MS = 8_000L
+        private const val FILE_AFTER_MS = 20_000L
+        const val SERIES_HINT = "Not scanning? On the other phone, tap \u201CQR code won\u2019t scan?\u201D below the code."
     }
 }
 

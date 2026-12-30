@@ -830,23 +830,14 @@ class InboundAcceptor(
     }
 
     /**
-     * Features are kept from any authenticated profile, whatever happens to its name. When first
-     * learned, the own revision is bumped: a contact that was on an older build then ignored what
-     * our profile advertised, so it is sent again. Returns the contact as it is now.
+     * Features are kept from any authenticated profile, whatever happens to its name. Returns the
+     * contact as it is now.
      */
     private fun learnFeatures(contact: ContactEntity, features: List<String>): ContactEntity {
         if (features.isEmpty()) return contact
         val joined = features.distinct().sorted().joinToString(",")
         if (contact.features == joined) return contact
-        val dao = store.installationDao()
-        val updated = contact.copy(features = joined)
-        dao.updateContact(updated)
-        if (contact.features == null) {
-            dao.installation()?.let {
-                dao.updateInstallation(it.copy(displayNameRevision = it.displayNameRevision + 1))
-            }
-        }
-        return updated
+        return contact.copy(features = joined).also(store.installationDao()::updateContact)
     }
 
     /**

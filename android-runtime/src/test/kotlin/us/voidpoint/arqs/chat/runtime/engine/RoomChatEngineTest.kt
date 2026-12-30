@@ -1136,6 +1136,28 @@ class RoomChatEngineTest {
         assertEquals(0, bob.engine.diagnostics.value.lostMessages)
     }
 
+    @Test fun anApprovedPairingFinishesWithBothScreensOff() = runBlocking<Unit> {
+        val alice = device()
+        val bob = device()
+        alice.setUp("Alice")
+        bob.setUp("Bob")
+        val first = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        assertNull("nothing approved", alice.engine.finishingPairing.value)
+        val scanned = bob.engine.importPairing(alice.engine.exportPairing(first).ok(), PairingSource.Camera).ok()
+        bob.approve(scanned)
+        bob.engine.submit(Command.RetryPairingRoute(scanned)).ok()
+        alice.engine.importPairing(bob.engine.exportPairing(scanned).ok(), PairingSource.Camera).ok()
+        alice.approve(first)
+        // Neither app is visible any more. What the app's service does while a pairing is being finished:
+        for (device in listOf(alice, bob)) {
+            await { device.engine.finishingPairing.value != null }
+            device.engine.setFinishingPairing(true)
+        }
+        alice.engine.submit(Command.RetryPairingRoute(first)).ok()
+        await { alice.engine.confirmedPairings.value == listOf(first) && bob.engine.confirmedPairings.value == listOf(scanned) }
+        await { alice.engine.finishingPairing.value == null && bob.engine.finishingPairing.value == null }
+    }
+
     @Test fun aTextWaitsForAnEarlierOneThatIsWaitingOutARetry() = runBlocking<Unit> {
         val (alice, bob) = connected()
         await { alice.engine.conversations.value.single().title == "Bob" }

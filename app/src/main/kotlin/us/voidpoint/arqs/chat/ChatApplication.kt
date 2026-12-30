@@ -12,6 +12,7 @@ class ChatApplication : Application(), ChatRuntimeOwner {
         AndroidChatEngine.create(this, BuildConfig.GROUPS).also {
             it.noteTransfers { line -> TransferLog.step(this, line) }
             TransferService.follow(this, it)
+            PairingService.follow(this, it)
         }
     }
 

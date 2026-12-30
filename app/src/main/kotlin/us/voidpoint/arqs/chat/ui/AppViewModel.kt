@@ -372,6 +372,19 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         back()
     }
 
+    /** Takes an ended pairing off the lists. */
+    fun drop(id: SessionId) {
+        pairings.remove(id)
+        forget(id)
+    }
+
+    /** After the time ran out: the side that invited makes a new invitation, the other scans one. */
+    fun startAgain(view: PairingView) {
+        finishPairing(view.id)
+        if (view.role == PairingRole.Initiator) startPairing(view.mode)
+        else if (screen != Screen.NewChat) navigate(Screen.NewChat)
+    }
+
     fun closePairing(id: SessionId) {
         submit(Command.ClosePairing(id))
         back()

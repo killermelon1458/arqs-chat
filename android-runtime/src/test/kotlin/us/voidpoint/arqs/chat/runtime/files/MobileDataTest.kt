@@ -213,18 +213,6 @@ class MobileDataTest {
         assertEquals("Cancelled", bob.state(second))
     }
 
-    @Test
-    fun anOlderAppIsToldOfAPauseThatEndsByItself() = runBlocking {
-        pair(bobFeatures = CHAT_FEATURES - "wifi1")
-        alice.metered = true
-        val id = send(3_000_000)
-        rounds(10)
-        assertEquals("Paused", bob.record(id).peerHold)
-        alice.metered = false
-        rounds()
-        assertEquals("Done", bob.state(id))
-    }
-
     // Codex review of 0.25.1
 
     @Test

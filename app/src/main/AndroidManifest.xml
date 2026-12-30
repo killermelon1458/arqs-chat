@@ -85,6 +85,14 @@
                 android:value="Finishing a file the user is sending or receiving through their relay server, without a time limit, because large files on slow links take hours." />
         </service>
         <service
+            android:name=".PairingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Finishing a pairing the user has just approved, for some minutes at most, while the other person answers." />
+        </service>
+        <service
             android:name=".PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />

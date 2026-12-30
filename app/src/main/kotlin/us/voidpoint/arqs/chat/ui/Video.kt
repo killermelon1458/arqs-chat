@@ -1,8 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
-import android.os.Build
 import android.view.SurfaceView
-import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -31,9 +29,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -108,21 +103,8 @@ fun VideoViewer(
         }
 
         val view = LocalView.current
-        SideEffect {
-            view.keepScreenOn = shows.playing
-            val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
-            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-            if (Build.VERSION.SDK_INT >= 28) {
-                window.attributes = window.attributes.apply {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
-            val bars = WindowCompat.getInsetsController(window, view)
-            bars.isAppearanceLightStatusBars = false
-            bars.isAppearanceLightNavigationBars = false
-            if (visible) bars.show(WindowInsetsCompat.Type.systemBars())
-            else bars.hide(WindowInsetsCompat.Type.systemBars())
-        }
+        SideEffect { view.keepScreenOn = shows.playing }
+        ViewerWindow(visible)
 
         val openElsewhere = {
             val stored = file

@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -90,24 +91,40 @@ fun PhotoViewer(
         var shown by rememberSaveable { mutableStateOf(true) }
         val exploring = rememberTouchExploration()
         val visible = shown || exploring
-        val view = LocalView.current
-        SideEffect {
-            val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
-            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-            if (Build.VERSION.SDK_INT >= 28) {
-                window.attributes = window.attributes.apply {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
-            val bars = WindowCompat.getInsetsController(window, view)
-            bars.isAppearanceLightStatusBars = false
-            bars.isAppearanceLightNavigationBars = false
-            if (visible) bars.show(WindowInsetsCompat.Type.systemBars())
-            else bars.hide(WindowInsetsCompat.Type.systemBars())
-        }
+        ViewerWindow(visible)
         PhotoViewerContent(
             full, attachment.name, attachment.size, visible, { if (!exploring) shown = !shown }, actions, onClose,
         )
+    }
+}
+
+/**
+ * Lets the dialog this is in fill the screen. The system bars come and go with [bars] and only when that
+ * changes: hiding them again on a redraw takes them from someone who has just swiped them in.
+ */
+@Composable
+internal fun ViewerWindow(bars: Boolean) {
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect {
+        // The dialog sets its own size now and then. Nothing is touched while it is right.
+        val now = window.attributes
+        if (now.width != WindowManager.LayoutParams.MATCH_PARENT || now.height != WindowManager.LayoutParams.MATCH_PARENT) {
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        }
+        val edges = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        if (Build.VERSION.SDK_INT >= 28 && window.attributes.layoutInDisplayCutoutMode != edges) {
+            window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = edges }
+        }
+    }
+    LaunchedEffect(window, bars) {
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        // A swipe shows them for a moment, over the picture; a second one opens the notification shade.
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (bars) controller.show(WindowInsetsCompat.Type.systemBars())
+        else controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 }
 

@@ -132,7 +132,7 @@ class AppViewModelTest {
     }
 
     private fun invitation() =
-        PairingBytes("FAKE-PAIRING-invitation-Combined-${UUID.randomUUID()}".toByteArray())
+        PairingBytes((DemoEngine.PREFIX + DemoEngine.coded("invitation-Combined-${UUID.randomUUID()}")).toByteArray())
 
     private suspend fun AppViewModel.view(id: SessionId) = (engine.pairing(id).first() as Load.Data).value
 
@@ -155,7 +155,7 @@ class AppViewModelTest {
         model.startPairing(PairingMode.Combined)
         advanceUntilIdle()
         val id = (model.screen as Screen.Pairing).session
-        model.import("FAKE-PAIRING-response-Combined-x".toByteArray(), PairingSource.Camera)
+        model.import((DemoEngine.PREFIX + DemoEngine.coded("response-Combined-x")).toByteArray(), PairingSource.Camera)
         advanceUntilIdle()
         val review = model.view(id)
         assertEquals(PairingStage.Response, review.stage)
@@ -169,7 +169,7 @@ class AppViewModelTest {
         model.startPairing(PairingMode.IdentityOnly)
         advanceUntilIdle()
         val first = model.openPairings.single()
-        model.import("FAKE-PAIRING-response-IdentityOnly-x".toByteArray(), PairingSource.Camera)
+        model.import((DemoEngine.PREFIX + DemoEngine.coded("response-IdentityOnly-x")).toByteArray(), PairingSource.Camera)
         advanceUntilIdle()
         model.startPairing(PairingMode.Combined)
         advanceUntilIdle()

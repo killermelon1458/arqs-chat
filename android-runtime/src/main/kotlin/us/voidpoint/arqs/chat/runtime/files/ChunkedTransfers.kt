@@ -520,7 +520,6 @@ class ChunkedTransfers(
             if (waitsForWifi(record.key, record.size)) continue
             // Tried once: a refusal, such as for lack of space, leaves it to be asked for by hand.
             downloads.setWaiting(scope(record.key, false), false)
-            downloads.setWaiting(record.key.transferId.toString(), false)
             val conversation = row(record.key)?.conversationId ?: continue
             download(UUID.fromString(conversation), record.key.transferId)
         }
@@ -570,14 +569,9 @@ class ChunkedTransfers(
     private fun scope(key: TransferKey, sending: Boolean) =
         "${key.context}:${if (sending) "out" else "in"}:${key.transferId}"
 
-    // What an earlier version stored under the message ID alone. An agreement to use mobile data is
-    // not taken over, since it may have been given for another file.
-    private fun automatic(record: TransferRecord) =
-        downloads.automatic(scope(record.key, false)) || downloads.automatic(record.key.transferId.toString())
+    private fun automatic(record: TransferRecord) = downloads.automatic(scope(record.key, false))
 
-    private fun waiting(record: TransferRecord) =
-        downloads.waiting(scope(record.key, false)) || downloads.waiting(record.key.transferId.toString()) &&
-            store.all().count { it.key.transferId == record.key.transferId } == 1
+    private fun waiting(record: TransferRecord) = downloads.waiting(scope(record.key, false))
 
     /**
      * True for a receipt about a file of ours that has not fully arrived: it says nothing yet. A
@@ -888,12 +882,8 @@ class ChunkedTransfers(
 
         override fun flow(key: TransferKey, state: FlowState, seq: Long) {
             val contact = chat.installationDao().contactByRelationship(key.context) ?: return
-            val features = contact.features?.split(',').orEmpty()
-            if ("pause1" !in features) return
-            // An app from before waiting sends is told of a pause, which ends the same way.
-            val said = if (state == FlowState.WaitingForWifi && "wifi1" !in features) FlowState.Paused else state
             // Its own subject per change: a newer one must not be swallowed by an unsent older one.
-            val content = ChatContent.FileFlow(key.transferId, seq, ChatContent.FileFlow.State.valueOf(said.name))
+            val content = ChatContent.FileFlow(key.transferId, seq, ChatContent.FileFlow.State.valueOf(state.name))
             outbound.control(UUID.fromString(contact.conversationId), "flow$seq:${key.transferId}", content)
         }
 

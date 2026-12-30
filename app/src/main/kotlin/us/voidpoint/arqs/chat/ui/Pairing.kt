@@ -8,6 +8,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -27,10 +29,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +76,7 @@ fun NewChatScreen(model: AppViewModel) {
 private fun ResumeButton(model: AppViewModel, id: SessionId, listed: Boolean) {
     val load by remember(id) { model.engine.pairing(id) }.collectAsStateWithLifecycle(Load.Loading)
     val view = (load as? Load.Data)?.value ?: return
+    if (ranOut(view, rememberNow().value)) return
     // A response is over once the engine no longer waits for its answer, also when the two paired otherwise.
     if (!listed && panel(view, reviewDismissed = false, responseClosed = false) == PairingPanel.ResponseQr) return
     val label = resumeLabel(view) ?: return
@@ -83,8 +86,45 @@ private fun ResumeButton(model: AppViewModel, id: SessionId, listed: Boolean) {
 
 /** Says what an answered invitation still waits for. */
 fun unfinishedText(view: PairingView): String =
-    (shownName(view.displayHint) ?: "The other person") +
-        " has not scanned and approved your response yet. Until then this pairing is not finished."
+    "Not finished until " + (shownName(view.displayHint) ?: "the other person") +
+        " scans your response and approves it. Keep ARQS Chat open on both phones."
+
+/** The time, for what is shown about a limit. */
+@Composable
+private fun rememberNow(): State<Instant> = produceState(Instant.now()) {
+    while (true) {
+        delay(1_000)
+        value = Instant.now()
+    }
+}
+
+/** Unfinished pairings on the chat list, so that closing one does not hide what it waits for. */
+@Composable
+fun PairingEntries(model: AppViewModel) {
+    val stored by model.engine.pendingPairings.collectAsStateWithLifecycle()
+    (stored + model.openPairings).distinct().forEach { id -> key(id) { EntryRow(model, id) } }
+}
+
+@Composable
+private fun EntryRow(model: AppViewModel, id: SessionId) {
+    val load by remember(id) { model.engine.pairing(id) }.collectAsStateWithLifecycle(Load.Loading)
+    val view = (load as? Load.Data)?.value ?: return
+    val now by rememberNow()
+    PairingEntryRow(pairingEntry(view, now) ?: return, onOpen = { model.resumePairing(id) }, onDismiss = { model.drop(id) })
+}
+
+@Composable
+fun PairingEntryRow(entry: PairingEntry, onOpen: () -> Unit, onDismiss: () -> Unit) {
+    ListItem(
+        modifier = Modifier.clickable(onClickLabel = "Open pairing", onClick = onOpen).testTag("pairing-entry"),
+        leadingContent = { Icon(Icons.Default.PersonAdd, null, Modifier.size(40.dp)) },
+        headlineContent = { Text(entry.title, fontWeight = FontWeight.Bold) },
+        supportingContent = { Text(entry.text) },
+        trailingContent = if (!entry.over) null else {
+            { IconButton(onClick = onDismiss, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Dismiss") } }
+        },
+    )
+}
 
 fun resumeLabel(view: PairingView): String? {
     val who = shownName(view.displayHint)?.let { " ($it)" }.orEmpty()
@@ -121,13 +161,19 @@ fun PairingScreen(model: AppViewModel, session: SessionId) {
 
 @Composable
 private fun PairingContent(model: AppViewModel, view: PairingView, state: PairingUiState, input: PairingInput) {
-    view.error?.let { Text(errorText(it), color = MaterialTheme.colorScheme.error) }
+    val now by rememberNow()
+    val over = ranOut(view, now)
+    // That the time ran out is said below, with what to do about it.
+    view.error?.takeUnless { over }?.let { Text(errorText(it), color = MaterialTheme.colorScheme.error) }
     when (panel(view, state.dismissedReview == view.review && view.review != null, state.responseClosed)) {
-        PairingPanel.Invitation -> {
+        PairingPanel.Invitation -> if (over) RanOut(model, view) else {
             Heading("Step 1 of 2 · Invitation")
             Artifact(model, view, state, response = false) {
-                Text("Let the other person scan this code, then scan their response.")
-                view.expiresAt?.let { Expiry(it) }
+                Text(
+                    "The other person taps Scan invitation and scans this code. Their phone then shows a response: " +
+                        "tap Scan response here and scan it.",
+                )
+                TimeLimit(view, now)
             }
             WideButton("Scan response", onClick = input.scan)
             WideOutlinedButton("Paste response", onClick = input.paste)
@@ -151,16 +197,19 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
                 replacesIncomplete = incomplete != null,
             )
         }
-        PairingPanel.ResponseQr -> {
+        PairingPanel.ResponseQr -> if (over) RanOut(model, view) else {
             Heading("Step 2 of 2 · Response")
             Artifact(model, view, state, response = true) {
-                Text("Show this response to the person who invited you. They must scan and approve it.")
+                Text(
+                    "Now use the other phone: tap Scan response, scan this code and approve." +
+                        if (view.awaitingPeer) " Keep ARQS Chat open on both phones until they say Pairing successful." else "",
+                )
                 if (view.awaitingPeer) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("Waiting for the other device. This closes when it answers; you can also leave.")
+                    TimeLimit(view, now)
                 }
             }
-            WideButton(if (view.awaitingPeer) "Close (finishes in the background)" else "Done") {
+            WideButton(if (view.awaitingPeer) "Close (not finished yet)" else "Done") {
                 state.responseClosed = true
             }
         }
@@ -186,8 +235,8 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
             }
             WideButton("Done") { model.finishPairing(view.id) }
         }
-        PairingPanel.Ended -> {
-            Text(if (view.stage == PairingStage.Expired) "This pairing expired." else "This pairing was cancelled.")
+        PairingPanel.Ended -> if (over) RanOut(model, view) else {
+            Text("This pairing was cancelled.")
             WideButton("Back") { model.finishPairing(view.id) }
         }
     }
@@ -201,8 +250,32 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
 }
 
 @Composable
-private fun Expiry(at: Instant) {
-    Note("Expires at " + timeLabel(at, Instant.now(), ZoneId.systemDefault()) + " (ten minutes after creation).")
+private fun TimeLimit(view: PairingView, now: Instant) {
+    val end = view.expiresAt ?: return
+    val left = timeLeft(view, now) ?: return
+    Note(
+        if (view.role == PairingRole.Initiator) {
+            "Both scans must be done by " + timeLabel(end, now, ZoneId.systemDefault()) + " ($left)."
+        } else {
+            left.replaceFirstChar(Char::uppercase) + ". The other phone shows the exact time."
+        } + " Once pairing is complete, nothing expires.",
+    )
+}
+
+@Composable
+private fun RanOut(model: AppViewModel, view: PairingView) {
+    Heading("The time ran out")
+    val answered = view.role == PairingRole.Responder && view.stage == PairingStage.Paired
+    Text(
+        if (answered) {
+            "The other phone has not answered. If this pairing was approved there in time, it still finishes by " +
+                "itself. Otherwise start again on both phones."
+        } else "This pairing was not completed within ten minutes. Start again on both phones.",
+    )
+    WideButton(if (view.role == PairingRole.Initiator) "Show a new invitation" else "Scan a new invitation") {
+        model.startAgain(view)
+    }
+    WideOutlinedButton("Close") { model.finishPairing(view.id) }
 }
 
 /** The QR, then what to do with it in [below], then copy and file export of the identical bytes. */
@@ -250,18 +323,17 @@ private fun Artifact(
 
 private const val CODE_MS = 800L
 
-/** The codes of [text], one after the other, as large and as bright as the screen allows. */
+/** [text] as one code, or on request as a series of smaller ones, as large and as bright as the screen allows. */
 @Composable
 private fun PairingCode(text: String, description: String) {
-    // Versions before 0.27.0 read only the single, finer code.
-    var single by rememberSaveable { mutableStateOf(false) }
+    // For cameras that cannot take the fine single code.
+    var series by rememberSaveable { mutableStateOf(false) }
     // Encoded off the main thread. Null means encoding is still running.
-    val images by produceState<List<ImageBitmap?>?>(null, text, single) {
+    val images by produceState<List<ImageBitmap?>?>(null, text, series) {
         value = null
         value = withContext(Dispatchers.Default) {
-            val codes = if (single) null else pairingCodes(text)
-            if (codes == null) listOf(pairingQr(text)?.asImageBitmap())
-            else pairingImages(codes).map { it?.asImageBitmap() }
+            if (series) pairingImages(pairingCodes(text).orEmpty()).map { it?.asImageBitmap() }
+            else listOf(pairingCode(text)?.let(::singlePairingImage)?.asImageBitmap())
         }
     }
     val shown = images
@@ -269,7 +341,7 @@ private fun PairingCode(text: String, description: String) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
-    if (null in shown) {
+    if (shown.isEmpty() || null in shown) {
         Text("This data does not fit in a QR code. Use copy or a file.")
         return
     }
@@ -289,8 +361,8 @@ private fun PairingCode(text: String, description: String) {
         )
     }
     if (shown.size > 1) Note("The code changes by itself. The other person holds the camera on it until all are read.")
-    TextButton(onClick = { single = !single }) {
-        Label(if (single) "Show the normal codes" else "Their app is older: show one code")
+    WideOutlinedButton(if (series) "Show one large QR code" else "QR code won\u2019t scan? Try a series of smaller ones") {
+        series = !series
     }
 }
 

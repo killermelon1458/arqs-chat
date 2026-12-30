@@ -132,6 +132,38 @@ class LiveTestScreensTest {
         assertTrue("and large", code.bottom - code.top > screen.bottom * 0.7f)
     }
 
+    @Test fun oneCodeIsShownAndASeriesOnRequest() {
+        val model = AppViewModel(DemoEngine())
+        compose.setContent { (model.screen as? Screen.Pairing)?.let { PairingScreen(model, it.session) } }
+        compose.runOnUiThread { model.startPairing(PairingMode.Combined) }
+        val note = "The code changes by itself. The other person holds the camera on it until all are read."
+        val shown = { compose.onAllNodesWithTag("pairing-qr").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { shown() }
+        compose.onNodeWithText(note).assertDoesNotExist()
+        compose.onNodeWithText("QR code won\u2019t scan? Try a series of smaller ones").performScrollTo().performClick()
+        compose.waitUntil(10_000) { shown() && compose.onAllNodesWithText(note).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Show one large QR code").performScrollTo().performClick()
+        compose.waitUntil(10_000) { shown() && compose.onAllNodesWithText(note).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("older", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun anUnfinishedPairingIsOnTheChatListAndOpensAgain() {
+        val model = AppViewModel(DemoEngine())
+        compose.setContent {
+            when (val screen = model.screen) {
+                is Screen.Pairing -> PairingScreen(model, screen.session)
+                else -> ConversationsScreen(model)
+            }
+        }
+        compose.runOnUiThread { model.startPairing(PairingMode.Combined) }
+        compose.waitUntil(10_000) { model.screen is Screen.Pairing }
+        val opened = model.screen
+        compose.runOnUiThread { model.closePairing((opened as Screen.Pairing).session) }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("pairing-entry").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithTag("pairing-entry").performClick()
+        compose.waitUntil(10_000) { model.screen == opened }
+    }
+
     // 4. Search
 
     @Test fun searchOpensReadyToType() {
@@ -205,7 +237,7 @@ class LiveTestScreensTest {
         )
         assertEquals("Show pairing response again (Sam)", resumeLabel(view))
         assertEquals(
-            "Sam has not scanned and approved your response yet. Until then this pairing is not finished.",
+            "Not finished until Sam scans your response and approves it. Keep ARQS Chat open on both phones.",
             unfinishedText(view),
         )
     }

@@ -30,6 +30,15 @@ The owner grants standing authorization for routine commits and pushes to the ex
 
 The repository and its history are intentionally public; unfinished work, documented defects and review findings are acceptable there. Keep publication routine: no special reports or extra owner prompts.
 
+## No compatibility with old test versions (owner, 2026-12-30)
+
+Until release 1, do not add or keep features for older versions. Only the owner uses the app, and he updates all his devices. Release 1 is the first version that later ones must stay compatible with.
+
+- Remove options, texts and code that exist only for earlier test versions, where that is simple and safe. Do not test compatibility with them.
+- Keep the feature list that devices exchange. It is needed after the release.
+- Keep the existing database upgrades.
+- The same applies to TACR: Draft 3 may replace the current format without supporting it.
+
 ## Versions and APK delivery
 
 Owner rules, 2026-12-25. They apply to every APK given to the owner.
@@ -59,12 +68,20 @@ Use the [resource-allocation assessment](docs/implementation/resource-allocation
 
 ### Kilo workers
 
+**Paused (owner, 2026-12-26): do not start Kilo on Gateway in any form, including Kilo Auto Free, until the owner releases it.** This overrides every Kilo instruction in this file and in worktree copies. Use only owner-authorized trusted agents. See Agent Exchange `projects/obtuse/remote-android-devices/responses/07-gateway-kilo-pause.md`.
+
 - Always pass `-m kilo/kilo-auto/free` explicitly. Never use Auto Small, Auto Balanced, Auto Frontier or any other model that could cost money.
 - On failure, wait a few minutes and retry once. If it fails again, report the exact error to the owner and stop trying.
 - Run one Kilo worker at a time. Free use may be limited to about 200 requests an hour; stop if a limit is hit.
 - Give narrow tasks with exact files and tests, in the worker's own worktree. No credentials, private repositories, live server or device access. Check the diff and test results before merging.
 - Run `kilo run` non-interactively from the assigned worktree. Keep existing Kilo permissions and use the [build environment](docs/implementation/build.md). Make prompts self-contained and keep worker reads and edits inside the worktree. Pass the pinned Maven path only as the Gradle `-ParqsMaven="$CHAT_MAVEN"` argument; the coordinator verifies the artifacts. Avoid entering the main checkout from a worker.
 - Bound each invocation with a coordinator-owned shell timeout sized to the assignment, record exit status 124 as a wrapper timeout, and write output and exit code to a task log directory outside the repository.
+
+## Device screens
+
+Owner rule, 2026-12-25.
+
+When using ADB, keep device screens off unless a step needs them on. Wake the screen for that step, then turn it off again when it ends, between tests, and when you finish or stop. Use KEYCODE_WAKEUP and KEYCODE_SLEEP, not KEYCODE_POWER, which toggles. Don't leave stay-awake on.
 
 ## Working without the owner (owner, 2026-12-29)
 

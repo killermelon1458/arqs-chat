@@ -112,6 +112,7 @@ private data class Local(
  * call [start] once. Construction does no I/O. Nothing here logs.
  */
 private const val SETTLE_MS = 15_000L
+private const val FINISH_MS = 180_000L
 private const val WIFI_CHECK_MS = 30_000L
 
 /** How often an open chat is read again although nothing was written. */
@@ -145,6 +146,14 @@ class RoomChatEngine(
     private val visibleWanted = MutableStateFlow(false)
     private val instantWanted = MutableStateFlow(false)
     private val transferWanted = MutableStateFlow(false)
+    private val pairingWanted = MutableStateFlow(false)
+    private val finishingState = MutableStateFlow<Long?>(null)
+
+    /**
+     * Until when an approved pairing still waits for its last step here, or null without one. Both sides
+     * need to be running for it; see [setFinishingPairing].
+     */
+    val finishingPairing: StateFlow<Long?> = finishingState.asStateFlow()
     /** Files being copied into app storage before they can be offered. */
     private val preparing = MutableStateFlow(0)
     private val activityState = MutableStateFlow(TransferActivity())
@@ -188,9 +197,7 @@ class RoomChatEngine(
             isolated { refreshDisclosures() }
             loadedState.value = true
             launch {
-                combine(visibleWanted, instantWanted, transferWanted) { visible, instant, transfer ->
-                    Triple(visible, instant, transfer)
-                }.collect { (visible, instant, transfer) -> isolated { applyForeground(visible || instant || transfer) } }
+                foregroundWanted.collect { wanted -> isolated { applyForeground(wanted) } }
             }
             launch {
                 combine(chat.changes("chunk_transfer"), preparing) { _, _ -> }.conflate()
@@ -252,9 +259,7 @@ class RoomChatEngine(
 
     /** Setup has no poll loop, so it is repeated here until the server can be talked to. */
     private suspend fun retryEnrollmentWhileUnconnected() {
-        combine(visibleWanted, instantWanted, transferWanted, connection) { visible, instant, transfer, fault ->
-            (visible || instant || transfer) && fault != null
-        }.distinctUntilChanged().collectLatest { broken ->
+        combine(foregroundWanted, connection) { wanted, fault -> wanted && fault != null }.distinctUntilChanged().collectLatest { broken ->
             var wait = 5_000L
             while (broken) {
                 delay(wait)
@@ -317,7 +322,18 @@ class RoomChatEngine(
         }
     }
 
-    private fun wantsForeground() = visibleWanted.value || instantWanted.value || transferWanted.value
+    /**
+     * Keeps polling and sending while an approved pairing is being finished, whatever the delivery
+     * setting. The caller must hold a foreground service for as long as this is on.
+     */
+    fun setFinishingPairing(active: Boolean) {
+        pairingWanted.value = active
+    }
+
+    private val wants = listOf(visibleWanted, instantWanted, transferWanted, pairingWanted)
+    private val foregroundWanted = combine(wants) { it.any { on -> on } }
+
+    private fun wantsForeground() = wants.any { it.value }
 
     private suspend fun applyForeground(active: Boolean) {
         foregroundLock.withLock {
@@ -1310,16 +1326,22 @@ class RoomChatEngine(
         val all = sessions()
         val now = deps.pairingClock.nowMillis()
         confirmedState.value = all.filter { it.peerConfirmation == PeerConfirmation.Confirmed }.map { it.id }
-        // A responder can show its response again while the inviter could still answer it, unless
-        // both have paired in another attempt since.
+        // Either side waits for the other's first message. A responder can show its response again while
+        // the inviter could still answer it, unless both have paired in another attempt since.
         val paired = chat.installationDao().activeContacts().associate { it.activeIdentityId to it.relationshipId }
         val sessions = all.filter {
             it.needsRoute() || it.isPending() && !it.isExpired(now) ||
-                it.role == PairingRole.Responder && it.peerConfirmation == PeerConfirmation.Awaited &&
+                it.peerConfirmation == PeerConfirmation.Awaited &&
                 !it.routeAbandoned && !it.isExpired(now) &&
                 paired[it.expectedPeerIdentityId].let { now -> now == null || now == it.relationshipId?.toHex() }
         }
         pendingState.value = sessions.sortedBy { it.startedAtMs }.map { it.id }
+        // An approval given in the last moment still gets some time.
+        finishingState.value = all.filter {
+            it.stage == PairingStage.Paired && it.peerConfirmation == PeerConfirmation.Awaited && !it.routeAbandoned
+        }.mapNotNull { session ->
+            session.expiresAt?.let { it.toEpochMilli() + if (session.role == PairingRole.Initiator) FINISH_MS else 0 }
+        }.filter { it > now }.maxOrNull()
         val awaiting = sessions.filter { it.needsRoute() }.mapNotNullTo(HashSet()) { it.expectedPeerIdentityId }
         local.update { it.copy(awaitingRoute = awaiting) }
     }

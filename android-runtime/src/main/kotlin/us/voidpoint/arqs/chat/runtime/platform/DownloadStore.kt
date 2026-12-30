@@ -6,8 +6,7 @@ import us.voidpoint.arqs.chat.contract.DownloadLimits
 /**
  * The automatic download settings, and which downloads started by themselves or were confirmed for
  * mobile data. Chats are named by conversation ID. A transfer is named by its relationship,
- * direction and message ID, since two people can use the same message ID; what was stored under the
- * message ID alone comes from an earlier version.
+ * direction and message ID, since two people can use the same message ID.
  */
 interface DownloadStore {
     fun global(): DownloadLimits

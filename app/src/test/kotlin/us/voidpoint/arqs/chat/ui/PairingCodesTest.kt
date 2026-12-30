@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.GraphicsMode
 import us.voidpoint.arqs.chat.ui.logic.PairingCodeReader
+import us.voidpoint.arqs.chat.ui.logic.pairingCode
 import us.voidpoint.arqs.chat.ui.logic.pairingCodes
 
 @RunWith(RobolectricTestRunner::class)
@@ -62,9 +63,30 @@ class PairingCodesTest {
         val text = pairing(2)
         val codes = pairingCodes(text)!!
         assertTrue("${codes.size} codes", codes.size in 2..4)
-        val single = modules(text, ErrorCorrectionLevel.L)
         codes.forEach { assertTrue(modules(it, ErrorCorrectionLevel.M) <= 53) }
-        assertTrue("$single", single >= 105)
+        assertTrue("the text itself", modules(text, ErrorCorrectionLevel.L) >= 105)
+        val single = modules(pairingCode(text)!!, ErrorCorrectionLevel.L)
+        println("single code: $single modules, ${pairingCode(text)!!.length} characters")
+        assertTrue("$single", single <= 81)
+    }
+
+    @Test fun theSingleCodeIsDrawnSoThatItCanBeRead() {
+        var plain = 0
+        (100..220).forEach { seed ->
+            val text = pairing(seed)
+            val code = pairingCode(text)!!
+            if (!reads(pairingQr(code)!!, code)) plain++
+            assertTrue("$seed", reads(singlePairingImage(code)!!, code))
+            assertEquals(text, PairingCodeReader().add(code))
+        }
+        println("$plain of 121 first drawings could not be read")
+    }
+
+    @Test fun aSeriesAndTheSingleCodeOfTheSamePairingDoNotMix() {
+        val text = pairing(7)
+        val reader = PairingCodeReader()
+        assertNull(reader.add(pairingCodes(text)!![0]))
+        assertEquals(text, reader.add(pairingCode(text)!!))
     }
 
     @Test fun codesOfAnotherPairingStartAnew() {
@@ -78,9 +100,7 @@ class PairingCodesTest {
         assertEquals(text, second.filterIndexed { i, _ -> i != 1 }.mapNotNull(reader::add).single())
     }
 
-    @Test fun anOlderCodeIsTakenAsItIs() {
-        val text = pairing(5)
-        assertEquals(text, PairingCodeReader().add(scan(pairingQr(text)!!)))
+    @Test fun whatIsNoPairingCodeIsPassedOnToBeRefused() {
         assertEquals("https://example.org", PairingCodeReader().add("https://example.org"))
     }
 
@@ -101,8 +121,9 @@ class PairingCodesTest {
             .forEach { assertNull(PairingCodeReader().add(it)) }
     }
 
-    @Test fun dataThatIsNotPairingTextIsShownAsItIs() {
+    @Test fun otherDataHasNoCode() {
         assertNull(pairingCodes("hello"))
+        assertNull(pairingCode("hello"))
         assertNull(pairingCodes("arqschat1:not base64!"))
         assertNull(pairingCodes("arqschat1:" + "A".repeat(20_000)))
     }

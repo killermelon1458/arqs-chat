@@ -46,7 +46,7 @@ class DemoPairingTest {
         val engine = DemoEngine()
         val id = ok(
             engine.importPairing(
-                PairingBytes("FAKE-PAIRING-invitation-Combined-${UUID.randomUUID()}".toByteArray()), PairingSource.Paste,
+                PairingBytes((DemoEngine.PREFIX + DemoEngine.coded("invitation-Combined-${UUID.randomUUID()}")).toByteArray()), PairingSource.Paste,
             ),
         )
         engine.approve(id)

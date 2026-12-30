@@ -9,8 +9,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
 import com.google.zxing.EncodeHintType
+import com.google.zxing.MultiFormatReader
 import com.google.zxing.MultiFormatWriter
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -20,12 +24,15 @@ import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.PairingSource
 
 /** Dark on white with a quiet zone in every theme. Null when the data does not fit; never truncated. */
-fun pairingQr(text: String, size: Int = 1024, level: ErrorCorrectionLevel = ErrorCorrectionLevel.L): Bitmap? = runCatching {
+fun pairingQr(
+    text: String, size: Int = 1024, level: ErrorCorrectionLevel = ErrorCorrectionLevel.L, mask: Int? = null,
+): Bitmap? = runCatching {
     // Naming a character set would only make the code of plain characters larger.
-    val hints = mapOf(
-        EncodeHintType.ERROR_CORRECTION to level,
-        EncodeHintType.MARGIN to 4,
-    )
+    val hints = buildMap<EncodeHintType, Any> {
+        put(EncodeHintType.ERROR_CORRECTION, level)
+        put(EncodeHintType.MARGIN, 4)
+        mask?.let { put(EncodeHintType.QR_MASK_PATTERN, it) }
+    }
     val matrix = MultiFormatWriter().encode(text, BarcodeFormat.QR_CODE, size, size, hints)
     val pixels = IntArray(matrix.width * matrix.height) { index ->
         if (matrix.get(index % matrix.width, index / matrix.width)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
@@ -39,6 +46,23 @@ fun pairingQr(text: String, size: Int = 1024, level: ErrorCorrectionLevel = Erro
  */
 fun pairingImages(codes: List<String>): List<Bitmap?> =
     listOf(ErrorCorrectionLevel.M, ErrorCorrectionLevel.L).flatMap { level -> codes.map { pairingQr(it, level = level) } }
+
+/**
+ * One code that stands alone on the screen. The same data can be drawn in eight ways, and now and then the
+ * scanner cannot take one of them, so each is read back first and the first that works is used.
+ */
+fun singlePairingImage(code: String): Bitmap? =
+    (listOf<Int?>(null) + (0..7)).asSequence().mapNotNull { pairingQr(code, mask = it) }.firstOrNull { reads(it, code) }
+        ?: pairingQr(code)
+
+/** Whether the scanner's own reader takes [image], as large as it is drawn and as small as a camera may see it. */
+internal fun reads(image: Bitmap, code: String): Boolean = listOf(1024, 420, 330).all { side ->
+    val seen = if (side == image.width) image else Bitmap.createScaledBitmap(image, side, side, true)
+    val pixels = IntArray(side * side)
+    seen.getPixels(pixels, 0, side, 0, 0, side, side)
+    val source = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(side, side, pixels)))
+    runCatching { MultiFormatReader().decode(source).text }.getOrNull() == code
+}
 
 class PairingInput(val scan: () -> Unit, val paste: () -> Unit, val file: () -> Unit)
 

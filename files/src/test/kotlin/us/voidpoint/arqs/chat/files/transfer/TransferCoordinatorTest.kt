@@ -507,7 +507,7 @@ class TransferCoordinatorTest {
         assertEquals(TransferReason.ByUser, b.records[key]!!.reason)
     }
 
-    /** An older app pauses nothing and may not act on a cancel; this side is still finished. */
+    /** Whatever the other side does with a cancel, this side is finished. */
     @Test
     fun aPeerThatIgnoresTheCancelGetsNothingAndGivesNothing() {
         for (bySender in listOf(true, false)) {

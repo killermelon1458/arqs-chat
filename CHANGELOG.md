@@ -2,6 +2,16 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.28.0 (2026-12-30)
+
+Test build with group chats on (`-Pgroups`). From the owner's live test of 0.27.2.
+
+- Pairing shows one large QR code, 77 squares across instead of 105, which the app has test-read first. "QR code won't scan? Try a series of smaller ones" shows the series. The scanner takes both, and suggests the series and then a file when it reads nothing.
+- Pairing says what to do on the other phone and how much time is left. An unfinished pairing is on the chat list. When the time runs out, both phones say so and offer to start again.
+- After an approval the last step finishes with the screens off.
+- Swiping down over a video or photo with its controls hidden shows the status bar again; it was hidden at once while a video played.
+- Removed what existed only for earlier test versions.
+
 ## 0.27.2 (2026-12-30, `8c8d78f`)
 
 Test build with group chats on (`-Pgroups`).
