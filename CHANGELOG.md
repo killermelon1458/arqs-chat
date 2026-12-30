@@ -2,7 +2,18 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.26.0 (2026-12-29)
+## 0.27.0 (2026-12-29)
+
+Test build with group chats on (`-Pgroups`). From the owner's live test of 0.26.0.
+
+- Messages at the bottom and notices in the chat list close by themselves once they can have been read, and have Dismiss. Only the warning about lost messages, and what needs a decision, stays.
+- Pairing codes are much easier to scan: three coarser codes shown in turn, larger and at full brightness. If scanning takes long, the scanner offers a file. 0.26.0 and older cannot scan the new codes; "Their app is older" shows the old one. Files and copied text are unchanged.
+- An invitation that was answered but never finished no longer causes a "lost" warning: your name and picture are sent only once the other side has answered. The pairing page says what an unfinished pairing waits for, and no longer offers one that is over.
+- New buttons on the chat list: a plus for a new contact or group, and search beside it. Search opens with the keyboard.
+- Tapping a file opens it in another app. Message info shows both times of a message that arrived late.
+- Texts waiting for the network go out seconds after it returns instead of up to a minute later, and arrive in the order written.
+
+## 0.26.0 (2026-12-29, `024af83`)
 
 Test build with group chats on (`-Pgroups`).
 

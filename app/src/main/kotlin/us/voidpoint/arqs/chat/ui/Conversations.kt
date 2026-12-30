@@ -130,17 +130,17 @@ fun BoxScope.ListButtons(onSearch: () -> Unit, onContact: () -> Unit, onGroup: (
 
 @Composable
 private fun AddChoice(text: String, icon: ImageVector, onClick: () -> Unit) {
-    // Not the extended button, whose fixed height would cut large text.
-    Surface(
-        onClick, shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 6.dp,
+    // Not the extended floating button, whose fixed height would cut large text.
+    Button(
+        onClick, Modifier.heightIn(min = 56.dp), shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(
+            MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer,
+        ),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
     ) {
-        Row(
-            Modifier.heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(icon, null)
-            Label(text, style = MaterialTheme.typography.labelLarge)
-        }
+        Icon(icon, null)
+        Spacer(Modifier.width(12.dp))
+        Label(text)
     }
 }
 

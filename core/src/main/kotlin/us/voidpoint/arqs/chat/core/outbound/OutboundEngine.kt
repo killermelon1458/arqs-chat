@@ -507,6 +507,8 @@ class OutboundEngine(
             val stopped = store.transaction { store.item(itemId)?.state == OutboundState.Failed }
             return@withLock rejected(if (stopped) ErrorCode.TerminalSend else ErrorCode.Temporary, NextAction.Retry)
         }
+        // What was written before it still goes first; it then follows by itself.
+        if (!sendEarlier(itemId)) return@withLock Admission.Accepted(OperationId(UUID.randomUUID()))
         if (process(itemId, manual = exact) == Step.Limited && exact) {
             return@withLock rejected(ErrorCode.RateLimited, NextAction.Retry)
         }
@@ -795,6 +797,7 @@ class OutboundEngine(
                 }
                 if (wait > 0) {
                     store.updateItem(item.copy(nextAttemptAtMs = wait, updatedAtMs = now))
+                    mark(item, SendStatus.Waiting, null)
                     return@transaction first.id to null
                 }
                 first.id to (due > now)
@@ -805,7 +808,10 @@ class OutboundEngine(
                 if (first == null || first.state !in RUNNABLE) return@transaction false
                 val now = clock()
                 val next = minOf(first.nextAttemptAtMs ?: Long.MAX_VALUE, now + MINUTE_MS)
-                store.item(itemId)?.let { store.updateItem(it.copy(nextAttemptAtMs = maxOf(next, now + REPEAT_GAP_MS), updatedAtMs = now)) }
+                store.item(itemId)?.let {
+                    store.updateItem(it.copy(nextAttemptAtMs = maxOf(next, now + REPEAT_GAP_MS), updatedAtMs = now))
+                    mark(it, SendStatus.Waiting, null)
+                }
                 true
             }
             if (stuck) return false

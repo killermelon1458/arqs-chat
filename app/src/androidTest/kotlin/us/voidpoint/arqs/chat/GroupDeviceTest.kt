@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.Debug
 import android.util.Base64
@@ -17,6 +18,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import us.voidpoint.arqs.chat.ui.PairingScannerActivity
+import us.voidpoint.arqs.chat.ui.logic.PairingCodeReader
+import us.voidpoint.arqs.chat.ui.logic.pairingCodes
 import us.voidpoint.arqs.chat.contract.*
 
 /**
@@ -220,7 +224,24 @@ class GroupDeviceTest {
                 }
                 await("enrollment") { engine.installation.value.enrollment.takeIf { it == EnrollmentStatus.Active } }
                 report("fingerprint=" + await("fingerprint") { engine.installation.value.fingerprint })
-                report("contacts=" + engine.conversations.value.size + " groups=" + engine.groups.value.size)
+                report("contacts=" + engine.conversations.value.size + " groups=" + engine.groups.value.size +
+                    " pairings=" + engine.pendingPairings.value.size + " lost=" + engine.diagnostics.value.lostMessages)
+            }
+            // The codes of a real invitation, read back on this device, and what the scanner's camera gives.
+            "codes" -> {
+                val session = engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+                val text = engine.exportPairing(session).ok().copyBytes().toString(Charsets.UTF_8)
+                engine.submit(Command.CancelPairing(session)).ok()
+                val codes = pairingCodes(text)!!
+                val reader = PairingCodeReader()
+                check(codes.mapNotNull(reader::add).single() == text) { "the codes give another text" }
+                report("text=${text.length} codes=${codes.map { it.length }}")
+                if (arguments.getString("camera") != null) {
+                    context.startActivity(
+                        Intent(context, PairingScannerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    delay(16_000)
+                }
             }
             "invite", "respond" -> {
                 val before = contacts().keys

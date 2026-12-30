@@ -33,6 +33,13 @@ fun pairingQr(text: String, size: Int = 1024, level: ErrorCorrectionLevel = Erro
     Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.RGB_565)
 }.getOrNull()
 
+/**
+ * The pictures to show in turn: every code twice, drawn differently. About one code in a hundred has a
+ * pattern that the scanner takes for a corner mark, and it would never be read; both drawings hardly ever do.
+ */
+fun pairingImages(codes: List<String>): List<Bitmap?> =
+    listOf(ErrorCorrectionLevel.M, ErrorCorrectionLevel.L).flatMap { level -> codes.map { pairingQr(it, level = level) } }
+
 class PairingInput(val scan: () -> Unit, val paste: () -> Unit, val file: () -> Unit)
 
 /** Camera, pasted text and file input. A cancelled scan or picker makes no engine call. */

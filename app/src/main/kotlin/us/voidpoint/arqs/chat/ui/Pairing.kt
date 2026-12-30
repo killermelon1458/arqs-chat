@@ -254,8 +254,8 @@ private fun PairingCode(text: String, description: String) {
         value = null
         value = withContext(Dispatchers.Default) {
             val codes = if (single) null else pairingCodes(text)
-            codes?.map { pairingQr(it, level = ErrorCorrectionLevel.M)?.asImageBitmap() }
-                ?: listOf(pairingQr(text)?.asImageBitmap())
+            if (codes == null) listOf(pairingQr(text)?.asImageBitmap())
+            else pairingImages(codes).map { it?.asImageBitmap() }
         }
     }
     val shown = images
@@ -282,7 +282,7 @@ private fun PairingCode(text: String, description: String) {
             Modifier.widthIn(max = side).fillMaxWidth().aspectRatio(1f).background(Color.White).testTag("pairing-qr"),
         )
     }
-    if (shown.size > 1) Note("The code changes by itself. The other person holds the camera on it until all ${shown.size} are read.")
+    if (shown.size > 1) Note("The code changes by itself. The other person holds the camera on it until all are read.")
     TextButton(onClick = { single = !single }) {
         Label(if (single) "Show the normal codes" else "Their app is older: show one code")
     }

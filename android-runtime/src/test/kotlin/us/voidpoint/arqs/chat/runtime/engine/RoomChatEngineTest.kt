@@ -121,6 +121,7 @@ private class Device(private val network: Network, private val groups: Boolean =
     }
     var enrollments = 0
     var polls = 0
+    @Volatile var packetsSent = 0
     /** Makes enrollment hang until completed. */
     var enrollGate: CompletableDeferred<Unit>? = null
     var enrollDetail: String? = null
@@ -136,6 +137,7 @@ private class Device(private val network: Network, private val groups: Boolean =
 
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
             if (offline) return TransportResult.Failed(TransportFailure.Temporary)
+            packetsSent++
             synchronized(network) {
                 network.inboxes.getOrPut(packet.to) { mutableListOf() } += Delivery(UUID.randomUUID(), packet)
             }
@@ -1106,6 +1108,78 @@ class RoomChatEngineTest {
         network.links.links += listed
         alice.checkLinks()
         await { alice.engine.conversations.value.single().route == Route.Active }
+    }
+
+    @Test fun anInvitationThatNeverFinishesCostsNothingAndLeavesNothingBehind() = runBlocking<Unit> {
+        val alice = device()
+        val bob = device()
+        alice.setUp("Alice")
+        bob.setUp("Bob")
+        // Bob answers, but Alice's camera never reads his response.
+        val first = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val scanned = bob.engine.importPairing(alice.engine.exportPairing(first).ok(), PairingSource.Camera).ok()
+        bob.approve(scanned)
+        bob.engine.submit(Command.RetryPairingRoute(scanned)).ok()
+        bob.engine.setForeground(true)
+        repeat(3) { bob.engine.runtime.maintain(); delay(100) }
+        assertEquals("the name waits for an answer", 0, bob.packetsSent)
+        assertEquals(listOf(scanned), bob.engine.pendingPairings.value)
+        assertTrue(bob.pairing(scanned).awaitingPeer)
+
+        // They try again with a new invitation, and this time it works.
+        pair(alice, bob, again = true)
+        alice.engine.setForeground(true)
+        await { bob.engine.conversations.value.single().title == "Alice" }
+        await { alice.engine.conversations.value.single().title == "Bob" }
+        await { bob.engine.pendingPairings.value.isEmpty() }
+        assertEquals(0, alice.engine.diagnostics.value.lostMessages)
+        assertEquals(0, bob.engine.diagnostics.value.lostMessages)
+    }
+
+    @Test fun aTextWaitsForAnEarlierOneThatIsWaitingOutARetry() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        await { alice.engine.conversations.value.single().title == "Bob" }
+        alice.offline = true
+        alice.send("first")
+        await { alice.messages().any { it.sendStatus == SendStatus.Waiting } }
+        alice.offline = false
+        val started = System.currentTimeMillis()
+        alice.send("second")
+        await { bob.messages().size == 2 }
+        assertEquals(listOf("first", "second"), bob.messages().map { it.text }.reversed())
+        assertTrue("without waiting for the first one's retry", System.currentTimeMillis() - started < 15_000)
+    }
+
+    @Test fun groupTextsKeepTheirOrderToo() = runBlocking<Unit> {
+        val three = listOf("Alice", "Bob", "Carol").map { name ->
+            Device(network, groups = true).also { devices += it; it.setUp(name) }
+        }
+        val (alice, bob, carol) = three
+        pairAlso(alice, bob)
+        pairAlso(alice, carol)
+        pairAlso(bob, carol)
+        three.forEach { it.engine.setForeground(true) }
+        await { alice.engine.conversations.value.all { it.groupSupport == GroupSupport.Yes } }
+        val members = alice.engine.conversations.value.map { it.contact }
+        val conversation = alice.engine.submit(Command.CreateGroup(UUID.randomUUID(), members, "Trip")).ok()
+        for (invitee in listOf(bob, carol)) {
+            await { invitee.engine.groups.value.singleOrNull()?.canAccept == true }
+            invitee.engine.submit(Command.AcceptGroup(invitee.engine.groups.value.single().conversation)).ok()
+        }
+        for (device in three) await { device.engine.groups.value.single().state == GroupState.Active }
+
+        suspend fun Device.texts(id: ConversationId) =
+            (engine.history(id, HistoryWindow(null, 50)).first { it !is Load.Loading } as Load.Data).value.messages
+        alice.offline = true
+        alice.engine.send(SendText(UUID.randomUUID(), conversation, "first", null)).ok()
+        await { alice.texts(conversation).single().sendStatus == SendStatus.Waiting }
+        alice.offline = false
+        alice.engine.send(SendText(UUID.randomUUID(), conversation, "second", null)).ok()
+        for (device in listOf(bob, carol)) {
+            val id = device.engine.groups.value.single().conversation
+            await { device.texts(id).size == 2 }
+            assertEquals(listOf("first", "second"), device.texts(id).map { it.text }.reversed())
+        }
     }
 
     @Test fun textsWrittenWhileALinkIsMissingArriveInOrderWhenItReturns() = runBlocking<Unit> {

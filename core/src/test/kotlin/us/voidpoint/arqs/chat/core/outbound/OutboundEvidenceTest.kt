@@ -251,6 +251,20 @@ class OutboundEvidenceTest {
         assertEquals(SendStatus.Settled, h.message(second).status)
     }
 
+    @Test fun repeatingALaterTextByHandSendsTheEarlierOneFirst() = runBlocking {
+        h.transport.failure = TransportFailure.Temporary
+        val first = h.send("1")
+        val second = h.send("2")
+        drain()
+        assertEquals("shown as waiting", SendStatus.Waiting, h.message(second).status)
+        h.transport.failure = null
+        h.now += 10 * SECOND
+        h.engine.retry(h.conversation, UUID.fromString(h.item(second).key))
+        assertEquals(listOf(first, second), h.transport.submitted.drop(1).map { packet ->
+            h.store.packets.values.last { it.packetId == packet.id }.itemId
+        })
+    }
+
     @Test fun waitingBehindAnEarlierTextSpendsNoneOfItsRetries() {
         h.transport.failure = TransportFailure.Uncertain
         val first = h.send("1")

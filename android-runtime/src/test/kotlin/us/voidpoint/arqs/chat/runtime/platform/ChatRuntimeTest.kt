@@ -133,11 +133,15 @@ class ChatRuntimeTest {
     @Test
     fun retryBudgetAndDeadlinesSurviveProcessDeathWithoutBurst() = runBlocking {
         val (alice, bob) = connected()
+        // Two chats, because a later text of one chat waits for the earlier one.
+        val carol = node()
+        connect(alice, carol)
+        fun attempts() = alice.attempts(bob) + alice.attempts(carol)
         alice.submitFailure = TransportFailure.Temporary
         alice.send(bob, "one")
-        alice.send(bob, "two")
+        alice.send(carol, "two")
         alice.runtime.drain()
-        val before = alice.attempts(bob)
+        val before = attempts()
         assertEquals(2, alice.submitted.size)
 
         repeat(3) {
@@ -145,7 +149,7 @@ class ChatRuntimeTest {
             alice.runtime.sync()
         }
         assertEquals("nothing is due yet", 2, alice.submitted.size)
-        val restarted = alice.attempts(bob)
+        val restarted = attempts()
         assertEquals(before.map { it.packetId }, restarted.map { it.packetId })
         assertEquals(before.map { it.retryDeadlineMs }, restarted.map { it.retryDeadlineMs })
         assertEquals(before.map { it.nextRetryAtMs }, restarted.map { it.nextRetryAtMs })
@@ -157,7 +161,7 @@ class ChatRuntimeTest {
         alice.runtime.drain()
         alice.runtime.drain()
         assertEquals(4, alice.submitted.size)
-        val after = alice.attempts(bob)
+        val after = attempts()
         assertEquals(listOf(1, 1), after.map { it.retryCount })
         assertEquals(before.map { it.retryDeadlineMs }, after.map { it.retryDeadlineMs })
         assertEquals(alice.submitted.take(2).map { it.id }.toSet(), alice.submitted.drop(2).map { it.id }.toSet())

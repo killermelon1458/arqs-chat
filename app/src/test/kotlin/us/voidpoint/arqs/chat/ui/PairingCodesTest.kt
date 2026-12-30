@@ -45,10 +45,17 @@ class PairingCodesTest {
         val text = pairing(1)
         val codes = pairingCodes(text)!!
         val reader = PairingCodeReader()
-        val scanned = codes.map { scan(pairingQr(it, level = ErrorCorrectionLevel.M)!!) }
+        // A single drawing may be one that the reader cannot take; see pairingImages.
+        val scanned = codes.map { code -> pairingImages(listOf(code)).firstNotNullOf { runCatching { scan(it!!) }.getOrNull() } }
         assertEquals(codes, scanned)
         (scanned.reversed().dropLast(1) + scanned.last()).forEach { assertNull(reader.add(it)) }
         assertEquals(text, reader.add(scanned.first()))
+    }
+
+    @Test fun everyCodeCanBeReadInOneOfItsDrawings() {
+        (10..40).flatMap { pairingCodes(pairing(it))!! }.forEach { code ->
+            assertTrue(code, pairingImages(listOf(code)).any { runCatching { scan(it!!) }.getOrNull() == code })
+        }
     }
 
     @Test fun eachCodeIsMuchCoarserThanTheSingleOne() {
