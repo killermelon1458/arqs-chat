@@ -30,6 +30,15 @@ The owner grants standing authorization for routine commits and pushes to the ex
 
 The repository and its history are intentionally public; unfinished work, documented defects and review findings are acceptable there. Keep publication routine: no special reports or extra owner prompts.
 
+## No compatibility with old test versions (owner, 2026-12-30)
+
+Until release 1, do not add or keep features for older versions. Only the owner uses the app, and he updates all his devices. Release 1 is the first version that later ones must stay compatible with.
+
+- Remove options, texts and code that exist only for earlier test versions, where that is simple and safe. Do not test compatibility with them.
+- Keep the feature list that devices exchange. It is needed after the release.
+- Keep the existing database upgrades.
+- The same applies to TACR: Draft 3 may replace the current format without supporting it.
+
 ## Versions and APK delivery
 
 Owner rules, 2026-12-25. They apply to every APK given to the owner.
