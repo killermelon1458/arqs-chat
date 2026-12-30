@@ -6,7 +6,7 @@ One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<ver
 
 Test build with group chats and reactions on (`-Pgroups -Preactions`).
 
-- **Emoji reactions** in direct chats and groups: hold a message for 👍 ❤️ 😂 😮 😢, the last other one used, or all emoji with the plus. Tap a reaction to see who chose what.
+- **Emoji reactions** in direct chats and groups: tap a message (hold a photo or video) for 👍 ❤️ 😂 😮 😢, the last other one used, or all emoji with the plus. Tap a reaction to see who chose what.
 - A reaction to your message gives a silent notification.
 
 ## 0.32.0 (2026-12-30, `9fe8940`)
