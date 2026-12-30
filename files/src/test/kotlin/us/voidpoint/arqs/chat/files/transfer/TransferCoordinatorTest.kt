@@ -145,6 +145,29 @@ class TransferCoordinatorTest {
     }
 
     @Test
+    fun goesOnWhileMessagesKeepTheInboxFromBeingEmpty() {
+        for (restart in listOf(false, true)) {
+            val key = start()
+            partly(key)
+            if (restart) b.restart()
+            val before = b.engine.status(key)!!.validatedCount
+            // A text every ten seconds: each read of the inbox brings one, so none is ever empty.
+            repeat(2) {
+                clock += 10_000
+                b.coordinator.inboxRead()
+                pump(inboxRead = false)
+            }
+            assertEquals("not before it is clear that nothing waits", before, b.engine.status(key)!!.validatedCount)
+            repeat(30) {
+                clock += 10_000
+                b.coordinator.inboxRead()
+                pump(inboxRead = false)
+            }
+            assertDelivered(key)
+        }
+    }
+
+    @Test
     fun whatIsStillQueuedIsNeverAskedForAgain() {
         for (restart in listOf(false, true)) {
             val before = a.chunksOut

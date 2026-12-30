@@ -536,7 +536,11 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         }
         if (report != null && report !is PollReport.Processed) transfers.linkFailed()
         if (report is PollReport.Processed) answerWanted = false
-        if (report is PollReport.Processed && report.deliveries.isEmpty()) transfers.inboxEmpty()
+        if (report is PollReport.Processed) {
+            if (report.deliveries.isEmpty()) transfers.inboxEmpty()
+            // What was not taken comes again and hides what waits behind it.
+            else if (report.deliveries.none { it.disposition is InboundDisposition.Retain }) transfers.inboxRead()
+        }
         when (report) {
             is PollReport.PollFailed -> if (report.failure.unanswered && !report.stuck) {
                 health.checkUnanswered("the server check failed: ${report.failure.name}")

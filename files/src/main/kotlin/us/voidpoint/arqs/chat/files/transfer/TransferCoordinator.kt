@@ -52,6 +52,7 @@ class TransferCoordinator(
     /** Runs restore work, removes leftovers and re-sends what a crash may have lost. */
     @Synchronized
     fun start() {
+        heardAt = now()
         while (engine.work() && engine.transfers().any { engine.status(it)?.restoring == true }) Unit
         dropOrphans()
         tellCancelled()
@@ -531,6 +532,16 @@ class TransferCoordinator(
     fun inboxEmpty() {
         drained = true
         requestChunks()
+    }
+
+    /**
+     * A read of the inbox brought other things, and more may wait. While messages keep coming no read
+     * is ever empty, but the server delivers in order: when reads go on without any file data for
+     * [FIRST_BACKOFF_MS], none is waiting there either.
+     */
+    @Synchronized
+    fun inboxRead() {
+        if (!drained && now() - heardAt >= FIRST_BACKOFF_MS) inboxEmpty()
     }
 
     /**
