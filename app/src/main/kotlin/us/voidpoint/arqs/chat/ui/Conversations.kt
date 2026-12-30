@@ -35,10 +35,12 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.updates.Updates
 import us.voidpoint.arqs.chat.ui.logic.*
 
 @Composable
@@ -58,6 +60,12 @@ fun ConversationsScreen(model: AppViewModel) {
                 ConnectionNotice(model)
                 Notices(model)
                 DeliveryNotices()
+                val context = LocalContext.current
+                val updates = remember(context) { Updates.of(context) }
+                val found by updates.state.collectAsStateWithLifecycle()
+                UpdateNotice(
+                    found, { release -> openRelease(context, release) { model.message = it } }, updates::notNow,
+                )
                 PairingEntries(model)
                 if (conversations.isEmpty() && groups.isEmpty()) {
                     Text("No conversations yet. Tap the plus button to add a contact.", Modifier.padding(24.dp))

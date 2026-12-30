@@ -20,6 +20,7 @@ import us.voidpoint.arqs.chat.Playback
 import us.voidpoint.arqs.chat.TransferLog
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.*
+import us.voidpoint.arqs.chat.updates.Updates
 
 @Composable
 private fun Choices(options: List<Pair<String, Boolean>>, onChoose: (Int) -> Unit) {
@@ -186,11 +187,19 @@ fun SettingsScreen(model: AppViewModel) {
             if (diagnostics.waitingMessages > 0) {
                 Text("Received data waiting for a pairing to finish: " + diagnostics.waitingMessages)
             }
+            Note("A reachable server does not mean a contact is online.")
+
+            HorizontalDivider()
+            val updates = remember(context) { Updates.of(context) }
+            val found by updates.state.collectAsStateWithLifecycle()
+            UpdateSettings(
+                found, { Updates.checkNow(updates) }, { release -> openRelease(context, release) { model.message = it } },
+                updates::setAutomatic, updates::setWanted,
+            )
             Column {
                 Text("ARQS Chat version ${BuildConfig.VERSION_NAME}")
                 Text("Commit ${BuildConfig.COMMIT}", style = MaterialTheme.typography.labelSmall)
             }
-            Note("A reachable server does not mean a contact is online.")
         }
     }
     switchTo?.let { target ->

@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
@@ -23,9 +24,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import us.voidpoint.arqs.chat.contract.IdentityStatus
 import us.voidpoint.arqs.chat.ui.AppViewModel
 import us.voidpoint.arqs.chat.ui.ChatApp
 import us.voidpoint.arqs.chat.ui.logic.Screen
+import us.voidpoint.arqs.chat.updates.Updates
 
 class MainActivity : ComponentActivity() {
     /**
@@ -76,6 +79,12 @@ class MainActivity : ComponentActivity() {
                 model.home()
                 model.navigate(found)
                 requested = null
+            }
+            // Not before there is an identity: Settings, where this can be turned off, comes after setup.
+            val ready = engine.installation.collectAsStateWithLifecycle().value.identity == IdentityStatus.Available
+            LifecycleStartEffect(ready) {
+                if (ready) Updates.opened(this@MainActivity)
+                onStopOrDispose {}
             }
             ChatApp(model)
         }

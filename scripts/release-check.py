@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Checks a release before it is published. It publishes nothing.
+
+    release-check.py <apk> <update.json>     before: everything that belongs to the release
+    release-check.py --published <version>   after: what the app will see on GitHub
+
+Exits with 1 and says why when something is missing. See docs/implementation/RELEASING.md.
+"""
+import hashlib, json, os, re, subprocess, sys, urllib.error, urllib.request
+
+REPOSITORY = "killermelon1458/arqs-chat"
+KINDS = ("security", "fixes", "features", "major")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def git(*args):
+    done = subprocess.run(("git", "-C", ROOT) + args, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def kinds_problems(data):
+    """What is wrong with the bytes of an update.json, by the same rules as the app."""
+    if len(data) > 4096:
+        return ["update.json is larger than 4 KiB"]
+    try:
+        kinds = json.loads(data.decode("utf-8"))["kinds"]
+    except (ValueError, KeyError, TypeError):
+        return ['update.json must look like {"kinds": ["fixes"]}']
+    if not isinstance(kinds, list) or not kinds:
+        return ["update.json names no kind of update; use one or more of: " + ", ".join(KINDS)]
+    wrong = [str(kind) for kind in kinds if kind not in KINDS]
+    if wrong:
+        return ["unknown kind in update.json: " + ", ".join(wrong) + "; use: " + ", ".join(KINDS)]
+    return ["update.json names a kind twice"] if len(set(kinds)) != len(kinds) else []
+
+
+def before(apk, update):
+    problems = []
+    gradle = open(os.path.join(ROOT, "app/build.gradle.kts"), encoding="utf-8").read()
+    version = re.search(r'versionName = "([^"]+)"', gradle).group(1)
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        problems.append(f"the version {version} is not three plain numbers")
+    if git("status", "--porcelain"):
+        problems.append("the checkout has uncommitted changes")
+    tag = git("rev-list", "-n1", f"refs/tags/v{version}")
+    if tag is None:
+        problems.append(f"there is no tag v{version}")
+    elif tag != git("rev-parse", "HEAD"):
+        problems.append(f"the tag v{version} is another commit than the checkout")
+    changes = open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
+    if not re.search(rf"^## {re.escape(version)} \(", changes, re.M):
+        problems.append(f"CHANGELOG.md has no entry for {version}")
+    if os.path.basename(apk) != f"arqs-chat-{version}.apk":
+        problems.append(f"the APK must be called arqs-chat-{version}.apk")
+    try:
+        digest = hashlib.sha256(open(apk, "rb").read()).hexdigest()
+    except OSError as error:
+        digest = None
+        problems.append(f"the APK cannot be read: {error.strerror}")
+    if os.path.basename(update) != "update.json":
+        problems.append("the file with the kinds must be called update.json")
+    try:
+        problems += kinds_problems(open(update, "rb").read())
+    except OSError as error:
+        problems.append(f"update.json cannot be read: {error.strerror}")
+    if digest:
+        print(f"version {version}\nSHA-256 {digest}")
+    return problems
+
+
+def published(version):
+    def get(address, limit):
+        request = urllib.request.Request(address, headers={"User-Agent": "ARQS-Chat"})
+        with urllib.request.urlopen(request, timeout=20) as answer:
+            return answer.read(limit)
+    try:
+        release = json.loads(get(f"https://api.github.com/repos/{REPOSITORY}/releases/tags/v{version}", 1 << 22))
+    except urllib.error.HTTPError as error:
+        return [f"GitHub has no published release v{version} ({error.code})"]
+    problems = []
+    if release.get("draft") or release.get("prerelease"):
+        problems.append("it is a draft or a pre-release, which the app ignores")
+    names = [asset["name"] for asset in release.get("assets", [])]
+    if f"arqs-chat-{version}.apk" not in names:
+        problems.append("the APK is not attached")
+    if "update.json" not in names:
+        problems.append("update.json is not attached, so the app counts it as every kind of update")
+    else:
+        problems += kinds_problems(get(f"https://github.com/{REPOSITORY}/releases/download/v{version}/update.json", 5000))
+    return problems
+
+
+def main(args):
+    if len(args) == 2 and args[0] == "--published":
+        problems = published(args[1])
+    elif len(args) == 2:
+        problems = before(*args)
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    for problem in problems:
+        print("NOT READY: " + problem)
+    if not problems:
+        print("ready" if args[0] != "--published" else "published correctly")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Tests of release-check.py. Needs no network; leaves the repository as it is."""
+import importlib.util, os, subprocess, sys, tempfile, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("check", os.path.join(HERE, "release-check.py"))
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+
+class Kinds(unittest.TestCase):
+    def test_kinds(self):
+        for good in (b'{"kinds":["fixes"]}', b'{"kinds":["major","security","features","fixes"]}'):
+            self.assertEqual([], check.kinds_problems(good))
+        for bad in (b"", b"[]", b"{}", b'{"kinds":[]}', b'{"kinds":"fixes"}', b'{"kinds":["Fixes"]}', b'{"kinds":[1]}',
+                    b'{"kinds":["fixes","fixes"]}', b"\xff", b'{"kinds":["fixes"]}' + b" " * 5000):
+            self.assertTrue(check.kinds_problems(bad), bad[:30])
+
+
+class Before(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = check.ROOT = folder.name
+        os.mkdir(self.root + "/app")
+        self.write("app/build.gradle.kts", 'versionName = "1.2.0"\n')
+        self.write("CHANGELOG.md", "## 1.2.0 (2027-01-01)\n")
+        self.write(".gitignore", "out\n")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-qm", "x")
+        self.git("tag", "-a", "v1.2.0", "-m", "1.2.0")
+        os.mkdir(self.root + "/out")
+        self.apk, self.update = self.root + "/out/arqs-chat-1.2.0.apk", self.root + "/out/update.json"
+        self.write("out/arqs-chat-1.2.0.apk", "apk")
+        self.write("out/update.json", '{"kinds":["fixes"]}')
+
+    def git(self, *args):
+        subprocess.run(("git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.org") + args, check=True)
+
+    def write(self, name, text):
+        with open(os.path.join(self.root, name), "w", encoding="utf-8") as file:
+            file.write(text)
+
+    def test_complete(self):
+        self.assertEqual([], check.before(self.apk, self.update))
+
+    def test_without_kinds(self):
+        os.remove(self.update)
+        self.assertIn("update.json cannot be read", check.before(self.apk, self.update)[0])
+        self.write("out/update.json", '{"kinds":[]}')
+        self.assertIn("names no kind", check.before(self.apk, self.update)[0])
+
+    def test_wrong_tag_name_or_changes(self):
+        self.write("CHANGELOG.md", "nothing\n")
+        self.assertEqual(2, len(check.before(self.apk, self.update)))
+        self.git("commit", "-qam", "y")
+        self.assertIn("another commit", check.before(self.apk, self.update)[0])
+        self.assertIn("must be called", check.before(self.root + "/out/app.apk", self.update)[-2])
+
+
+if __name__ == "__main__":
+    unittest.main()
