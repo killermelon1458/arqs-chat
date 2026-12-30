@@ -2,7 +2,15 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.34.0 (2026-12-30)
+## 0.35.0 (2026-12-30)
+
+Test build with everything on (`-Pgroups -Preactions -Pvoice -PgroupFiles`).
+
+- **Files in groups**: photos, videos, files and voice messages, also when shared from another app. Each member downloads for themselves; a file above 5 MB goes to one member at a time. Message info shows how far each one is and can pause or cancel one of them.
+- Files up to 5 MB download by themselves in groups. Settings change this for all groups, Group details for one.
+- With Battery Saver on, the app connects at once when it is opened.
+
+## 0.34.0 (2026-12-30, `0383706`)
 
 Test build with group chats, reactions and voice messages on (`-Pgroups -Preactions -Pvoice`).
 
