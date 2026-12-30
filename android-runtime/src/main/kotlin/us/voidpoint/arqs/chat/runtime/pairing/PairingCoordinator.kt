@@ -25,8 +25,8 @@ import us.voidpoint.arqs.chat.runtime.contacts.ContactPublisher
 import us.voidpoint.arqs.chat.runtime.contacts.Publication
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
-import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
-import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
+import us.voidpoint.arqs.chat.runtime.links.fixMayUse
+import us.voidpoint.arqs.chat.runtime.links.publishRoute
 import us.voidpoint.arqs.chat.core.ports.RouteLink
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportResult
@@ -40,9 +40,6 @@ import us.voidpoint.arqs.e2ee.InspectedArtifact
 import us.voidpoint.arqs.e2ee.InspectedInvitation
 import us.voidpoint.arqs.e2ee.InspectedResponse
 import us.voidpoint.arqs.e2ee.InvitationId
-import us.voidpoint.arqs.e2ee.OpenResult
-import us.voidpoint.arqs.e2ee.ReceiveOutcome
-import us.voidpoint.arqs.e2ee.VerifiedMessage
 import us.voidpoint.arqs.e2ee.PairingApproval
 import us.voidpoint.arqs.e2ee.RelationshipId
 import us.voidpoint.arqs.e2ee.ErrorCategory
@@ -93,16 +90,14 @@ data class UnpublishedTrust(
     val resumable: List<SessionId>,
 )
 
-/** Recorded route generation when a contact had no active route. */
-private const val NO_ROUTE_GENERATION = -1L
+/** What a link code's lifetime is taken to be when the server does not say. */
+internal const val CODE_LIFETIME_SECONDS = 600L
 
-/** How long an offerer keeps the peer's early traffic for a repair it has not yet completed. */
-private const val REPAIR_WINDOW_MS = 7L * 24 * 3600 * 1000
+/** How far two clocks may differ before a code counts as run out. */
+internal const val CODE_SKEW_SECONDS = 120L
 
-/** A sealed route artifact opened and decoded. Nothing is accepted by opening it. */
-private class OpenedRoute(val message: VerifiedMessage, val bytes: ByteArray, val payload: RoutePayload)
-
-private class RouteRefusal(val error: ChatError) : Exception("route artifact refused")
+/** Aborts a transaction, so that nothing of it is kept, with the reason for the caller. */
+private class RouteRefusal(val error: ChatError) : Exception()
 
 /** Result of [PairingCoordinator.recoverPending]. */
 data class PairingRecovery(
@@ -150,11 +145,6 @@ class PairingCoordinator(
     private val origin: String,
     /** Null until the node is enrolled; identity pairing works without it. */
     private val routes: PairingRouteCoordinator? = null,
-    /**
-     * Route-only repair stays off until an independent security review accepts it. Production
-     * composition must not set this before then.
-     */
-    private val routeOnlyEnabled: Boolean = false,
 ) {
     init {
         require(routes == null || routes.origin == origin) { "route transport is bound to another origin" }
@@ -172,8 +162,7 @@ class PairingCoordinator(
     // Session lifecycle
     // ========================================================================
 
-    fun startPairing(mode: PairingMode, contactId: String?): PairingResult {
-        if (mode == PairingMode.RouteOnly) return startRouteRepair(contactId)
+    fun startPairing(mode: PairingMode): PairingResult {
         return try {
             val now = clock.nowMillis()
             val sessionId = SessionId(UUID.randomUUID())
@@ -193,7 +182,6 @@ class PairingCoordinator(
                     expiresAt = Instant.ofEpochMilli(created.expiresAtMillis)
                     if (mode == PairingMode.IdentityOnly) stage = PairingStage.IdentityOnly
                 }
-                PairingMode.RouteOnly -> error("handled above")
             }
 
             val session = PairingSession(
@@ -222,16 +210,10 @@ class PairingCoordinator(
         val routes = routes ?: return PairingResult.Rejected(routeUnavailable())
         return try {
             val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
-            if (session.mode == PairingMode.RouteOnly && !routeOnlyEnabled) {
-                return PairingResult.Rejected(unsupportedRouteOnly())
-            }
             if (!offersRoute(session)) {
                 return PairingResult.Rejected(wrong(ErrorCode.Invalid, "session cannot offer a route"))
             }
             if (session.linkOfferCode != null) return PairingResult.Ok(session)
-            if (session.mode == PairingMode.RouteOnly) {
-                clearCondemned(session.contactId, routes, remote = null)?.let { return PairingResult.Rejected(it) }
-            }
             // The baseline separates links that already existed from any this offer creates.
             val baseline = when (val listed = routes.links()) {
                 is TransportResult.Ok -> listed.value.map { it.id.toString() }.toSet()
@@ -249,10 +231,9 @@ class PairingCoordinator(
                     localEndpoint = routes.localEndpoint.toString(), linkOfferCode = offer.code,
                     // Without a stated expiry the relay's default lifetime applies.
                     linkOfferExpiresAt = offer.expiresAtEpochSeconds
-                        ?: (clock.nowMillis() / 1000 + ROUTE_MAX_LIFETIME_SECONDS),
+                        ?: (clock.nowMillis() / 1000 + CODE_LIFETIME_SECONDS),
                     baselineLinkIds = baseline, route = Route.Pending, createdAtMs = clock.nowMillis(),
                 )
-                if (current.mode == PairingMode.RouteOnly) return recordRepairOffer(updated, routes)
                 store.save(updated)
                 PairingResult.Ok(updated)
             }
@@ -280,7 +261,6 @@ class PairingCoordinator(
         if (session.stage == PairingStage.Cancelled || session.stage == PairingStage.Expired) {
             return Admission.Rejected(declined())
         }
-        if (session.mode == PairingMode.RouteOnly) return exportRepair(session)
         // What was made for another server or account would name this one beside the old endpoint.
         if (session.mode != PairingMode.IdentityOnly && (
                 session.origin != origin ||
@@ -327,35 +307,6 @@ class PairingCoordinator(
         return encoded(artifact)
     }
 
-    /**
-     * The offerer exports its sealed offer while it lasts. The responder has a response only once
-     * the link is verified, because the response names it, and may export it again afterwards.
-     */
-    private fun exportRepair(session: PairingSession): Admission<PairingBytes> {
-        if (!routeOnlyEnabled) return Admission.Rejected(unsupportedRouteOnly())
-        val initiator = session.role == PairingRole.Initiator
-        if (!initiator && session.stage != PairingStage.Paired) {
-            return Admission.Rejected(wrong(ErrorCode.VerificationRequired, "approval required"))
-        }
-        if (initiator && session.isExpired(clock.nowMillis())) return Admission.Rejected(expired())
-        val envelope = session.sealedEnvelope
-        if (envelope == null || (!initiator && session.route != Route.Active)) {
-            return Admission.Rejected(routeUnavailable())
-        }
-        return encoded(
-            if (initiator) {
-                PairingArtifact.Invitation(
-                    session.exchangeId, session.mode, null, null, null, sealedEnvelope = envelope,
-                )
-            } else {
-                PairingArtifact.Response(
-                    session.exchangeId, session.exchangeId, session.mode, null, null, null,
-                    sealedEnvelope = envelope,
-                )
-            },
-        )
-    }
-
     private fun encoded(artifact: PairingArtifact): Admission<PairingBytes> = try {
         Admission.Accepted(PairingBytes(PairingArtifactCodec().encode(artifact).toByteArray(Charsets.UTF_8)))
     } catch (e: Exception) {
@@ -370,10 +321,6 @@ class PairingCoordinator(
         try {
             val text = String(input.copyBytes(), Charsets.UTF_8)
             val artifact = PairingArtifactCodec().decode(text)
-            if (artifact.mode == PairingMode.RouteOnly) {
-                if (!routeOnlyEnabled) return PairingResult.Rejected(unsupportedRouteOnly())
-                return importRouteOnly(artifact, text, source)
-            }
             if (artifact.mode == PairingMode.IdentityOnly && routeOf(artifact) != null) {
                 return PairingResult.Rejected(wrong(ErrorCode.Invalid, "identity-only artifact cannot contain route data"))
             }
@@ -446,10 +393,10 @@ class PairingCoordinator(
                 return PairingResult.Rejected(wrong(ErrorCode.PairingMismatch, "self route is not allowed"))
             }
 
-            // Wrong-origin rejection: combined/route_only artifacts must name the configured origin.
+            // Wrong-origin rejection: combined artifacts must name the configured origin.
             when (artifact.mode) {
                 PairingMode.IdentityOnly -> { /* no route/origin binding for identity-only */ }
-                PairingMode.Combined, PairingMode.RouteOnly -> {
+                PairingMode.Combined -> {
                     val artifactOrigin = routeOf(artifact)?.origin
                     if (artifactOrigin == null || artifactOrigin != this.origin) {
                         return PairingResult.Rejected(
@@ -504,8 +451,6 @@ class PairingCoordinator(
             }
             store.save(session)
             PairingResult.Ok(session)
-        } catch (e: RouteRefusal) {
-            PairingResult.Rejected(e.error)
         } catch (e: PairingArtifactException) {
             PairingResult.Rejected(wrong(ErrorCode.Invalid, e.message ?: "invalid pairing artifact"))
         } catch (e: E2eeException) {
@@ -576,16 +521,11 @@ class PairingCoordinator(
             }
             // An earlier approval may already be committed. Expiry limits new decisions only.
             val committed = committedRelationship(session)
-            if (committed == null && session.approvalMessageId == null && session.isExpired(clock.nowMillis())) {
+            if (committed == null && session.isExpired(clock.nowMillis())) {
                 return PairingResult.Rejected(expired())
             }
             if (session.localIdentityId != localIdentityId) {
                 return PairingResult.Rejected(wrong(ErrorCode.SetupRequired, "local identity changed during pairing"))
-            }
-
-            if (session.mode == PairingMode.RouteOnly) {
-                if (replaceUnpublished != null) return PairingResult.Rejected(mismatch())
-                return approveRouteOnly(session, replace)
             }
 
             // Re-inspect at approval: never trust a previously parsed label. The stored artifact
@@ -728,8 +668,6 @@ class PairingCoordinator(
             store.save(updated)
             nothingAwaited.clear()
             PairingResult.Ok(updated)
-        } catch (e: RouteRefusal) {
-            PairingResult.Rejected(e.error)
         } catch (e: Exception) {
             PairingResult.Rejected(toChatError(e))
         }
@@ -737,7 +675,7 @@ class PairingCoordinator(
 
     /** An approval that was recorded and may have been acted on, so expiry no longer applies. */
     private fun isCommitted(session: PairingSession): Boolean =
-        session.approvalMessageId != null || committedRelationship(session) != null
+        committedRelationship(session) != null
 
     /**
      * The ACTIVE relationship an already recorded approval produced, or null when the engine has
@@ -867,7 +805,6 @@ class PairingCoordinator(
     private fun withdraw(
         sessionId: SessionId,
         completedAllowed: Boolean,
-        keepsOrphan: Boolean = false,
     ): PairingResult = synchronized(lock) {
         try {
             val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
@@ -878,16 +815,13 @@ class PairingCoordinator(
             }
             val committed = if (session.relationshipId == null) committedRelationship(session) else null
             val relationshipId = session.relationshipId ?: committed
-            if (session.mode != PairingMode.RouteOnly && relationshipId != null &&
-                relationshipIsPublished(session, relationshipId)
-            ) {
+            if (relationshipId != null && relationshipIsPublished(session, relationshipId)) {
                 return PairingResult.Rejected(
                     wrong(ErrorCode.Invalid, "published relationship cannot be discarded"),
                 )
             }
             val ownership = committed?.let { ownershipOf(session, it) } ?: session.relationshipOwnership
-            val revoke = session.mode != PairingMode.RouteOnly && ownership == RelationshipOwnership.Owned &&
-                relationshipId != null
+            val revoke = ownership == RelationshipOwnership.Owned && relationshipId != null
             val links = mayHaveLink(session)
             val withdrawn = session.copy(
                 stage = PairingStage.Cancelled, error = declined(), createdAtMs = clock.nowMillis(),
@@ -895,7 +829,7 @@ class PairingCoordinator(
                 relationshipOwnership = if (revoke) ownership else RelationshipOwnership.Unknown,
                 trustCleanupPending = revoke || session.invitationId != null,
                 linkCleanupPending = links,
-                route = if (links) Route.CleanupPending else Route.Missing, keepsOrphan = keepsOrphan,
+                route = if (links) Route.CleanupPending else Route.Missing,
             )
             store.save(withdrawn)
             finishTrustCleanup(withdrawn)
@@ -910,8 +844,6 @@ class PairingCoordinator(
         store.save(session.copy(
             stage = PairingStage.Expired, error = expired(), createdAtMs = now,
             linkCleanupPending = links, route = if (links) Route.CleanupPending else session.route,
-            // An unimported response leaves its link for the next repair.
-            keepsOrphan = session.mode == PairingMode.RouteOnly,
         ))
     }
 
@@ -936,11 +868,8 @@ class PairingCoordinator(
                     ) throw e
                 }
             }
-            val published = session.mode != PairingMode.RouteOnly && session.relationshipId?.let {
-                relationshipIsPublished(session, it)
-            } == true
-            val owned = session.mode != PairingMode.RouteOnly &&
-                session.relationshipOwnership == RelationshipOwnership.Owned
+            val published = session.relationshipId?.let { relationshipIsPublished(session, it) } == true
+            val owned = session.relationshipOwnership == RelationshipOwnership.Owned
             // A quarantined row may also claim this trust, so only the user may end it.
             val contested = owned && session.relationshipId?.let { store.scan().quarantineContests(it) } == true
             val revokeRelationship = owned && !published && !contested
@@ -968,7 +897,7 @@ class PairingCoordinator(
     fun keepIdentityOnly(sessionId: SessionId): PairingResult = synchronized(lock) {
         try {
             val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
-            val updated = if (session.mode != PairingMode.RouteOnly && session.needsRoute()) {
+            val updated = if (session.needsRoute()) {
                 val links = mayHaveLink(session)
                 session.copy(
                     route = if (links) Route.CleanupPending else Route.Missing, routeAbandoned = true,
@@ -1050,7 +979,7 @@ class PairingCoordinator(
         val relationshipId = contact.relationshipId
         return !contact.blocked && contact.trust == StorageTrust.Verified &&
             relationshipId != null && relationshipId == session.relationshipId?.toHex() &&
-            (session.mode == PairingMode.RouteOnly || !chatStore.isRouteDisabled(contact.id, relationshipId))
+            !chatStore.isRouteDisabled(contact.id, relationshipId)
     }
 
     private fun relationshipActive(session: PairingSession): Boolean =
@@ -1077,23 +1006,18 @@ class PairingCoordinator(
 
     private suspend fun progressRoute(sessionId: SessionId): PairingResult {
         val session = store.load(sessionId) ?: return PairingResult.Rejected(notFound())
-        if (session.mode == PairingMode.RouteOnly && !routeOnlyEnabled) {
-            return PairingResult.Rejected(unsupportedRouteOnly())
-        }
         if (!session.needsRoute()) {
             return PairingResult.Rejected(wrong(ErrorCode.Invalid, "session has no route to retry"))
         }
         // The contact and conversation exist before any route work, so the route row has an owner
         // and publication cannot invalidate this call's snapshot.
-        if (session.mode != PairingMode.RouteOnly) {
-            if (!relationshipActive(session)) return PairingResult.Rejected(staleRoute())
-            val publication = publishContact(sessionId)
-            if (publication is PublicationResult.Rejected) return PairingResult.Rejected(publication.error)
-        }
+        if (!relationshipActive(session)) return PairingResult.Rejected(staleRoute())
+        val publication = publishContact(sessionId)
+        if (publication is PublicationResult.Rejected) return PairingResult.Rejected(publication.error)
         val routes = routes ?: return PairingResult.Rejected(routeUnavailable())
         // A route is only made on the account the pairing began under. Giving it up is what a
         // server change does; this covers a pairing that change could not reach.
-        if (session.mode != PairingMode.RouteOnly && accountReplaced(session)) {
+        if (accountReplaced(session)) {
             keepIdentityOnly(sessionId)
             return PairingResult.Rejected(staleRoute())
         }
@@ -1109,15 +1033,11 @@ class PairingCoordinator(
         if (remote == routes.localEndpoint) return PairingResult.Rejected(mismatch())
         val account = clientAccount(routes) ?: return PairingResult.Rejected(staleRoute())
         val snapshot = routeSnapshot(session)
-        if (!relationshipActive(session) || !contactPermitsRoute(session) || !repairCurrent(session, snapshot)) {
+        if (!relationshipActive(session) || !contactPermitsRoute(session)) {
             return PairingResult.Rejected(staleRoute())
         }
-        // A route-only offerer accepts only the link its authenticated response named.
-        val pinned = parseCanonicalUuid(session.expectedLinkId ?: session.linkId)
+        val pinned = parseCanonicalUuid(session.linkId)
         val code = session.linkOfferCode
-        if (session.mode == PairingMode.RouteOnly && session.role == PairingRole.Responder) {
-            clearCondemned(session.contactId, routes, remote)?.let { return PairingResult.Rejected(it) }
-        }
         val retired = retiredLinkIds()
         val check = if (session.role == PairingRole.Responder && code != null) {
             routes.redeem(code, remote, retired) {
@@ -1145,12 +1065,7 @@ class PairingCoordinator(
             return PairingResult.Rejected(staleRoute())
         }
         return when (check) {
-            is RouteCheck.Verified -> {
-                val response = if (session.mode == PairingMode.RouteOnly && session.role == PairingRole.Responder) {
-                    sealResponse(session, routes.localEndpoint, remote, check.link.id)
-                } else null
-                promote(sessionId, session, account, snapshot, check, remote, response)
-            }
+            is RouteCheck.Verified -> promote(sessionId, session, account, snapshot, check, remote)
             RouteCheck.NotLinked -> routePending(sessionId)
             RouteCheck.Ambiguous -> PairingResult.Rejected(mismatch())
             is RouteCheck.Mismatched -> {
@@ -1273,10 +1188,30 @@ class PairingCoordinator(
         }
     }
 
+    /** Whether a pairing attempt owns [link], or could still turn out to. For Fix link, which leaves those alone. */
+    internal fun mayOwn(link: RouteLink): Boolean = synchronized(lock) {
+        val routes = routes ?: return true
+        val scan = store.scan()
+        scan.unreadable.isNotEmpty() || scan.sessions.any {
+            val live = !it.routeAbandoned && it.stage != PairingStage.Cancelled && it.stage != PairingStage.Expired
+            live && it.linkId == link.id.toString() || couldHaveOffered(it, link, routes) ||
+                live && (it.isPending() || it.needsRoute()) && it.role == PairingRole.Responder &&
+                parseCanonicalUuid(it.offeredEndpoint)?.let { peer -> routes.binds(link, peer) } == true
+        }
+    }
+
+    /** Gives up the unfinished routes of earlier pairings with this contact, which now has a link. */
+    internal fun giveUpRoutes(contactId: String) = synchronized(lock) {
+        val peer = chatStore.installationDao().contact(contactId)?.activeIdentityId ?: return@synchronized
+        for (session in store.scan().sessions) {
+            if (session.needsRoute() && session.expectedPeerIdentityId == peer) keepIdentityOnly(session.id)
+        }
+    }
+
     /** The relay cannot cancel a code: an offer stays redeemable until it expires. */
     private fun codeLive(session: PairingSession): Boolean = session.role == PairingRole.Initiator &&
         session.linkOfferCode != null &&
-        session.linkOfferExpiresAt?.let { clock.nowMillis() / 1000 <= it + ROUTE_CLOCK_SKEW_SECONDS } == true
+        session.linkOfferExpiresAt?.let { clock.nowMillis() / 1000 <= it + CODE_SKEW_SECONDS } == true
 
     /**
      * Whether another outstanding offer of ours could have created [link]. An offer is outstanding
@@ -1327,18 +1262,6 @@ class PairingCoordinator(
         store.save(updated)
         if (updated.needsCleanup()) PairingResult.Rejected(cleanupPending()) else PairingResult.Ok(updated)
     }
-
-    /**
-     * Whether a repair's link must be left for another repair of the same contact: this attempt
-     * expired or was superseded, or a live one may still adopt it. Call with [lock] held.
-     */
-    private fun leftForRepair(session: PairingSession, scan: SessionScan): Boolean =
-        session.mode == PairingMode.RouteOnly && (
-            session.keepsOrphan || scan.sessions.any {
-                it.id != session.id && it.mode == PairingMode.RouteOnly && it.contactId == session.contactId &&
-                    !it.routeAbandoned && (it.isPending() && !it.isExpired(clock.nowMillis()) || it.needsRoute())
-            }
-            )
 
     /**
      * Null while cleanup must be repeated. Otherwise the links deliberately left in place because
@@ -1399,7 +1322,6 @@ class PairingCoordinator(
                 }
             } ?: return null
             if (referenced) continue
-            if (synchronized(lock) { leftForRepair(session, store.scan()) }) contested = true
             if (contested) {
                 retained += id
             } else if (routes.revoke(link.id)) {
@@ -1433,10 +1355,12 @@ class PairingCoordinator(
     ): Boolean? {
         val id = link.id.toString()
         if (hasRouteRow(id, activeOnly = false)) return true
+        // A link made with a code of Fix link is for that to use or revoke.
+        if (chatStore.fixMayUse(link, clock.nowMillis())) return null
         val claimed = scan.sessions.any { other ->
             other.id != session.id && !other.routeAbandoned && other.stage != PairingStage.Cancelled &&
                 other.stage != PairingStage.Expired &&
-                (other.linkId == id || other.expectedLinkId == id ||
+                (other.linkId == id ||
                     (other.isPending() || other.needsRoute()) && other.role == PairingRole.Responder &&
                     parseCanonicalUuid(other.offeredEndpoint)?.let { routes.binds(link, it) } == true)
         }
@@ -1479,14 +1403,10 @@ class PairingCoordinator(
         snapshot: RouteSnapshot,
         check: RouteCheck.Verified,
         remote: UUID,
-        response: String?,
     ): PairingResult = synchronized(lock) {
         val routes = requireNotNull(routes)
         fun unusable(): PairingResult {
-            // A repair on the same account leaves its link for the next one.
-            if (started.mode != PairingMode.RouteOnly || !sameAccount(account, routes)) {
-                condemn(sessionId, snapshot.contactId, account, routes, remote, check)
-            }
+            condemn(sessionId, snapshot.contactId, account, routes, remote, check)
             return PairingResult.Rejected(staleRoute())
         }
         // Engine reads stay outside the app transaction.
@@ -1496,15 +1416,14 @@ class PairingCoordinator(
             val current = store.load(sessionId) ?: return@inTransaction PairingResult.Rejected(notFound())
             val unchanged = current.needsRoute() && current.relationshipId == started.relationshipId &&
                 current.offeredEndpoint == started.offeredEndpoint && routeSnapshot(current) == snapshot &&
-                contactPermitsRoute(current) && repairCurrent(current, snapshot)
+                contactPermitsRoute(current)
             val held = sameAccount(account, routes)
             if (!unchanged || !held) {
                 // A change that only makes this attempt stale leaves the link for the next one.
-                condemned = !held || current.mode != PairingMode.RouteOnly &&
-                    (current.stage == PairingStage.Cancelled || current.routeAbandoned || !contactPermitsRoute(current))
+                condemned = !held || current.stage == PairingStage.Cancelled || current.routeAbandoned ||
+                    !contactPermitsRoute(current)
                 return@inTransaction PairingResult.Rejected(staleRoute())
             }
-            val repair = current.mode == PairingMode.RouteOnly
             if (snapshot.contactId == null) return@inTransaction PairingResult.Rejected(routeUnavailable())
             val owned = if (current.role == PairingRole.Responder) {
                 check.redeemed || current.redeemAttempted
@@ -1518,18 +1437,15 @@ class PairingCoordinator(
             val updated = current.copy(
                 route = Route.Active, linkId = check.link.id.toString(), linkOwned = owned,
                 localEndpoint = routes.localEndpoint.toString(), createdAtMs = clock.nowMillis(),
-                sealedEnvelope = response ?: current.sealedEnvelope,
-                // The offerer got here through the peer's authenticated response.
-                remoteCompletionKnown = current.remoteCompletionKnown ||
-                    repair && current.role == PairingRole.Initiator,
             )
-            publishRoute(snapshot.contactId, check.link.id, routes.localEndpoint, remote)
+            chatStore.publishRoute(
+                origin, snapshot.contactId, check.link.id, routes.localEndpoint, remote, clock.nowMillis(),
+            )
             // Thrown, so that nothing of this promotion is kept.
             val row = chatStore.transportDao().activeRoute(snapshot.contactId)
             if (row == null || row.linkId != check.link.id.toString() || row.serverId != account.id) {
                 throw RouteRefusal(routeUnavailable())
             }
-            if (repair && current.role == PairingRole.Initiator) closeRepairWindows(current.contactId)
             store.save(updated)
             PairingResult.Ok(updated)
         }
@@ -1585,453 +1501,6 @@ class PairingCoordinator(
         val active = contactId?.let { chatStore.transportDao().activeRoute(it) } ?: return false
         return active.linkId == linkId.toString() && active.localEndpoint == local.toString() &&
             active.remoteEndpoint == remote.toString()
-    }
-
-    private fun publishRoute(contactId: String?, linkId: UUID, local: UUID, remote: UUID) {
-        if (contactId == null) return
-        val transport = chatStore.transportDao()
-        val server = transport.activeServer()?.takeIf { it.origin == origin } ?: return
-        val previous = transport.activeRoute(contactId)
-        if (previous != null && previous.linkId == linkId.toString() && previous.serverId == server.id &&
-            previous.localEndpoint == local.toString() && previous.remoteEndpoint == remote.toString()
-        ) return
-        val now = clock.nowMillis()
-        if (previous != null) {
-            // Only the link being replaced is revoked, by a durable job committed with the new route.
-            if (previous.linkId == linkId.toString()) transport.retireRoute(previous.id, now, now)
-            else RoomLifecycleStore(chatStore).replaceRoute(previous.id, now)
-        }
-        transport.insertRoute(RouteEntity(
-            id = chatStore.newId(), linkId = linkId.toString(), contactId = contactId, serverId = server.id,
-            localEndpoint = local.toString(), remoteEndpoint = remote.toString(), status = RouteState.Active,
-            generation = lastGeneration(contactId)?.let { it + 1 } ?: 0L, activeKey = contactId,
-            createdAtMs = now, updatedAtMs = now, retiredAtMs = null,
-        ))
-    }
-
-    // ------------------------------------------------------------------------
-    // Route-only repair: an exact offer and response for existing pinned trust.
-    // It creates, rotates and revokes no trust and releases no queued message.
-    // ------------------------------------------------------------------------
-
-    /** The contact's existing relationship, or the reason it cannot be repaired. */
-    private fun repairTarget(contact: ContactEntity?): Pair<RelationshipId?, ChatError?> {
-        if (contact == null || contact.retiredAtMs != null) return null to mismatch()
-        if (contact.blocked) return null to wrong(ErrorCode.Blocked, "contact is blocked")
-        val replacementNeeded = wrong(ErrorCode.ReplacementRequired, "contact has no verified relationship")
-        if (contact.trust != StorageTrust.Verified) return null to replacementNeeded
-        val relationship = e2ee.relationships().firstOrNull {
-            it.state == RelationshipState.ACTIVE && it.relationshipId.toHex() == contact.relationshipId &&
-                it.peerIdentityId.toHex() == contact.activeIdentityId
-        } ?: return null to replacementNeeded
-        return relationship.relationshipId to null
-    }
-
-    /** Route-only work is bound to the contact and route generation it was created against. */
-    private fun repairCurrent(session: PairingSession, now: RouteSnapshot): Boolean =
-        session.mode != PairingMode.RouteOnly || (
-            now.contactId == session.contactId && now.routeId == session.contactRouteId &&
-                now.contactUpdatedAtMs == session.contactUpdatedAtMs &&
-                (now.routeGeneration ?: NO_ROUTE_GENERATION) == session.routeGeneration
-            )
-
-    private fun repairSession(
-        role: PairingRole,
-        stage: PairingStage,
-        exchangeId: UUID,
-        contact: ContactEntity,
-        relationshipId: RelationshipId,
-    ): PairingSession {
-        val now = clock.nowMillis()
-        val peer = requireNotNull(contact.activeIdentityId)
-        return PairingSession(
-            id = SessionId(UUID.randomUUID()), mode = PairingMode.RouteOnly, role = role, stage = stage,
-            expiresAt = Instant.ofEpochMilli(now + invitationLifetimeMillis), fingerprint = peer, source = null,
-            review = ReviewHandle(UUID.randomUUID()), route = Route.Missing, remoteCompletionKnown = false,
-            displayHint = null, error = null, exchangeId = exchangeId, invitationId = null,
-            invitationText = null, responseText = null, localIdentityId = localIdentityId,
-            expectedPeerIdentityId = peer, origin = origin,
-            routeGeneration = lastGeneration(contact.id) ?: NO_ROUTE_GENERATION,
-            contactRouteId = chatStore.transportDao().activeRoute(contact.id)?.id,
-            contactUpdatedAtMs = contact.updatedAtMs, linkId = null, linkOfferCode = null,
-            linkOfferExpiresAt = null, relationshipId = relationshipId, replacing = false, createdAtMs = now,
-            relationshipOwnership = RelationshipOwnership.Borrowed, contactId = contact.id,
-            accountRef = accountRef(),
-        )
-    }
-
-    private fun startRouteRepair(contactId: String?): PairingResult = synchronized(lock) {
-        if (!routeOnlyEnabled) return PairingResult.Rejected(unsupportedRouteOnly())
-        try {
-            val contact = contactId?.let { chatStore.installationDao().contact(it) }
-                ?: return PairingResult.Rejected(notFound())
-            val (relationshipId, problem) = repairTarget(contact)
-            if (relationshipId == null) return PairingResult.Rejected(requireNotNull(problem))
-            if (contact.activeIdentityId == localIdentityId) {
-                return PairingResult.Rejected(wrong(ErrorCode.PairingMismatch, "self route is not allowed"))
-            }
-            abandonRepairs(contact.id)
-            val session = repairSession(
-                PairingRole.Initiator, PairingStage.Invitation, UUID.randomUUID(), contact, relationshipId,
-            )
-            store.save(session)
-            PairingResult.Ok(session)
-        } catch (e: Exception) {
-            PairingResult.Rejected(toChatError(e))
-        }
-    }
-
-    /**
-     * Gives up every older route attempt for this contact, keeping trust. True when none of them
-     * can still promote. Their links are released by [retryCleanup].
-     */
-    fun abandonRepairs(contactId: String): Boolean = synchronized(lock) {
-        val peer = chatStore.installationDao().contact(contactId)?.activeIdentityId
-        var done = abandonRepairSessions { it.contactId == contactId }
-        for (session in store.scan().sessions) {
-            if (session.mode != PairingMode.RouteOnly && session.needsRoute() &&
-                session.expectedPeerIdentityId == peer
-            ) {
-                if (keepIdentityOnly(session.id) !is PairingResult.Ok) done = false
-            }
-        }
-        done
-    }
-
-    /** Supersedes the live route-only sessions that [matches], except [except]. */
-    private fun abandonRepairSessions(
-        except: SessionId? = null,
-        matches: (PairingSession) -> Boolean,
-    ): Boolean = synchronized(lock) {
-        var done = true
-        for (session in store.scan().sessions) {
-            if (session.id == except || session.mode != PairingMode.RouteOnly || !matches(session)) continue
-            if (!session.isPending() && !session.needsRoute()) continue
-            if (withdraw(session.id, completedAllowed = true, keepsOrphan = true) !is PairingResult.Ok) done = false
-        }
-        done
-    }
-
-    /**
-     * For a disconnect, block, removal or server switch: cancels the route-only sessions that
-     * [matches] and has every link they or earlier ones left for adoption revoked after all.
-     */
-    internal fun disableRepairs(matches: (PairingSession) -> Boolean): Boolean = synchronized(lock) {
-        var done = true
-        for (session in store.scan().sessions) {
-            if (session.mode != PairingMode.RouteOnly || !matches(session)) continue
-            if (session.isPending() || session.needsRoute()) {
-                if (withdraw(session.id, completedAllowed = true) !is PairingResult.Ok) done = false
-            } else if (session.keepsOrphan || session.retainedLinkIds.isNotEmpty()) {
-                val left = session.retainedLinkIds.isNotEmpty()
-                store.save(session.copy(
-                    keepsOrphan = false, retainedLinkIds = emptySet(),
-                    linkCleanupPending = session.linkCleanupPending || left,
-                    route = if (left) Route.CleanupPending else session.route,
-                ))
-            }
-        }
-        done
-    }
-
-    /** Called with [lock] held, after the relay issued the code of [offered]. */
-    private fun recordRepairOffer(offered: PairingSession, routes: PairingRouteCoordinator): PairingResult {
-        val contact = offered.contactId?.let { chatStore.installationDao().contact(it) }
-        val (relationshipId, problem) = repairTarget(contact)
-        if (relationshipId == null) return PairingResult.Rejected(requireNotNull(problem))
-        if (relationshipId != offered.relationshipId || !repairCurrent(offered, routeSnapshot(offered))) {
-            return PairingResult.Rejected(staleRoute())
-        }
-        val now = clock.nowMillis()
-        val expires = minOf(
-            requireNotNull(offered.expiresAt).toEpochMilli() / 1000, requireNotNull(offered.linkOfferExpiresAt),
-        )
-        if (expires <= now / 1000) return PairingResult.Rejected(expired())
-        val payload = RoutePayload.Offer(
-            offered.exchangeId, origin, now / 1000, expires, routes.localEndpoint,
-            requireNotNull(offered.linkOfferCode),
-        ).encode()
-        val updated = offered.copy(
-            expiresAt = Instant.ofEpochSecond(expires),
-            sealedEnvelope = encodeEnvelope(e2ee.seal(relationshipId, payload).envelopeBytes()),
-            offerDigest = RoutePayload.digest(payload), offerExpiresAtEpochSeconds = expires,
-        )
-        chatStore.inTransaction {
-            store.save(updated)
-            openRepairWindow(requireNotNull(updated.contactId), updated.id, routes.localEndpoint)
-        }
-        return PairingResult.Ok(updated)
-    }
-
-    /** Call inside a transaction. */
-    private fun openRepairWindow(contactId: String, sessionId: SessionId, endpoint: UUID) {
-        val now = clock.nowMillis()
-        val job = CleanupJob(CleanupKind.RepairWindow, contactId, "${sessionId.value}|$endpoint")
-        jobs.schedule(job, now)
-        jobs.updateJob(job.copy(nextAttemptAtMs = now + REPAIR_WINDOW_MS), now)
-    }
-
-    /** Call inside a transaction. */
-    private fun closeRepairWindows(contactId: String?) {
-        for (job in jobs.jobs()) {
-            if (job.kind == CleanupKind.RepairWindow && job.contactId == contactId) {
-                jobs.completeJob(job, clock.nowMillis())
-            }
-        }
-    }
-
-    /**
-     * Opens the sealed envelope of a route artifact without accepting it, so no replay state is
-     * written and an envelope that cannot be read yet is not taken into custody.
-     */
-    private fun openRoute(sealed: String?): OpenedRoute {
-        val envelope = sealed?.let(::decodeEnvelope) ?: throw RouteRefusal(mismatch())
-        val opened = e2ee.open(envelope)
-        return when (opened.status) {
-            OpenResult.Status.VERIFIED -> {
-                val message = requireNotNull(opened.verifiedMessage)
-                val bytes = message.payload()
-                val payload = RoutePayload.decode(bytes) ?: throw RouteRefusal(mismatch())
-                OpenedRoute(message, bytes, payload)
-            }
-            OpenResult.Status.PAIRING_DEFERRED -> throw RouteRefusal(
-                wrong(ErrorCode.VerificationRequired, "finish pairing first"),
-            )
-            OpenResult.Status.TRANSIENT -> throw RouteRefusal(
-                wrong(ErrorCode.Temporary, "cannot open yet", true, NextAction.Retry),
-            )
-            OpenResult.Status.IDENTITY_UNAVAILABLE -> throw RouteRefusal(
-                wrong(ErrorCode.KeyUnavailable, "identity unavailable"),
-            )
-            OpenResult.Status.PERMANENT_REJECT -> throw RouteRefusal(
-                if (opened.category == ErrorCategory.PEER_REVOKED) {
-                    wrong(ErrorCode.ReplacementRequired, "relationship revoked")
-                } else mismatch(),
-            )
-        }
-    }
-
-    /** Called with [lock] held. Everything read here is authenticated as the pinned peer's. */
-    private fun importRouteOnly(artifact: PairingArtifact, text: String, source: PairingSource): PairingResult {
-        val routes = routes ?: return PairingResult.Rejected(routeUnavailable())
-        val now = clock.nowMillis()
-        existingImport(text, now)?.let { return it }
-        val opened = openRoute(artifact.sealedEnvelope)
-        val payload = opened.payload
-        val sender = opened.message.senderIdentityId.toHex()
-        if (sender == localIdentityId || payload.exchangeId != artifact.exchangeId) {
-            return PairingResult.Rejected(mismatch())
-        }
-        if (payload.origin != origin) {
-            return PairingResult.Rejected(wrong(ErrorCode.WrongOrigin, "offer origin does not match configured origin"))
-        }
-        if (!payload.current(now / 1000)) return PairingResult.Rejected(expired())
-        if (isBlockedPeer(sender)) return PairingResult.Rejected(wrong(ErrorCode.Blocked, "peer is blocked"))
-        val session: PairingSession
-        val remote: UUID
-        when (artifact) {
-            is PairingArtifact.Invitation -> {
-                if (payload !is RoutePayload.Offer) return PairingResult.Rejected(mismatch())
-                remote = payload.offerEndpoint
-                val contact = chatStore.installationDao().contactByActiveIdentity(sender)
-                    ?: return PairingResult.Rejected(mismatch())
-                val (relationshipId, problem) = repairTarget(contact)
-                if (relationshipId == null) return PairingResult.Rejected(requireNotNull(problem))
-                if (relationshipId != opened.message.relationshipId) return PairingResult.Rejected(mismatch())
-                session = repairSession(
-                    PairingRole.Responder, PairingStage.Review, artifact.exchangeId, contact, relationshipId,
-                ).copy(
-                    expiresAt = Instant.ofEpochMilli(
-                        minOf(
-                            now + invitationLifetimeMillis,
-                            (payload.expiresAt + ROUTE_CLOCK_SKEW_SECONDS + 1) * 1000,
-                        ),
-                    ),
-                    localEndpoint = routes.localEndpoint.toString(), linkOfferCode = payload.linkCode,
-                    offerDigest = RoutePayload.digest(opened.bytes),
-                    offerExpiresAtEpochSeconds = payload.expiresAt,
-                )
-            }
-            is PairingArtifact.Response -> {
-                if (payload !is RoutePayload.Response || artifact.reference != artifact.exchangeId) {
-                    return PairingResult.Rejected(mismatch())
-                }
-                remote = payload.answerEndpoint
-                // Only the outstanding offer to this exact peer can be answered.
-                val scan = store.scan()
-                val pending = scan.sessions.singleOrNull {
-                    it.isPending() && it.mode == PairingMode.RouteOnly && it.role == PairingRole.Initiator &&
-                        it.exchangeId == artifact.exchangeId && it.expectedPeerIdentityId == sender &&
-                        it.linkOfferCode != null && it.localIdentityId == localIdentityId
-                } ?: return PairingResult.Rejected(
-                    scan.unreadable.firstOrNull()?.let { toChatError(it) } ?: mismatch(),
-                )
-                // A recorded approval must be finished with the artifact it was made for.
-                if (pending.approvalMessageId != null) return PairingResult.Rejected(mismatch())
-                if (pending.isExpired(now)) return PairingResult.Rejected(expired())
-                if (opened.message.relationshipId != pending.relationshipId ||
-                    payload.offerDigest != pending.offerDigest ||
-                    payload.offerEndpoint.toString() != pending.localEndpoint ||
-                    payload.offerEndpoint != routes.localEndpoint ||
-                    payload.expiresAt > requireNotNull(pending.offerExpiresAtEpochSeconds)
-                ) return PairingResult.Rejected(mismatch())
-                session = pending.copy(
-                    stage = PairingStage.Response, review = ReviewHandle(UUID.randomUUID()),
-                    expectedLinkId = payload.linkId.toString(),
-                )
-            }
-        }
-        if (remote == routes.localEndpoint) {
-            return PairingResult.Rejected(wrong(ErrorCode.PairingMismatch, "self route is not allowed"))
-        }
-        val imported = session.copy(
-            source = source, wrapperText = text, offeredEndpoint = remote.toString(),
-            offeredFingerprint = sender, createdAtMs = now,
-        )
-        store.save(imported)
-        return PairingResult.Ok(imported)
-    }
-
-    /** Opens the retained artifact again and re-checks every value bound at import. */
-    private fun rebindRoute(session: PairingSession): OpenedRoute {
-        val wrapper = session.wrapperText ?: throw RouteRefusal(mismatch())
-        val artifact = try {
-            PairingArtifactCodec().decode(wrapper)
-        } catch (e: PairingArtifactException) {
-            throw RouteRefusal(mismatch())
-        }
-        val responder = session.role == PairingRole.Responder
-        val opened = openRoute(artifact.sealedEnvelope)
-        val payload = opened.payload
-        if (payload.origin != origin || session.origin != origin) {
-            throw RouteRefusal(wrong(ErrorCode.WrongOrigin, "origin binding changed"))
-        }
-        val bound = artifact.mode == PairingMode.RouteOnly && artifact.exchangeId == session.exchangeId &&
-            payload.exchangeId == session.exchangeId &&
-            opened.message.senderIdentityId.toHex() == session.expectedPeerIdentityId &&
-            opened.message.relationshipId == session.relationshipId &&
-            session.offeredFingerprint == session.expectedPeerIdentityId &&
-            if (responder) {
-                artifact is PairingArtifact.Invitation && payload is RoutePayload.Offer &&
-                    payload.offerEndpoint.toString() == session.offeredEndpoint &&
-                    payload.linkCode == session.linkOfferCode &&
-                    payload.expiresAt == session.offerExpiresAtEpochSeconds &&
-                    RoutePayload.digest(opened.bytes) == session.offerDigest
-            } else {
-                artifact is PairingArtifact.Response && payload is RoutePayload.Response &&
-                    payload.offerDigest == session.offerDigest &&
-                    payload.offerEndpoint.toString() == session.localEndpoint &&
-                    payload.answerEndpoint.toString() == session.offeredEndpoint &&
-                    payload.linkId.toString() == session.expectedLinkId
-            }
-        if (!bound) throw RouteRefusal(mismatch())
-        return opened
-    }
-
-    /**
-     * Records the user's approval of this exact artifact, then accepts
-     * the envelope once. The link is established afterwards by [retryPairingRoute]. Called with
-     * [lock] held.
-     */
-    private fun approveRouteOnly(session: PairingSession, replace: ContactId?): PairingResult {
-        if (!routeOnlyEnabled) return PairingResult.Rejected(unsupportedRouteOnly())
-        val expectedStage =
-            if (session.role == PairingRole.Responder) PairingStage.Review else PairingStage.Response
-        if (session.stage != expectedStage || replace != null) return PairingResult.Rejected(mismatch())
-        val opened = rebindRoute(session)
-        val messageId = opened.message.messageId.toHex()
-        val digest = opened.message.contentDigest.toHex()
-        val committed = session.approvalMessageId != null
-        if (committed) {
-            if (session.approvalMessageId != messageId || session.approvalDigest != digest) {
-                return PairingResult.Rejected(mismatch())
-            }
-        } else if (!opened.payload.current(clock.nowMillis() / 1000)) {
-            return PairingResult.Rejected(expired())
-        }
-        val (relationshipId, problem) =
-            repairTarget(session.contactId?.let { chatStore.installationDao().contact(it) })
-        if (relationshipId == null) return PairingResult.Rejected(requireNotNull(problem))
-        if (relationshipId != session.relationshipId || !repairCurrent(session, routeSnapshot(session))) {
-            return PairingResult.Rejected(staleRoute())
-        }
-        val routes = routes ?: return PairingResult.Rejected(routeUnavailable())
-        // Record the decision first. If this fails the envelope is not accepted.
-        val recording = session.copy(
-            approvalMessageId = messageId, approvalDigest = digest, createdAtMs = clock.nowMillis(),
-        )
-        store.save(recording)
-        val refusal = when (e2ee.acceptVerified(opened.message) { _, _ -> }.outcome) {
-            ReceiveOutcome.ACCEPTED -> null
-            // Only the session that recorded the intent may finish an earlier acceptance.
-            ReceiveOutcome.DUPLICATE -> if (committed) null else mismatch()
-            ReceiveOutcome.PERMANENT_REJECT -> mismatch()
-            ReceiveOutcome.IDENTITY_UNAVAILABLE -> wrong(ErrorCode.KeyUnavailable, "identity unavailable")
-            ReceiveOutcome.TRANSIENT, ReceiveOutcome.PAIRING_DEFERRED ->
-                // The outcome is unknown, so the intent stays for a repeat.
-                return PairingResult.Rejected(
-                    wrong(ErrorCode.Temporary, "acceptance failed", true, NextAction.Retry),
-                )
-        }
-        if (refusal != null) {
-            if (!committed) store.save(session)
-            return PairingResult.Rejected(refusal)
-        }
-        val updated = recording.copy(
-            stage = PairingStage.Paired, route = Route.Pending,
-            localEndpoint = session.localEndpoint ?: routes.localEndpoint.toString(),
-        )
-        store.save(updated)
-        if (updated.role == PairingRole.Responder) {
-            val contactId = requireNotNull(updated.contactId)
-            abandonRepairSessions(except = updated.id) { it.contactId == contactId }
-        }
-        return PairingResult.Ok(updated)
-    }
-
-    /** The responder's sealed answer. It can only be written once the link is known. */
-    private fun sealResponse(session: PairingSession, local: UUID, remote: UUID, linkId: UUID): String {
-        val offerExpires = requireNotNull(session.offerExpiresAtEpochSeconds)
-        // Within the offer's lifetime even when approval finished late or the clocks differ.
-        val issued = (clock.nowMillis() / 1000)
-            .coerceIn(offerExpires - ROUTE_MAX_LIFETIME_SECONDS, offerExpires - 1)
-        val payload = RoutePayload.Response(
-            session.exchangeId, origin, issued, offerExpires, remote,
-            requireNotNull(session.offerDigest), local, linkId,
-        ).encode()
-        return encodeEnvelope(e2ee.seal(requireNotNull(session.relationshipId), payload).envelopeBytes())
-    }
-
-    /**
-     * A retired link of this contact that the relay still lists blocks a new link on its endpoint
-     * pair and must not be adopted again, so it is revoked before the offer is requested or
-     * redeemed. This includes a replaced link whose revocation job has not run yet. [remote] is null while the offerer does not know the peer's endpoint.
-     */
-    private suspend fun clearCondemned(
-        contactId: String?,
-        routes: PairingRouteCoordinator,
-        remote: UUID?,
-    ): ChatError? {
-        if (contactId == null) return mismatch()
-        val transport = chatStore.transportDao()
-        val ids = chatStore.supportDatabase().query(
-            "SELECT id FROM route WHERE contactId = ? AND localEndpoint = ? AND activeKey IS NULL",
-            arrayOf<Any>(contactId, routes.localEndpoint.toString()),
-        ).use { cursor -> generateSequence { if (cursor.moveToNext()) cursor.getString(0) else null }.toList() }
-        val rows = ids.mapNotNull(transport::route)
-            .filter { remote == null || it.remoteEndpoint == remote.toString() }
-        if (rows.isEmpty()) return null
-        val live = when (val listed = routes.links()) {
-            is TransportResult.Ok -> listed.value.map { it.id.toString() }.toSet()
-            is TransportResult.Failed -> return transportError(listed.kind)
-        }
-        for (row in rows) {
-            if (row.linkId !in live || transport.hasActiveRouteRow(row.linkId)) continue
-            val linkId = parseCanonicalUuid(row.linkId) ?: return cleanupPending()
-            if (!routes.revoke(linkId)) return cleanupPending()
-            transport.updateRoute(row.copy(status = RouteState.Revoked, updatedAtMs = clock.nowMillis()))
-        }
-        return null
     }
 
     // ========================================================================
@@ -2097,7 +1566,7 @@ class PairingCoordinator(
     fun publishContact(sessionId: SessionId): PublicationResult = synchronized(lock) {
         try {
             val session = store.load(sessionId) ?: return PublicationResult.Rejected(notFound())
-            if (session.mode == PairingMode.RouteOnly || session.stage != PairingStage.Paired) {
+            if (session.stage != PairingStage.Paired) {
                 return PublicationResult.Rejected(wrong(ErrorCode.Invalid, "session has no identity to publish"))
             }
             if (session.localIdentityId != localIdentityId) {
@@ -2159,7 +1628,7 @@ class PairingCoordinator(
             null
         }
         val candidates = scan.sessions
-            .filter { it.stage == PairingStage.Paired && it.mode != PairingMode.RouteOnly }
+            .filter { it.stage == PairingStage.Paired }
             // A recorded continuity choice must be applied before a plain session for the same trust.
             .sortedWith(compareBy({ it.approval?.replaceContactId == null }, { it.createdAtMs }))
         for (session in candidates) {
@@ -2183,7 +1652,7 @@ class PairingCoordinator(
         for (session in store.scan().sessions) {
             val recorded = session.approval ?: continue
             val review = session.review ?: continue
-            if (!session.isPending() || session.mode == PairingMode.RouteOnly) continue
+            if (!session.isPending()) continue
             try {
                 if (committedRelationship(session) == null) continue
                 val replace = recorded.replaceContactId?.let { ContactId(UUID.fromString(it)) }
@@ -2202,7 +1671,7 @@ class PairingCoordinator(
      */
     fun unpublishedTrust(): Admission<List<UnpublishedTrust>> = synchronized(lock) {
         try {
-            val sessions = store.scan().sessions.filter { it.mode != PairingMode.RouteOnly }
+            val sessions = store.scan().sessions
             val listed = e2ee.relationships()
                 .filter { it.state == RelationshipState.ACTIVE && !publisher.isReferenced(it.relationshipId.toHex()) }
                 .map { relationship ->
@@ -2242,7 +1711,7 @@ class PairingCoordinator(
                     return Admission.Rejected(wrong(ErrorCode.Invalid, "trust belongs to a contact"))
                 }
                 transientlyUnreadable()?.let { return Admission.Rejected(toChatError(it)) }
-                val sessions = store.scan().sessions.filter { it.mode != PairingMode.RouteOnly }
+                val sessions = store.scan().sessions
                 for (session in sessionsFor(sessions, relationship.relationshipId)) {
                     if (session.stage == PairingStage.Cancelled) continue
                     val links = mayHaveLink(session)
@@ -2332,7 +1801,7 @@ class PairingCoordinator(
             recovered, deferred, after.unreadable, quarantined = after.quarantined,
             routePending = after.sessions.filter { it.needsRoute() },
             cleanupPending = after.sessions.filter { it.needsCleanup() },
-            // A link a later repair adopted is in use, not left over.
+            // A link that became a contact's route after all is in use, not left over.
             retainedLinkIds = after.sessions.flatMap { it.retainedLinkIds }
                 .filterNot { hasRouteRow(it, activeOnly = true) }.toSet(),
             linkMayRemain = after.sessions.filter { it.linkMayRemain }.map { it.id },
@@ -2502,8 +1971,6 @@ class PairingCoordinator(
         ChatError(code, retryable, nextAction)
     private fun notFound(): ChatError = wrong(ErrorCode.Invalid, "session not found")
     private fun mismatch(): ChatError = wrong(ErrorCode.PairingMismatch, "artifact binding mismatch")
-    private fun unsupportedRouteOnly(): ChatError =
-        wrong(ErrorCode.Unsupported, "route-only pairing is disabled pending independent review")
     private fun expired(): ChatError = wrong(ErrorCode.Expired, "pairing expired", false, NextAction.None)
     private fun declined(): ChatError = wrong(ErrorCode.Cancelled, "pairing declined or cancelled", false, NextAction.None)
     private fun routeUnavailable(): ChatError =

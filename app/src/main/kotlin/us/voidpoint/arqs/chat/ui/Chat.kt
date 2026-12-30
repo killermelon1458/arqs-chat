@@ -156,8 +156,11 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 gate.reason?.let { reason ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(reason, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { model.navigate(Screen.Contact(screen.contact)) }) {
-                            Label(if (gate.help == RouteHelp.Unblock) "Unblock" else "Details")
+                        val fix = gate.help == RouteHelp.FixLink
+                        TextButton(onClick = {
+                            model.navigate(if (fix) Screen.FixLink(screen.contact) else Screen.Contact(screen.contact))
+                        }) {
+                            Label(if (fix) "Fix link" else if (gate.help == RouteHelp.Unblock) "Unblock" else "Details")
                         }
                     }
                 }
@@ -224,7 +227,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     highlighted = highlighted == message.order.toString(),
                                     sendAllowed = gate.live,
                                     onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
-                                    onRepair = { model.navigate(Screen.Contact(screen.contact)) },
+                                    onRepair = { model.navigate(if (gate.help == RouteHelp.FixLink) Screen.FixLink(screen.contact) else Screen.Contact(screen.contact)) },
                                     onJump = { jumpTo = it.value.toString() },
                                     onMenu = { held = key to it },
                                     photo = rememberPhoto(model, screen.id, message),

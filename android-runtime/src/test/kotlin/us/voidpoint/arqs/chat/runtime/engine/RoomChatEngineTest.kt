@@ -332,7 +332,7 @@ class RoomChatEngineTest {
 
     /** The screens' sequence for a combined pairing. */
     private suspend fun pair(inviter: Device, responder: Device, again: Boolean = false) {
-        val invitation = inviter.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = inviter.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         val offered = inviter.engine.exportPairing(invitation).ok()
         val before = responder.engine.conversations.value.size
         val scanned = responder.engine.importPairing(offered, PairingSource.Camera).ok()
@@ -362,7 +362,7 @@ class RoomChatEngineTest {
     private suspend fun pairAlso(inviter: Device, responder: Device) {
         val inviterContacts = inviter.engine.conversations.value.size
         val responderContacts = responder.engine.conversations.value.size
-        val invitation = inviter.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = inviter.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         val scanned = responder.engine
             .importPairing(inviter.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
         responder.engine.submit(Command.ApprovePairing(scanned, responder.pairing(scanned).review!!, null)).ok()
@@ -544,6 +544,43 @@ class RoomChatEngineTest {
         assertEquals(1, alice.engine.conversations.value.size)
     }
 
+    @Test fun aContactWithANewServerAccountIsReachedAgainThroughACode() = runBlocking<Unit> {
+        val (alice, bob) = connected()
+        alice.send("before")
+        bob.received("before")
+        val trust = alice.contact().fingerprint
+        bob.vaultKey = null
+        bob.restart()
+        await { bob.engine.installation.value.serverKeyLost }
+        bob.newServerAccount()
+        bob.engine.submit(Command.ConnectAgain).ok()
+        await { bob.engine.installation.value.enrollment == EnrollmentStatus.Active }
+        bob.engine.setForeground(true)
+        // Goes to the old account, which nobody reads any more.
+        alice.send("while away")
+
+        val contact = bob.engine.conversations.value.single().contact
+        bob.engine.submit(Command.GetLinkCode(contact)).ok()
+        await { bob.engine.linkFixes.value.singleOrNull()?.code != null }
+        await { bob.engine.fixingLink.value != null }
+        val code = bob.engine.linkFixes.value.single().code!!
+        alice.engine.submit(Command.EnterLinkCode(alice.engine.conversations.value.single().contact, code.lowercase())).ok()
+
+        for (device in listOf(alice, bob)) await {
+            device.engine.linkFixes.value.singleOrNull()?.result == LinkFixResult.Fixed
+        }
+        await { bob.engine.conversations.value.single().route == Route.Active }
+        assertEquals(trust, alice.contact().fingerprint)
+        assertEquals(1, alice.engine.conversations.value.size)
+        bob.send("again")
+        alice.received("again")
+        alice.send("and back")
+        bob.received("and back")
+        assertEquals(1, bob.serverLinks().size)
+        alice.engine.submit(Command.AcknowledgeLinkFix(alice.engine.conversations.value.single().contact)).ok()
+        await { alice.engine.linkFixes.value.isEmpty() && alice.engine.unfinished.value == null }
+    }
+
     @Test fun aServerChangedWhileAnEnrollmentIsBeingStoredIsNotMarkedActive() = runBlocking<Unit> {
         val alice = device()
         alice.ready()
@@ -569,7 +606,7 @@ class RoomChatEngineTest {
     @Test fun anInvitationMadeAtAnotherServerIsNotExportedAgain() = runBlocking<Unit> {
         val alice = device()
         alice.setUp("Alice")
-        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         alice.engine.exportPairing(invitation).ok()
 
         alice.switchServer()
@@ -582,7 +619,7 @@ class RoomChatEngineTest {
         val bob = device()
         alice.setUp("Alice")
         bob.setUp("Bob")
-        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         val scanned = bob.engine.importPairing(alice.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
         bob.approve(scanned)
         val response = bob.engine.exportPairing(scanned).ok()
@@ -608,7 +645,7 @@ class RoomChatEngineTest {
         val carol = device()
         carol.setUp("Carol")
         alice.movePairingClock(10_000)
-        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         val scanned = carol.engine.importPairing(alice.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
         carol.approve(scanned)
         val response = carol.engine.exportPairing(scanned).ok()
@@ -639,7 +676,7 @@ class RoomChatEngineTest {
         val bobs = alice.engine.conversations.value.single().contact
         val carol = device()
         carol.setUp("Carol")
-        val invitation = carol.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = carol.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         val scanned = alice.engine.importPairing(carol.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
 
         val result = alice.engine.submit(Command.ApprovePairing(scanned, alice.pairing(scanned).review!!, bobs))
@@ -651,7 +688,7 @@ class RoomChatEngineTest {
     @Test fun aSetAsidePairingStaysOnShow() = runBlocking<Unit> {
         val alice = device()
         alice.setUp("Alice")
-        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         alice.engine.exportPairing(invitation).ok()
         alice.damagePairings()
         alice.restart()
@@ -693,10 +730,10 @@ class RoomChatEngineTest {
         alice.setUp("Alice")
         bob.setUp("Bob")
         alice.clockAhead = 86_400_000
-        val early = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val early = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         alice.engine.submit(Command.CancelPairing(early)).ok()
         alice.clockAhead = 0
-        val refused = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null))
+        val refused = alice.engine.submit(Command.StartPairing(PairingMode.Combined))
         assertEquals(ErrorCode.ClockChanged, refused.code())
 
         alice.engine.submit(Command.ConfirmClock).ok()
@@ -775,7 +812,7 @@ class RoomChatEngineTest {
         alice.enrollFailure = TransportFailure.Temporary
         alice.engine.submit(Command.RetryEnrollment).ok()
         await { alice.engine.installation.value.enrollment == EnrollmentStatus.Unreachable }
-        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         assertEquals(ErrorCode.RouteUnavailable, alice.engine.exportPairing(invitation).code())
 
         alice.enrollFailure = null
@@ -1116,7 +1153,7 @@ class RoomChatEngineTest {
         alice.setUp("Alice")
         bob.setUp("Bob")
         // Bob answers, but Alice's camera never reads his response.
-        val first = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val first = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         val scanned = bob.engine.importPairing(alice.engine.exportPairing(first).ok(), PairingSource.Camera).ok()
         bob.approve(scanned)
         bob.engine.submit(Command.RetryPairingRoute(scanned)).ok()
@@ -1141,7 +1178,7 @@ class RoomChatEngineTest {
         val bob = device()
         alice.setUp("Alice")
         bob.setUp("Bob")
-        val first = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val first = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         assertNull("nothing approved", alice.engine.finishingPairing.value)
         val scanned = bob.engine.importPairing(alice.engine.exportPairing(first).ok(), PairingSource.Camera).ok()
         bob.approve(scanned)
@@ -1238,7 +1275,7 @@ class RoomChatEngineTest {
         assertEquals(bob.engine.installation.value.fingerprint, incomplete.fingerprint)
 
         // Pairing again with the same person replaces it.
-        val invitation = bob.engine.submit(Command.StartPairing(PairingMode.IdentityOnly, null)).ok()
+        val invitation = bob.engine.submit(Command.StartPairing(PairingMode.IdentityOnly)).ok()
         val scanned = alice.engine.importPairing(bob.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
         val view = alice.pairing(scanned)
         assertEquals(
@@ -1262,22 +1299,12 @@ class RoomChatEngineTest {
         await { alice.engine.diagnostics.value.incompletePairings.isEmpty() }
     }
 
-    @Test fun routeOnlyRepairIsRefused() = runBlocking<Unit> {
-        val (alice, _) = connected()
-        val contact = alice.engine.conversations.value.single().contact
-        assertEquals(ErrorCode.Unsupported, alice.engine.submit(Command.RepairRoute(contact)).code())
-        assertEquals(
-            ErrorCode.Unsupported,
-            alice.engine.submit(Command.StartPairing(PairingMode.RouteOnly, contact)).code(),
-        )
-    }
-
     @Test fun identityOnlyPairingPublishesAContactWithoutALink() = runBlocking<Unit> {
         val alice = device()
         val bob = device()
         alice.setUp("Alice")
         bob.setUp("Bob")
-        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.IdentityOnly, null)).ok()
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.IdentityOnly)).ok()
         val scanned = bob.engine.importPairing(alice.engine.exportPairing(invitation).ok(), PairingSource.Camera).ok()
         bob.approve(scanned)
         alice.engine.importPairing(bob.engine.exportPairing(scanned).ok(), PairingSource.Camera).ok()
@@ -1290,7 +1317,7 @@ class RoomChatEngineTest {
     @Test fun anUnfinishedPairingIsOfferedAgainAfterARestart() = runBlocking<Unit> {
         val alice = device()
         alice.setUp("Alice")
-        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+        val invitation = alice.engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
         val first = alice.engine.exportPairing(invitation).ok()
         alice.restart()
         assertEquals(listOf(invitation), alice.engine.pendingPairings.value)

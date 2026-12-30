@@ -232,7 +232,9 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
 
     override fun jobs(): List<CleanupJob> = transport.dueCleanup(Long.MAX_VALUE, Int.MAX_VALUE).mapNotNull {
         if (!it.targetKind.startsWith(TARGET)) return@mapNotNull null
-        val kind = CleanupKind.valueOf(it.targetKind.removePrefix(TARGET))
+        val name = it.targetKind.removePrefix(TARGET)
+        // A kind of an earlier version has nothing left to do.
+        val kind = CleanupKind.entries.find { kind -> kind.name == name } ?: return@mapNotNull null
         val contactId = it.id.removePrefix(CleanupJob.storageId(kind, "", "").dropLast(1)).substringBefore(':')
         CleanupJob(
             kind, contactId, it.targetId, it.attemptCount, it.nextAttemptAtMs, it.lastError,
@@ -264,7 +266,6 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     private fun type(kind: CleanupKind) = when (kind) {
         CleanupKind.Link -> CleanupType.RouteRetire
         CleanupKind.ServerSessions -> CleanupType.ServerRetire
-        CleanupKind.RepairWindow -> CleanupType.Other
         else -> CleanupType.ContactRemove
     }
 

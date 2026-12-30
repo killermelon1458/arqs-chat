@@ -61,6 +61,9 @@ import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import us.voidpoint.arqs.chat.runtime.outbound.E2eeOutboundSealer
 import us.voidpoint.arqs.chat.runtime.outbound.RoomOutboundStore
 import us.voidpoint.arqs.chat.runtime.pairing.PairingClock
+import us.voidpoint.arqs.chat.runtime.links.LinkAccount
+import us.voidpoint.arqs.chat.runtime.links.LinkFixer
+import us.voidpoint.arqs.chat.runtime.pairing.CODE_SKEW_SECONDS
 import us.voidpoint.arqs.chat.runtime.pairing.PairingCoordinator
 import us.voidpoint.arqs.chat.runtime.pairing.PairingResult
 import us.voidpoint.arqs.chat.runtime.pairing.PairingRouteCoordinator
@@ -142,13 +145,7 @@ class RuntimeDependencies(
     val clockAnchor: ClockAnchorStore = MemoryClockAnchorStore(),
 ) {
     val advertised: List<String> = if (groups) features + GROUP_FEATURE else features
-
-    /** Route-only repair stays off until its release gate passes; only tests may set this. */
-    internal var routeOnlyEnabled: Boolean = false
 }
-
-/** The skew pairing allows past a code's expiry. */
-private const val CODE_SKEW_SECONDS = 120L
 
 private const val ROUTE_KEY = "route:"
 private const val CLEANUP_KEY = "cleanup:"
@@ -194,6 +191,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     private val controlling = Mutex()
     private var foreground: Job? = null
     private val workWake = Channel<Unit>(Channel.CONFLATED)
+    private val fixWake = Channel<Unit>(Channel.CONFLATED)
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var maintenanceRequested = true
 
@@ -227,6 +225,31 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
 
     /** The local identity for a user action on a group, or null while it is not usable. */
     fun groupIdentity(): String? = if (ready()) localIdentity() else null
+
+    /** Fix link; see [LinkFixer]. */
+    val fixes = LinkFixer(
+        chat, E2eeOutboundSealer(deps.e2ee), ::linkAccount, deps.clock,
+        wake = {
+            fixWake.trySend(Unit)
+            if (foreground?.isActive != true) deps.scheduler.scheduleIn(0)
+        },
+        onActive = { contactId ->
+            binding().coordinator.giveUpRoutes(contactId)
+            engine.retryNow()
+            // Removes the replaced link and takes in what waited for the new one.
+            onLocalChange()
+        },
+    )
+
+    /** Not the observed client: a refused code here says nothing about a pairing's. */
+    private fun linkAccount(): LinkAccount? {
+        if (!ready()) return null
+        val current = binding()
+        return LinkAccount(
+            current.serverId ?: return null, current.origin, current.endpoint ?: return null, current.transport ?: return null,
+            current.coordinator::mayOwn,
+        )
+    }
 
     private val transferWake = Channel<Unit>(Channel.CONFLATED)
     private val maintenanceWake = Channel<Unit>(Channel.CONFLATED)
@@ -299,7 +322,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             null
         }
         val coordinator = PairingCoordinator(
-            chat, deps.e2ee, deps.sessionKeyProtector, deps.pairingClock, origin, routes, deps.routeOnlyEnabled,
+            chat, deps.e2ee, deps.sessionKeyProtector, deps.pairingClock, origin, routes,
         )
         val acceptor = endpoint?.let {
             InboundAcceptor(
@@ -316,6 +339,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 pictures = pictures,
                 transfers = transfers,
                 groups = groupChats,
+                fixes = fixes,
             )
         }
         // A receive side that cannot be built must not stop sending, and must not go unsaid.
@@ -537,7 +561,10 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         if (report != null && report !is PollReport.Processed) transfers.linkFailed()
         if (report is PollReport.Processed) answerWanted = false
         if (report is PollReport.Processed) {
-            if (report.deliveries.isEmpty()) transfers.inboxEmpty()
+            if (report.deliveries.isEmpty()) {
+                transfers.inboxEmpty()
+                fixes.inboxEmpty()
+            }
             // What was not taken comes again and hides what waits behind it.
             else if (report.deliveries.none { it.disposition is InboundDisposition.Retain }) transfers.inboxRead()
         }
@@ -580,6 +607,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         // What is already queued never waits for upkeep or file work.
         isolated(RuntimeHealth.Area.Sending) { drain() }
         maintain()
+        isolated { fixes.step() }
         var seen = 0
         for (round in 0 until timing.backgroundPollRounds) {
             val report = receive(0) as? PollReport.Processed ?: break
@@ -587,6 +615,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             seen = report.deliveries.size
             if (!more) break
         }
+        isolated { fixes.step() }
         drain()
         // A running transfer goes on for as long as the system lets the job run, which it limits.
         var quiet = 0
@@ -654,7 +683,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         // Nothing can run without the identity, so due work must not keep waking the process.
         if (!ready()) return@withContext
         deps.scheduler.awaitWifi(transfers.wantsWifi())
-        val due = nextDueMs() ?: return@withContext
+        val due = listOfNotNull(nextDueMs(), fixes.nextDueMs()).minOrNull() ?: return@withContext
         deps.scheduler.scheduleIn(maxOf(timing.jobFloorMs, due - deps.clock()))
     }
 
@@ -713,6 +742,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         scope.launch { maintenanceLoop() }
         scope.launch { pollLoop() }
         scope.launch { transferLoop() }
+        scope.launch { fixLoop() }
         foreground = job
     }
 
@@ -750,6 +780,14 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 }
             }
             withTimeoutOrNull(timing.maintenanceIntervalMs) { maintenanceWake.receive() }
+        }
+    }
+
+    private suspend fun CoroutineScope.fixLoop() {
+        while (isActive) {
+            var wait: Long? = TRANSFER_RETRY_MS
+            isolated(RuntimeHealth.Area.Maintenance) { wait = fixes.step() }
+            withTimeoutOrNull(wait ?: timing.maintenanceIntervalMs) { fixWake.receive() }
         }
     }
 

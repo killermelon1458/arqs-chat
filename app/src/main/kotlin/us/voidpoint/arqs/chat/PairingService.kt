@@ -25,8 +25,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import us.voidpoint.arqs.chat.runtime.engine.RoomChatEngine
 
 /**
- * Keeps the app running from the approval of a pairing until the other phone has answered, for some
- * minutes at most. Without it both phones stop talking to the server as soon as their screens go off,
+ * Keeps the app running from the approval of a pairing until the other phone has answered, or while a
+ * link is being fixed, for some minutes at most. Without it both phones stop talking to the server as soon as their screens go off,
  * and the last step waits until someone turns them on.
  */
 class PairingService : Service() {
@@ -60,7 +60,7 @@ class PairingService : Service() {
                     waitForTheEnd()
                     // The own name still has to leave, which is what the other phone waits for.
                     delay(LINGER_MS)
-                } while ((engine.finishingPairing.value ?: 0) > System.currentTimeMillis())
+                } while ((engine.unfinished.value ?: 0) > System.currentTimeMillis())
                 stopSelf()
             }
         }
@@ -69,10 +69,10 @@ class PairingService : Service() {
 
     private suspend fun waitForTheEnd() {
         while (true) {
-            val until = engine.finishingPairing.value ?: return
+            val until = engine.unfinished.value ?: return
             val left = until - System.currentTimeMillis()
             if (left <= 0) return
-            withTimeoutOrNull(left) { engine.finishingPairing.first { it != until } }
+            withTimeoutOrNull(left) { engine.unfinished.first { it != until } }
         }
     }
 
@@ -92,7 +92,7 @@ class PairingService : Service() {
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
-            .setContentTitle("Pairing is not finished yet")
+            .setContentTitle(if (engine.finishingPairing.value == null) "Fixing a link" else "Pairing is not finished yet")
             .setContentText("Open ARQS Chat on the other phone to finish.")
             .setOngoing(true)
             .setShowWhen(false)
@@ -112,7 +112,7 @@ class PairingService : Service() {
             val app = context.applicationContext
             CoroutineScope(Dispatchers.Main.immediate).launch {
                 engine.loaded.first { it }
-                engine.finishingPairing.map { it != null }.distinctUntilChanged().collect { waiting ->
+                engine.unfinished.map { it != null }.distinctUntilChanged().collect { waiting ->
                     if (!waiting) return@collect
                     try {
                         app.startForegroundService(Intent(app, PairingService::class.java))

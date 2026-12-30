@@ -224,7 +224,7 @@ class ChatRuntimeTest {
 
     /** A route pairing approved on both sides, with no publication by anyone. */
     private fun approvedRoutePairing(alice: Node, bob: Node) = runBlocking {
-        val invitation = alice.runtime.pairing().startPairing(PairingMode.Combined, null).ok()
+        val invitation = alice.runtime.pairing().startPairing(PairingMode.Combined).ok()
         alice.runtime.pairing().prepareRouteOffer(invitation.id).ok()
         val imported = bob.runtime.pairing().importPairing(alice.export(invitation.id), PairingSource.Paste).ok()
         bob.runtime.pairing().approvePairing(
@@ -297,7 +297,7 @@ class ChatRuntimeTest {
     fun deferredInputIsAcceptedInTheSamePassThatPublishesAfterACrash() = runBlocking {
         val alice = node()
         val bob = node()
-        val invitation = alice.runtime.pairing().startPairing(PairingMode.IdentityOnly, null).ok()
+        val invitation = alice.runtime.pairing().startPairing(PairingMode.IdentityOnly).ok()
         val imported = bob.runtime.pairing().importPairing(alice.export(invitation.id), PairingSource.Paste).ok()
         bob.runtime.pairing().approvePairing(
             imported.id, imported.review!!, null,
@@ -366,7 +366,7 @@ class ChatRuntimeTest {
     fun pendingOfferCleanupEndsAfterAServerSwitchOnceTheCodeHasExpired() = runBlocking {
         val alice = node()
         val pairing = alice.runtime.pairing()
-        val start = pairing.startPairing(PairingMode.Combined, null).ok()
+        val start = pairing.startPairing(PairingMode.Combined).ok()
         pairing.prepareRouteOffer(start.id).ok()
         pairing.cancelPairing(start.id).ok()
         alice.runtime.maintain()
@@ -378,30 +378,6 @@ class ChatRuntimeTest {
         val recovery = alice.runtime.pairing().recoverPending()
         assertTrue(recovery.cleanupPending.isEmpty())
         assertEquals(listOf(start.id), recovery.linkMayRemain)
-    }
-
-    @Test
-    fun anApprovedRouteRepairIsRetriedByMaintenanceAfterARestart() = runBlocking {
-        val (alice, bob) = connected()
-        // The harness lists their one link from each side; the relay reports it once.
-        val links = network.links.links.distinctBy { it.id }
-        network.links.links.clear()
-        network.links.links += links
-        for (node in listOf(alice, bob)) {
-            node.routeOnlyEnabled = true
-            node.restart()
-        }
-        val offering = alice.runtime.pairing()
-        val start = offering.startPairing(PairingMode.RouteOnly, alice.contactId(bob)).ok()
-        val offered = offering.prepareRouteOffer(start.id).ok()
-        val bytes = (offering.exportPairing(offered.id) as Admission.Accepted<PairingBytes>).value
-        val answering = bob.runtime.pairing()
-        val review = answering.importPairing(bytes, PairingSource.Camera).ok()
-        answering.approvePairing(review.id, review.review!!, null).ok()
-
-        bob.restart()
-        assertEquals(1, bob.runtime.maintain()!!.routesEstablished)
-        assertTrue(bob.runtime.pairing().exportPairing(review.id) is Admission.Accepted)
     }
 
     @Test

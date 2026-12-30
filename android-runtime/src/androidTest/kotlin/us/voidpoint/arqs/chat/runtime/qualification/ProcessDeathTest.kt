@@ -212,7 +212,7 @@ class ProcessDeathTest {
     }
 
     private fun respond(initiator: Party, responder: Party): PairingSession {
-        val started = ok(initiator.coordinator.startPairing(PairingMode.IdentityOnly, null))
+        val started = ok(initiator.coordinator.startPairing(PairingMode.IdentityOnly))
         val invitation = export(initiator, started)
         val imported = ok(responder.coordinator.importPairing(invitation, PairingSource.Paste))
         approve(responder, imported)

@@ -65,7 +65,7 @@ sealed interface Command<T> {
      */
     data class ConfirmDelete(val conversation: ConversationId, val message: MessageId?, val order: Long? = null) :
         Command<Unit>
-    data class StartPairing(val mode: PairingMode, val contact: ContactId?) : Command<SessionId>
+    data class StartPairing(val mode: PairingMode) : Command<SessionId>
     data class ResumePairing(val session: SessionId) : Command<Unit>
     data class ClosePairing(val session: SessionId) : Command<Unit>
     data class CancelPairing(val session: SessionId) : Command<Unit>
@@ -82,7 +82,17 @@ sealed interface Command<T> {
     data class SetContactAvatar(val contact: ContactId, val avatar: AvatarInput?) : Command<Unit>
     data class SetMute(val contact: ContactId, val muted: Boolean) : Command<Unit>
     data class Disconnect(val contact: ContactId) : Command<OperationId>
-    data class RepairRoute(val contact: ContactId) : Command<SessionId>
+    /**
+     * Fix link: makes a code for the other person to enter in this chat. A code that still has time
+     * left stays. See [ChatEngine.linkFixes] for the code and for what comes of it.
+     */
+    data class GetLinkCode(val contact: ContactId) : Command<Unit>
+    /** Fix link: uses the code the other person made. The outcome appears in [ChatEngine.linkFixes]. */
+    data class EnterLinkCode(val contact: ContactId, val code: String) : Command<Unit>
+    /** Ends a fix that is under way, on this device. The contact stays as it was. */
+    data class CancelLinkFix(val contact: ContactId) : Command<Unit>
+    /** The user has seen the result. */
+    data class AcknowledgeLinkFix(val contact: ContactId) : Command<Unit>
     data class SetBlocked(val contact: ContactId, val blocked: Boolean) : Command<Unit>
     data class ConfirmRemove(val contact: ContactId, val deleteHistory: Boolean) : Command<OperationId>
     data class RetryCleanup(val contact: ContactId) : Command<OperationId>

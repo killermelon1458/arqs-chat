@@ -275,7 +275,7 @@ class IntLiveTest {
         // Pairing
 
         suspend fun offer() {
-            val started = ok(runtime.pairing().startPairing(PairingMode.Combined, null))
+            val started = ok(runtime.pairing().startPairing(PairingMode.Combined))
             val offered = ok(runtime.pairing().prepareRouteOffer(started.id))
             write(offered)
         }

@@ -499,3 +499,17 @@ interface PairingSessionDao {
     @Query("DELETE FROM pairing_session WHERE id = :id")
     fun deleteSession(id: String): Int
 }
+@Dao
+interface LinkFixDao {
+    @Query("SELECT * FROM link_fix ORDER BY contactId")
+    fun all(): List<LinkFixEntity>
+
+    @Query("SELECT * FROM link_fix WHERE contactId = :contactId")
+    fun fix(contactId: String): LinkFixEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun save(fix: LinkFixEntity)
+
+    @Query("DELETE FROM link_fix WHERE contactId = :contactId")
+    fun delete(contactId: String)
+}

@@ -99,7 +99,7 @@ class OutboundEngine(
     private sealed interface Step {
         data object Done : Step
         data object Limited : Step
-        class Seal(val path: OutboundPath) : Step
+        class Seal(val path: OutboundPath, val origin: PacketOrigin = PacketOrigin.Initial) : Step
         class Submit(val reservation: Reservation) : Step
     }
 
@@ -357,7 +357,7 @@ class OutboundEngine(
         val item = store.itemByKey(recipient, OutboundKind.Message, messageId.toString()) ?: return@transaction
         if (item.state == OutboundState.Terminal || item.state == OutboundState.Failed) return@transaction
         val reason = when (val found = store.path(item.conversationId)) {
-            is PathResult.Ready -> ErrorCode.RouteUnavailable.takeIf { !pinned(item, found.path) }
+            is PathResult.Ready -> ErrorCode.RouteUnavailable.takeIf { !sameTrust(item, found.path) }
             is PathResult.Unavailable -> found.code.takeIf { found.permanent }
         } ?: return@transaction
         stop(item, reason.name, clock())
@@ -598,14 +598,14 @@ class OutboundEngine(
             }
             if (store.dispatch(item) != Dispatch.Send) continue
             val path = (store.path(item.conversationId) as? PathResult.Ready)?.path ?: continue
-            if (path.recipient != sender || !pinned(item, path)) continue
+            if (path.recipient != sender || !sameTrust(item, path)) continue
             if (item.kind == OutboundKind.Message) {
                 val message = store.message(sender, UUID.fromString(item.key)) ?: continue
                 if (delivered(message)) continue
             }
             // The same sealed bytes under a new packet ID: the recipient deduplicates them.
             store.insertPacket(newPacket(item.id, packet.number + 1, path, packet.envelope, origin, now))
-            val updated = item.copy(
+            val updated = pin(item, path).copy(
                 state = OutboundState.Pending, nextAttemptAtMs = now, updatedAtMs = now,
                 postExpiryCount = item.postExpiryCount + 1, lastPostExpiryAtMs = now,
             )
@@ -823,7 +823,7 @@ class OutboundEngine(
     private suspend fun process(itemId: String, manual: Boolean = false, early: Boolean = false): Step {
         var step = store.transaction { prepare(itemId, manual, early) }
         if (step is Step.Seal) {
-            if (!requeue(itemId, step.path, PacketOrigin.Initial)) return Step.Done
+            if (!requeue(itemId, step.path, step.origin)) return Step.Done
             step = store.transaction { prepare(itemId, manual, early) }
         }
         if (step is Step.Submit) {
@@ -873,8 +873,8 @@ class OutboundEngine(
                 return Step.Done
             }
         }
-        // Never retarget: automatic work stays on the binding it was admitted or reauthorized on.
-        if (!pinned(item, path)) {
+        // Never retarget: automatic work stays with the identity and trust it was admitted for.
+        if (!sameTrust(item, path)) {
             stop(item, ErrorCode.RouteUnavailable.name, now)
             return Step.Done
         }
@@ -884,6 +884,8 @@ class OutboundEngine(
             return Step.Done
         }
         val isRetry = packet.lastSubmittedAtMs != null
+        // The link was replaced while this waited: the same sealed bytes go over the new one.
+        if (!pinned(item, path)) return Step.Seal(path, if (isRetry) PacketOrigin.Rearm else PacketOrigin.Initial)
         if (!manual) {
             if (packet.accepted) {
                 alreadyAccepted(item, now)
@@ -1141,6 +1143,10 @@ class OutboundEngine(
     private fun moveTo(item: OutboundItem, conversationId: UUID) {
         if (item.conversationId != conversationId) store.updateItem(item.copy(conversationId = conversationId))
     }
+
+    /** The same identity under the same relationship, whichever link reaches it now. */
+    private fun sameTrust(item: OutboundItem, path: OutboundPath) =
+        item.recipient == path.recipient && item.relationshipId == path.relationshipId
 
     private fun pinned(item: OutboundItem, path: OutboundPath) = item.recipient == path.recipient &&
         item.relationshipId == path.relationshipId && item.routeId == path.routeId &&

@@ -102,7 +102,7 @@ class PairingCoordinatorTest {
     fun startPairingIdentityOnlyCreatesSessionAndInvitation() {
         val alice = newParty()
         try {
-            val result = alice.coordinator.startPairing(PairingMode.IdentityOnly, null)
+            val result = alice.coordinator.startPairing(PairingMode.IdentityOnly)
             assertTrue(result is PairingResult.Ok)
             val session = (result as PairingResult.Ok).session
             assertEquals(PairingMode.IdentityOnly, session.mode)
@@ -122,25 +122,12 @@ class PairingCoordinatorTest {
     fun startPairingCombinedCreatesInvitation() {
         val alice = newParty()
         try {
-            val result = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val result = alice.coordinator.startPairing(PairingMode.Combined)
             assertTrue(result is PairingResult.Ok)
             val session = (result as PairingResult.Ok).session
             assertEquals(PairingStage.Invitation, session.stage)
             assertNotNull(session.invitationText)
             assertNotNull(session.invitationId)
-        } finally {
-            alice.close()
-        }
-    }
-
-    @Test
-    fun startPairingRouteOnlyCreatesNoE2eeInvitation() {
-        val alice = newParty()
-        try {
-            val result = alice.coordinator.startPairing(PairingMode.RouteOnly, null)
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.Unsupported, (result as PairingResult.Rejected).error.code)
-            assertTrue(alice.coordinator.store.listPending().isEmpty())
         } finally {
             alice.close()
         }
@@ -155,7 +142,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined)
             assertTrue(aliceStart is PairingResult.Ok)
             val aliceSession = (aliceStart as PairingResult.Ok).session
             val export = alice.coordinator.exportPairing(aliceSession.id)
@@ -204,32 +191,6 @@ class PairingCoordinatorTest {
     }
 
     @Test
-    fun importPairingRouteOnlyRejectedUntilReviewedImplementationExists() {
-        val alice = newParty()
-        val bob = newParty()
-        try {
-            val artifact = PairingArtifact.Invitation(
-                exchangeId = UUID.randomUUID(),
-                mode = PairingMode.RouteOnly,
-                displayName = null,
-                e2eeArtifact = null,
-                route = null,
-                sealedEnvelope = "AAAA",
-            )
-            val text = PairingArtifactCodec().encode(artifact)
-            val result = bob.coordinator.importPairing(
-                PairingBytes(text.toByteArray(Charsets.UTF_8)),
-                PairingSource.Camera,
-            )
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.Unsupported, (result as PairingResult.Rejected).error.code)
-            assertTrue(bob.coordinator.store.listPending().isEmpty())
-        } finally {
-            alice.close(); bob.close()
-        }
-    }
-
-    @Test
     fun importPairingSelfPairingRejected() {
         val bob = newParty()
         try {
@@ -270,7 +231,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined)
             val aliceSession = (aliceStart as PairingResult.Ok).session
             val aliceExport = alice.coordinator.exportPairing(aliceSession.id)
             val wrapper = (aliceExport as Admission.Accepted<*>).value as PairingBytes
@@ -303,7 +264,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined)
             assertTrue(aliceStart is PairingResult.Ok)
             val aliceSession = (aliceStart as PairingResult.Ok).session
             val aliceExport = alice.coordinator.exportPairing(aliceSession.id)
@@ -348,7 +309,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined)
             val aliceSession = (aliceStart as PairingResult.Ok).session
             val aliceExport = alice.coordinator.exportPairing(aliceSession.id)
             val wrapper = (aliceExport as Admission.Accepted<*>).value as PairingBytes
@@ -374,7 +335,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined)
             val aliceSession = (aliceStart as PairingResult.Ok).session
             val aliceExport = alice.coordinator.exportPairing(aliceSession.id)
             val wrapper = (aliceExport as Admission.Accepted<*>).value as PairingBytes
@@ -394,7 +355,7 @@ class PairingCoordinatorTest {
     fun cancelPairingCancelsLocally() {
         val alice = newParty()
         try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined)
             val session = (aliceStart as PairingResult.Ok).session
             alice.coordinator.cancelPairing(session.id)
             val stored = alice.coordinator.session(session.id)!!
@@ -410,7 +371,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined)
             val aliceSession = (aliceStart as PairingResult.Ok).session
             val aliceExport = alice.coordinator.exportPairing(aliceSession.id)
             val wrapper = (aliceExport as Admission.Accepted<*>).value as PairingBytes
@@ -442,7 +403,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val start = (alice.coordinator.startPairing(PairingMode.Combined, null) as PairingResult.Ok).session
+            val start = (alice.coordinator.startPairing(PairingMode.Combined) as PairingResult.Ok).session
             val wrapper = (alice.coordinator.exportPairing(start.id) as Admission.Accepted<*>).value as PairingBytes
             val review = (bob.coordinator.importPairing(wrapper, PairingSource.Camera) as PairingResult.Ok).session
             val paired = (bob.coordinator.approvePairing(
@@ -451,21 +412,7 @@ class PairingCoordinatorTest {
             val relationshipId = paired.relationshipId!!
             verifiedContact(bob.chatStore, "contact-1", alice.localIdentityId, relationshipId.toHex())
 
-            for (ownership in RelationshipOwnership.values()) {
-                // Even inconsistent ownership must never authorize route-only revocation.
-                val repair = paired.copy(
-                    id = SessionId(UUID.randomUUID()), mode = PairingMode.RouteOnly, stage = PairingStage.Review,
-                    relationshipOwnership = ownership, approval = null,
-                )
-                bob.coordinator.store.save(repair)
-                bob.coordinator.discardPending(repair.id)
-                assertEquals(PairingStage.Cancelled, bob.coordinator.session(repair.id)!!.stage)
-                assertTrue(bob.e2ee.relationships().any {
-                    it.relationshipId == relationshipId && it.state == RelationshipState.ACTIVE
-                })
-            }
-
-            // Legacy or ambiguous ownership on a non-repair session is also non-revocable.
+            // Ambiguous ownership is not revocable.
             bob.coordinator.store.save(paired.copy(relationshipOwnership = RelationshipOwnership.Unknown))
             bob.coordinator.discardPending(paired.id)
             assertTrue(bob.e2ee.relationships().any {
@@ -481,7 +428,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val start = (alice.coordinator.startPairing(PairingMode.Combined, null) as PairingResult.Ok).session
+            val start = (alice.coordinator.startPairing(PairingMode.Combined) as PairingResult.Ok).session
             val wrapper = (alice.coordinator.exportPairing(start.id) as Admission.Accepted<*>).value as PairingBytes
             val review = (bob.coordinator.importPairing(wrapper, PairingSource.Camera) as PairingResult.Ok).session
             val paired = (bob.coordinator.approvePairing(
@@ -508,7 +455,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val start = (alice.coordinator.startPairing(PairingMode.IdentityOnly, null) as PairingResult.Ok).session
+            val start = (alice.coordinator.startPairing(PairingMode.IdentityOnly) as PairingResult.Ok).session
             val wrapper = (alice.coordinator.exportPairing(start.id) as Admission.Accepted<*>).value as PairingBytes
             verifiedContact(bob.chatStore, "blocked-contact", alice.localIdentityId, blocked = true)
 
@@ -534,24 +481,6 @@ class PairingCoordinatorTest {
     // ========================================================================
     // Route operations and stale-generation rejection
     // ========================================================================
-
-    @Test
-    fun retryPairingRouteOnlyFailsClosed() {
-        val alice = newParty()
-        try {
-            val start = alice.coordinator.startPairing(PairingMode.Combined, null)
-            val session = (start as PairingResult.Ok).session.copy(mode = PairingMode.RouteOnly)
-            alice.coordinator.store.save(session)
-
-            val result = runBlocking { alice.coordinator.retryPairingRoute(session.id) }
-
-            assertTrue(result is PairingResult.Rejected)
-            assertEquals(ErrorCode.Unsupported, (result as PairingResult.Rejected).error.code)
-            assertEquals(Route.Missing, alice.coordinator.session(session.id)!!.route)
-        } finally {
-            alice.close()
-        }
-    }
 
     private fun verifiedContact(
         chatStore: ChatStore,
@@ -591,7 +520,7 @@ class PairingCoordinatorTest {
     fun recoverPendingReturnsValidPendingSession() {
         val alice = newParty()
         try {
-            val start = alice.coordinator.startPairing(PairingMode.IdentityOnly, null)
+            val start = alice.coordinator.startPairing(PairingMode.IdentityOnly)
             val session = (start as PairingResult.Ok).session
             val recovered = alice.coordinator.recoverPending().sessions
             assertEquals(1, recovered.size)
@@ -605,7 +534,7 @@ class PairingCoordinatorTest {
     fun recoverPendingMarksExpiredSessionTerminal() {
         val alice = newParty()
         try {
-            val start = alice.coordinator.startPairing(PairingMode.IdentityOnly, null)
+            val start = alice.coordinator.startPairing(PairingMode.IdentityOnly)
             val session = (start as PairingResult.Ok).session
             // Force expiry against the controllable clock.
             val expired = session.copy(expiresAt = java.time.Instant.ofEpochMilli(alice.clock.nowMillis - 10_000L))
@@ -624,7 +553,7 @@ class PairingCoordinatorTest {
     fun keepIdentityOnlyTransitionsStage() {
         val alice = newParty()
         try {
-            val start = alice.coordinator.startPairing(PairingMode.IdentityOnly, null)
+            val start = alice.coordinator.startPairing(PairingMode.IdentityOnly)
             val session = (start as PairingResult.Ok).session
             alice.coordinator.keepIdentityOnly(session.id)
             val stored = alice.coordinator.session(session.id)!!
@@ -655,7 +584,7 @@ class PairingCoordinatorTest {
         val alice = newParty()
         val bob = newParty()
         try {
-            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined, null)
+            val aliceStart = alice.coordinator.startPairing(PairingMode.Combined)
             val aliceSession = (aliceStart as PairingResult.Ok).session
             val aliceExport = alice.coordinator.exportPairing(aliceSession.id)
             assertTrue(aliceExport is Admission.Accepted)
@@ -747,7 +676,7 @@ class PairingCoordinatorTest {
     fun keyProtectorUnwrapFailureDoesNotEscapeStore() {
         val alice = newParty()
         try {
-            val start = alice.coordinator.startPairing(PairingMode.IdentityOnly, null)
+            val start = alice.coordinator.startPairing(PairingMode.IdentityOnly)
             val session = (start as PairingResult.Ok).session
             val failingProtector = object : KeyProtector {
                 override fun wrap(plaintext: ByteArray, associatedData: ByteArray): ByteArray =

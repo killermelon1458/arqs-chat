@@ -127,6 +127,18 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         }
     }
 
+    /** Calls [finished] once the engine has answered, whatever it said. */
+    fun submitThen(command: Command<Unit>, finished: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                val result = engine.submit(command)
+                if (result is Admission.Rejected) report(result.error)
+            } finally {
+                finished()
+            }
+        }
+    }
+
     /** Read marking is best effort; a refusal is not something the user can act on. */
     fun markShown(conversation: ConversationId, shown: Set<MessageId>, token: ForegroundToken, orders: Set<Long>) {
         viewModelScope.launch { engine.submit(Command.MarkShown(conversation, shown, token, orders)) }
@@ -266,7 +278,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                 forget(old)
             }
         }
-        when (val result = engine.submit(Command.StartPairing(mode, null))) {
+        when (val result = engine.submit(Command.StartPairing(mode))) {
             is Admission.Accepted -> {
                 remember(result.value)
                 navigate(Screen.Pairing(result.value))
@@ -327,6 +339,15 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
             pairings.remove(it)
             forget(it)
             submit(Command.AcknowledgePairing(it))
+        }
+    }
+
+    /** Says so once, unless the screen that shows it is open. */
+    fun linksFixed(fixes: List<LinkFix>) {
+        for (fix in fixes) {
+            if (fix.result != LinkFixResult.Fixed || screen == Screen.FixLink(fix.contact)) continue
+            message = "Link fixed"
+            submit(Command.AcknowledgeLinkFix(fix.contact))
         }
     }
 

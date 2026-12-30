@@ -91,7 +91,7 @@ fun unfinishedText(view: PairingView): String =
 
 /** The time, for what is shown about a limit. */
 @Composable
-private fun rememberNow(): State<Instant> = produceState(Instant.now()) {
+internal fun rememberNow(): State<Instant> = produceState(Instant.now()) {
     while (true) {
         delay(1_000)
         value = Instant.now()

@@ -9,7 +9,6 @@ import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.files.transfer.TransferReason
 import us.voidpoint.arqs.chat.files.transfer.FlowState
 import us.voidpoint.arqs.chat.files.transfer.TransferState as FileState
-import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
 import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
 import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
@@ -316,7 +315,6 @@ internal class EngineViews(
         effectiveLabels(contacts.map { NamedContact(it.id, it.identityId, it.peerName, it.nickname) })
 
     private fun cleanupContacts(): Set<String> = lifecycle.transaction { lifecycle.jobs() }
-        .filter { it.kind != CleanupKind.RepairWindow }
         .mapTo(HashSet()) { it.contactId }
 
     private fun route(contact: ContactEntity, cleanup: Boolean, awaitingRoute: Set<String>): Route {

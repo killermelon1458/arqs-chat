@@ -136,12 +136,4 @@ class PairingQualificationTest {
             assertEquals(PairingStage.Paired, routed.stage)
         }
     }
-
-    @Test
-    fun unknownContactCannotBeRepaired() {
-        TestParty(relay = relay, routeOnly = true).use { carol ->
-            val result = carol.coordinator.startPairing(PairingMode.RouteOnly, UUID.randomUUID().toString())
-            assertEquals(ErrorCode.Invalid, result.rejected().code)
-        }
-    }
 }

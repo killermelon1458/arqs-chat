@@ -14,7 +14,11 @@ import java.util.UUID
 internal class FakeRelay {
     val links = mutableListOf<RouteLink>()
     private val codes = mutableMapOf<String, UUID>()
+    private val made = mutableSetOf<String>()
     private var issued = 0
+
+    /** Every code that was not used runs out. */
+    fun expireCodes() = codes.clear()
 
     /** Lifetime of an issued code, the server's default. */
     var codeExpiresAt: () -> Long? = { System.currentTimeMillis() / 1000 + 600 }
@@ -38,6 +42,7 @@ internal class FakeRelay {
             requestFailure?.let { return TransportResult.Failed(it) }
             val code = "CODE${++issued}"
             codes[code] = endpoint
+            made += code
             return TransportResult.Ok(LinkOffer(code, codeExpiresAt()))
         }
 
@@ -50,7 +55,7 @@ internal class FakeRelay {
                 return TransportResult.Failed(it)
             }
             return link(code, endpoint)?.let { TransportResult.Ok(it) }
-                ?: TransportResult.Failed(TransportFailure.Conflict)
+                ?: TransportResult.Failed(if (code in made) TransportFailure.Conflict else TransportFailure.NotFound)
         }
 
         private fun link(code: String, endpoint: UUID): RouteLink? {

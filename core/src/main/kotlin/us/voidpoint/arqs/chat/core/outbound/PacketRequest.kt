@@ -6,7 +6,7 @@ import us.voidpoint.arqs.chat.core.ports.CarrierPacket
 
 /** Line-based form of the carrier request, persisted so a retry repeats it exactly. */
 internal object PacketRequest {
-    private val HEADERS = linkedMapOf(
+    val HEADERS = linkedMapOf(
         "arqs_envelope" to "v1",
         "arqs_type" to "encrypted.v1",
         "content_type" to "application/octet-stream",
@@ -32,3 +32,9 @@ internal object PacketRequest {
         )
     }
 }
+
+/** A packet for a sealed [envelope] that is not kept in the outbox. */
+fun sealedPacket(from: UUID, to: UUID, ttlSeconds: Int, envelope: ByteArray): CarrierPacket = CarrierPacket(
+    id = UUID.randomUUID(), version = 1, ttlSeconds = ttlSeconds, from = from, to = to,
+    headers = PacketRequest.HEADERS, base64Body = Base64.getEncoder().encodeToString(envelope),
+)

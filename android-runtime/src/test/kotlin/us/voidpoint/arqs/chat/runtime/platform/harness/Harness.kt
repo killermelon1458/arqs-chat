@@ -69,6 +69,8 @@ internal class Network {
     /** The server's packet limit; larger submissions are refused as the real server does. */
     var maxPacketBytes = Long.MAX_VALUE
     val inboxes = HashMap<UUID, MutableList<Delivery>>()
+    /** Packets need a link between the two ends, as on the real server. */
+    var needsLink = false
 }
 
 /** One installation with a real database and E2EE engine, running the composed runtime. */
@@ -123,6 +125,8 @@ internal class Node(
     var listFailure: TransportFailure? = null
     var redeemFailure: TransportFailure? = null
     var redeemRetryAfter: Long? = null
+    /** The next failure hides a redemption that worked. */
+    var redeemCommits = false
     var redeems = 0
     var polls = 0
     var concurrentPolls = 0
@@ -136,6 +140,9 @@ internal class Node(
             submitted += packet
             submitFailure?.let { return TransportResult.Failed(it) }
             if (packet.base64Body.length > network.maxPacketBytes) return TransportResult.Failed(TransportFailure.Oversize)
+            if (network.needsLink && network.links.links.none { setOf(it.from, it.to) == setOf(packet.from, packet.to) }) {
+                return TransportResult.Failed(TransportFailure.Unauthorized)
+            }
             val inbox = synchronized(network) { network.inboxes.getOrPut(packet.to) { mutableListOf() } }
             synchronized(network) { inbox += Delivery(UUID.randomUUID(), packet) }
             whileSubmitting?.invoke()
@@ -151,7 +158,11 @@ internal class Node(
 
         override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
             redeems++
-            redeemFailure?.let { return TransportResult.Failed(it, redeemRetryAfter) }
+            redeemFailure?.let {
+                if (redeemCommits) client.redeemLink(code, endpoint)
+                redeemFailure = it.takeUnless { redeemCommits }
+                return TransportResult.Failed(it, redeemRetryAfter)
+            }
             return client.redeemLink(code, endpoint)
         }
 
@@ -174,9 +185,6 @@ internal class Node(
     }
 
     var runtime: ChatRuntime
-
-    /** Applies to runtimes created after it is set. */
-    var routeOnlyEnabled = false
 
     init {
         chat.inTransaction {
@@ -214,7 +222,7 @@ internal class Node(
                 heap?.let(FileLimits::memoryPayload) ?: FileLimits.DEFAULT_MEMORY_PAYLOAD,
             ),
             responseCapBytes = heap?.let(FileLimits::responseCap) ?: FileLimits.DEFAULT_RESPONSE_CAP,
-        ).also { it.routeOnlyEnabled = routeOnlyEnabled },
+        ),
     )
 
     lateinit var limits: Limits

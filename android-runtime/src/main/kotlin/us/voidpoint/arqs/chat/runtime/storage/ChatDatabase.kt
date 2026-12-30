@@ -28,8 +28,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroupEventEntity::class,
         GroupOutboundEntity::class, GroupMessageEntity::class,
         GroupDeliveryEntity::class,
+        LinkFixEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -49,8 +50,10 @@ abstract class ChatDatabase : RoomDatabase() {
 
     abstract fun groupDao(): GroupDao
 
+    abstract fun linkFixDao(): LinkFixDao
+
     companion object {
-        const val VERSION: Int = 6
+        const val VERSION: Int = 7
         const val DATABASE_NAME: String = "arqs-chat.db"
     }
 }
@@ -194,6 +197,25 @@ val MIGRATION_5_6: Migration = object : Migration(5, 6) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_group_delivery_groupId` ON `group_delivery` " +
                 "(`groupId`)",
+        )
+    }
+}
+
+/** Fix link. Rows of the route repair it replaces, which was never switched on, are removed. */
+val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DELETE FROM `cleanup_task` WHERE `targetKind` = 'life.RepairWindow'")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `link_fix` (`contactId` TEXT NOT NULL, `relationshipId` TEXT " +
+                "NOT NULL, `serverId` INTEGER NOT NULL, `localEndpoint` TEXT NOT NULL, `code` TEXT, " +
+                "`codeExpiresAtMs` INTEGER NOT NULL, `codeClosed` INTEGER NOT NULL, `codeKnown` TEXT NOT " +
+                "NULL, `strangerLinkId` TEXT, `strangerSinceMs` INTEGER NOT NULL, " +
+                "`peerRandom` TEXT, `peerLinkId` TEXT, `peerEndpoint` TEXT, `answered` " +
+                "INTEGER NOT NULL, `entered` TEXT, `enteredKnown` TEXT, `redeemStarted` INTEGER NOT NULL," +
+                " `random` TEXT, `linkId` TEXT, `linkEndpoint` TEXT, `linkOwned` INTEGER NOT NULL, " +
+                "`attempts` INTEGER NOT NULL, `nextAtMs` INTEGER NOT NULL, `deadlineMs` INTEGER NOT NULL," +
+                " `result` TEXT, `settled` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY " +
+                "KEY(`contactId`))",
         )
     }
 }

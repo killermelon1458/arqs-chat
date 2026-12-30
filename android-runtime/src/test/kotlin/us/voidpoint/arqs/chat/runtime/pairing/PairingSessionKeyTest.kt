@@ -57,7 +57,7 @@ class PairingSessionKeyTest {
 
     private fun id(session: PairingSession) = session.id.value.toString()
 
-    private fun startError(): ChatError = alice.coordinator.startPairing(PairingMode.IdentityOnly, null).rejected()
+    private fun startError(): ChatError = alice.coordinator.startPairing(PairingMode.IdentityOnly).rejected()
 
     private val retry = ChatError(ErrorCode.KeyUnavailable, true, NextAction.Retry)
     private val review = ChatError(ErrorCode.KeyUnavailable, false, NextAction.Review)

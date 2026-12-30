@@ -428,6 +428,49 @@ data class CleanupTaskEntity(
     val updatedAtMs: Long,
 )
 
+/**
+ * One contact's use of Fix link. Both roles fit in a row, because both people may make a code and
+ * enter the other's. A finished row stays for a while, so that a repeated check is answered again.
+ */
+@Entity(tableName = "link_fix")
+data class LinkFixEntity(
+    @PrimaryKey val contactId: String,
+    val relationshipId: String,
+    val serverId: Int,
+    val localEndpoint: String,
+    /** The code made here. It stays after a cancel, so that a link made with it is still removed. */
+    val code: String? = null,
+    val codeExpiresAtMs: Long = 0,
+    val codeClosed: Boolean = false,
+    /** Links that existed before the code, separated by commas. */
+    val codeKnown: String = "",
+    /** A link made with the code that has not proved to be the contact's. */
+    val strangerLinkId: String? = null,
+    val strangerSinceMs: Long = 0,
+    /** The contact's challenge. */
+    val peerRandom: String? = null,
+    val peerLinkId: String? = null,
+    val peerEndpoint: String? = null,
+    val answered: Boolean = false,
+    /** The contact's code, entered here, until the check ends. */
+    val entered: String? = null,
+    val enteredKnown: String? = null,
+    val redeemStarted: Boolean = false,
+    val random: String? = null,
+    val linkId: String? = null,
+    val linkEndpoint: String? = null,
+    /** The code made [linkId]; otherwise the server already had it. */
+    val linkOwned: Boolean = false,
+    val attempts: Int = 0,
+    val nextAtMs: Long = 0,
+    val deadlineMs: Long = 0,
+    /** Name of the contract's result, until the user has seen it. */
+    val result: String? = null,
+    /** False from the moment the link became active until the rest was told. */
+    val settled: Boolean = true,
+    val updatedAtMs: Long,
+)
+
 @Entity(tableName = "pairing_session")
 data class PairingSessionEntity(
     @PrimaryKey val id: String,

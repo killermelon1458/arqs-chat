@@ -400,7 +400,37 @@ data class DeliveryProblem(val what: String, val reason: String, val at: Instant
 /** Whether the app's own authenticated connection works. */
 data class OwnConnection(val passed: Boolean, val note: String)
 
-enum class PairingMode { IdentityOnly, Combined, RouteOnly }
+/** How one contact's broken link is being fixed on this device. */
+data class LinkFix(
+    val contact: ContactId,
+    /** The code to give to the contact, while one is open. */
+    val code: String?,
+    val codeExpiresAt: Instant?,
+    /** A link was made and the two apps are checking each other. */
+    val checking: Boolean,
+    /** Until acknowledged or tried again. */
+    val result: LinkFixResult?,
+)
+
+enum class LinkFixResult {
+    Fixed,
+    /** The server does not know the entered code. */
+    WrongCode,
+    /** The entered code ran out or was already used. */
+    CodeUsedUp,
+    /** The entered code was made on this device. */
+    OwnCode,
+    /** The code made here ran out unused. */
+    CodeExpired,
+    /** Somebody else used the code made here. Their link was removed. */
+    UsedByOther,
+    /** The contact's app did not confirm the link, which was removed. */
+    NoAnswer,
+    /** The server could not be reached in time. */
+    NoServer,
+}
+
+enum class PairingMode { IdentityOnly, Combined }
 enum class PairingRole { Initiator, Responder }
 enum class PairingSource { Camera, Paste, File }
 enum class PairingStage { Invitation, Review, Response, IdentityOnly, Paired, Expired, Cancelled }
@@ -451,6 +481,7 @@ data class SendText(
 )
 
 private val NO_PENDING_PAIRINGS: StateFlow<List<SessionId>> = MutableStateFlow(emptyList())
+private val NO_LINK_FIXES: StateFlow<List<LinkFix>> = MutableStateFlow(emptyList())
 
 private val NO_GROUPS: StateFlow<List<GroupView>> = MutableStateFlow(emptyList())
 
@@ -473,6 +504,8 @@ interface ChatEngine {
     val pendingPairings: StateFlow<List<SessionId>> get() = NO_PENDING_PAIRINGS
     /** Pairings that succeeded and have not been announced; see [Command.AcknowledgePairing]. */
     val confirmedPairings: StateFlow<List<SessionId>> get() = NO_PENDING_PAIRINGS
+    /** Links being fixed, and results not yet acknowledged; see [Command.GetLinkCode]. */
+    val linkFixes: StateFlow<List<LinkFix>> get() = NO_LINK_FIXES
     /** The bytes of a stored local picture, or null when it cannot be read. */
     suspend fun avatar(ref: AvatarRef): ByteArray? = null
     suspend fun send(action: SendText): Admission<MessageId>

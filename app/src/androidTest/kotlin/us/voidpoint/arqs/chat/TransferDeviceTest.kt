@@ -222,7 +222,7 @@ class TransferDeviceTest {
             }
             "invite", "respond" -> {
                 val session = if (step == "invite") {
-                    engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok().also {
+                    engine.submit(Command.StartPairing(PairingMode.Combined)).ok().also {
                         outgoing(it)
                         assertEquals(it, engine.importPairing(incoming(), PairingSource.Paste).ok())
                         approve(it)

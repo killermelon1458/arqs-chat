@@ -113,7 +113,6 @@ internal class InMemorySessionKeys : SessionKeySource() {
 internal class TestParty(
     var origin: String = TEST_ORIGIN,
     relay: FakeRelay? = null,
-    private val routeOnly: Boolean = false,
     /** Protects session rows with the KEY-R1 protector over these keys, instead of [protector]. */
     val sessionKeys: InMemorySessionKeys? = null,
     private val e2eeClock: E2eeClock = E2eeClock.system(),
@@ -143,7 +142,7 @@ internal class TestParty(
         sessionKeys?.let { PairingSessionKeyProtector(chatStore, it, protector::unwrap) } ?: protector
 
     fun newCoordinator() =
-        PairingCoordinator(chatStore, e2ee, sessionProtector(), clock, origin, routes, routeOnly)
+        PairingCoordinator(chatStore, e2ee, sessionProtector(), clock, origin, routes)
 
     /** Process restart: reopened database, new engine and coordinator over the same durable state. */
     fun restart() {
@@ -152,7 +151,7 @@ internal class TestParty(
         coordinator = newCoordinator()
     }
 
-    fun start(mode: PairingMode): PairingSession = coordinator.startPairing(mode, null).ok()
+    fun start(mode: PairingMode): PairingSession = coordinator.startPairing(mode).ok()
 
     /** Start and, when this party is enrolled, issue the link offer. */
     fun startRouted(mode: PairingMode = PairingMode.Combined): PairingSession =

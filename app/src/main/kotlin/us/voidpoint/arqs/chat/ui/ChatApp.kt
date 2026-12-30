@@ -70,6 +70,8 @@ private fun Screens(model: AppViewModel) {
     val holder = rememberSaveableStateHolder()
     val confirmed by model.engine.confirmedPairings.collectAsStateWithLifecycle()
     LaunchedEffect(confirmed) { model.pairingSucceeded(confirmed) }
+    val fixes by model.engine.linkFixes.collectAsStateWithLifecycle()
+    LaunchedEffect(fixes) { model.linksFixed(fixes) }
     val screen = model.screen
     BackHandler(enabled = model.stack.size > 1) {
         if (screen is Screen.Pairing) model.closePairing(screen.session) else model.back()
@@ -86,6 +88,7 @@ private fun Screens(model: AppViewModel) {
                 is Screen.Group -> GroupScreen(model, screen)
                 is Screen.GroupDetails -> GroupDetailsScreen(model, screen.id)
                 is Screen.NewGroup -> NewGroupScreen(model, screen.preselected)
+                is Screen.FixLink -> FixLinkScreen(model, screen.contact)
                 is Screen.Pairing -> PairingScreen(model, screen.session)
             }
         }

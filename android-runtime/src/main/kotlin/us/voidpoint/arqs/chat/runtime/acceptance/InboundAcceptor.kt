@@ -7,8 +7,6 @@ import us.voidpoint.arqs.chat.core.inbound.PacketRoute
 import us.voidpoint.arqs.chat.core.inbound.ProfileDecision
 import us.voidpoint.arqs.chat.core.inbound.RetainReason
 import us.voidpoint.arqs.chat.core.inbound.decideProfile
-import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
-import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import us.voidpoint.arqs.chat.core.ports.ChatCodec
 import us.voidpoint.arqs.chat.core.ports.ChatContent
 import us.voidpoint.arqs.chat.core.ports.ChatEvent
@@ -30,7 +28,8 @@ import us.voidpoint.arqs.chat.runtime.lifecycle.SHARED_AVATAR_MAX_INBOUND_BYTES
 import us.voidpoint.arqs.chat.runtime.lifecycle.prepareSharedAvatar
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
-import us.voidpoint.arqs.chat.runtime.pairing.isRoutePayload
+import us.voidpoint.arqs.chat.runtime.links.LinkCheck
+import us.voidpoint.arqs.chat.runtime.links.LinkFixer
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
@@ -128,6 +127,8 @@ class InboundAcceptor(
     private val transfers: ChunkedTransfers? = null,
     /** Group events; without it they have no app effect. */
     private val groups: GroupCoordinator? = null,
+    /** Checks of a new server link; without it they are refused. */
+    private val fixes: LinkFixer? = null,
     /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
     private val onPeerTraffic: (relationshipId: String) -> Unit = {},
 ) : InboundAcceptance {
@@ -352,17 +353,41 @@ class InboundAcceptor(
                 val message = opened.verifiedMessage!!
                 acceptVerified(message, route, hex(envelope)) {
                     hold(envelope, route, message.relationshipId.toHex())
-                }
+                }.also { if (it == rejected()) fixes?.packetRefused(route.from, message.senderIdentityId.toHex()) }
             }
             OpenResult.Status.PAIRING_DEFERRED -> takeCustody(envelope, route, opened, reclassify)
             // The engine refuses custody here, before admission is attempted: LIMIT_EXCEEDED for a full
             // quota; UNKNOWN_PEER for an unusable clock, an expired entry or an ended invitation.
             OpenResult.Status.PERMANENT_REJECT -> when (opened.category) {
                 ErrorCategory.LIMIT_EXCEEDED, ErrorCategory.UNKNOWN_PEER -> refuseCustody(envelope)
-                else -> rejected()
+                else -> rejected().also { fixes?.packetRefused(route.from, sender = null) }
             }
             OpenResult.Status.TRANSIENT -> retain()
             OpenResult.Status.IDENTITY_UNAVAILABLE -> lose()
+        }
+    }
+
+    /** A check of a new link is a matter between the two apps: no message, and never held for later. */
+    private fun acceptLinkCheck(message: VerifiedMessage, route: PacketRoute?, digest: String): InboundDisposition {
+        val check = LinkCheck.decode(message.payload())
+        if (fixes == null || check == null || route == null) return rejected()
+        val result = e2ee.acceptVerified(message) { _, verified ->
+            if (!fixes.receive(check, verified.senderIdentityId.toHex(), verified.relationshipId.toHex(), route)) {
+                throw PermanentRejectException()
+            }
+            held.accepted(digest)
+        }
+        return when (result.outcome) {
+            ReceiveOutcome.ACCEPTED, ReceiveOutcome.DUPLICATE -> {
+                settle(digest)
+                InboundDisposition.Release(
+                    if (result.outcome == ReceiveOutcome.ACCEPTED) AckReason.Committed else AckReason.Duplicate,
+                )
+            }
+            ReceiveOutcome.PERMANENT_REJECT -> rejected()
+            ReceiveOutcome.IDENTITY_UNAVAILABLE -> lose()
+            ReceiveOutcome.TRANSIENT, ReceiveOutcome.PAIRING_DEFERRED ->
+                if (result.failureCause is PermanentRejectException) rejected() else retain()
         }
     }
 
@@ -373,9 +398,7 @@ class InboundAcceptor(
         digest: String,
         hold: (() -> InboundDisposition)?,
     ): InboundDisposition {
-        // A route offer or response belongs to pairing. Over the carrier it is refused before the
-        // engine records anything, so the same bytes can still be imported.
-        if (isRoutePayload(message.payload())) return rejected()
+        if (LinkCheck.marks(message.payload())) return acceptLinkCheck(message, route, digest)
         // A transfer frame is never kept: from a sender that may not send it now, it is dropped and
         // the receiver asks again for what it lacks.
         val frame = FileFrame.decodeTransfer(message.payload())
@@ -618,23 +641,11 @@ class InboundAcceptor(
             return Admission.Refused(ContactNotAuthorizedException())
         }
         val failure = routeFailure(contact, route) ?: return Admission.Authorized(contact)
-        // The peer may use a repaired route before this side has imported its response. Such a
-        // packet waits on the server while the repair window is open.
-        if (failure is PermanentRejectException && repairWindowOpen(contact, route)) {
+        // The peer may use a new link just before this side has made it active. Such a packet waits on the server.
+        if (failure !is RouteUnavailableException && route != null && fixes?.expects(contact.id, route) == true) {
             return Admission.Refused(RouteUnavailableException())
         }
         return Admission.Refused(failure)
-    }
-
-    /** Only packets addressed to the endpoint of an outstanding repair offer are kept. */
-    private fun repairWindowOpen(contact: ContactEntity, route: PacketRoute?): Boolean {
-        if (route == null) return false
-        val prefix = CleanupJob.storageId(CleanupKind.RepairWindow, contact.id, "")
-        val now = nowMs()
-        return store.transportDao().dueCleanup(Long.MAX_VALUE, Int.MAX_VALUE).any {
-            it.id.startsWith(prefix) && it.targetId.substringAfter('|') == route.to.toString() &&
-                (it.nextAttemptAtMs ?: 0) > now
-        }
     }
 
     /**

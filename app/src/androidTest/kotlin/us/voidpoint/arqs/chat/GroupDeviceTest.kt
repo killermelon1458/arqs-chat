@@ -234,7 +234,7 @@ class GroupDeviceTest {
             "codes" -> {
                 var before = android.os.SystemClock.elapsedRealtime()
                 fun took(): Long = android.os.SystemClock.elapsedRealtime().let { now -> (now - before).also { before = now } }
-                val session = engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
+                val session = engine.submit(Command.StartPairing(PairingMode.Combined)).ok()
                 val text = engine.exportPairing(session).ok().copyBytes().toString(Charsets.UTF_8)
                 val made = took()
                 engine.submit(Command.CancelPairing(session)).ok()
@@ -259,7 +259,7 @@ class GroupDeviceTest {
                 context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 delay(3_000)
                 val session = if (step == "inviteThenSleep") {
-                    engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok().also {
+                    engine.submit(Command.StartPairing(PairingMode.Combined)).ok().also {
                         outgoing(it)
                         check(engine.importPairing(incoming(), PairingSource.Paste).ok() == it)
                     }
@@ -281,7 +281,7 @@ class GroupDeviceTest {
             "invite", "respond" -> {
                 val before = contacts().keys
                 val session = if (step == "invite") {
-                    engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok().also {
+                    engine.submit(Command.StartPairing(PairingMode.Combined)).ok().also {
                         outgoing(it)
                         check(engine.importPairing(incoming(), PairingSource.Paste).ok() == it)
                         approve(it)

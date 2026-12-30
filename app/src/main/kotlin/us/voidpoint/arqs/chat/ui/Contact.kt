@@ -13,13 +13,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.ui.logic.Screen
 import us.voidpoint.arqs.chat.ui.logic.errorText
 import us.voidpoint.arqs.chat.ui.logic.groupsEndedWith
 import us.voidpoint.arqs.chat.ui.logic.nameProblem
 import us.voidpoint.arqs.chat.ui.logic.routeDescription
-
-/** Route-only repair stays hidden until its separate security qualification (PAIR R5) passes. */
-const val ROUTE_REPAIR_AVAILABLE = false
 
 private enum class Ask { Disconnect, Block, Remove, History }
 
@@ -109,17 +107,12 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
     if (contact.route == Route.CleanupPending) {
         WideOutlinedButton("Retry server cleanup") { model.submit(Command.RetryCleanup(contact.id)) }
     }
-    if (ROUTE_REPAIR_AVAILABLE && contact.route != Route.Active) {
-        WideButton("Repair link") {
-            model.submit(Command.RepairRoute(contact.id)) { model.navigate(us.voidpoint.arqs.chat.ui.logic.Screen.Pairing(it)) }
-        }
-    } else if (contact.route == Route.Unavailable) {
-        Note(
-            "The server stopped listing this link. It resumes by itself if the same link returns, and " +
-                "waiting messages are then sent. To give up, disconnect and pair again with New contact.",
-        )
-    } else if (contact.route != Route.Active) {
-        Note("To restore a connection, pair with this person again with New contact.")
+    if (contact.trust != Trust.Verified) {
+        Note("To write to this person again, pair with them again with New contact.")
+    } else if (!contact.blocked) {
+        val fix = { model.navigate(Screen.FixLink(contact.id)) }
+        if (contact.route == Route.Active) WideOutlinedButton("Fix link", onClick = fix) else WideButton("Fix link", onClick = fix)
+        Note("If messages no longer arrive, Fix link connects you again without a new pairing.")
     }
     if (contact.route == Route.Active || contact.route == Route.Pending || contact.route == Route.Unavailable) {
         WideOutlinedButton("Disconnect") { ask = Ask.Disconnect }

@@ -21,7 +21,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -154,6 +156,15 @@ class RoomChatEngine(
      * need to be running for it; see [setFinishingPairing].
      */
     val finishingPairing: StateFlow<Long?> = finishingState.asStateFlow()
+    private val fixingState = MutableStateFlow<Long?>(null)
+
+    /** The same for a link that is being fixed: while a code is open here or a check is running. */
+    val fixingLink: StateFlow<Long?> = fixingState.asStateFlow()
+
+    /** The later of the two. */
+    val unfinished: StateFlow<Long?> = combine(finishingState, fixingState) { pairing, link ->
+        listOfNotNull(pairing, link).maxOrNull()
+    }.stateIn(scope, SharingStarted.Eagerly, null)
     /** Files being copied into app storage before they can be offered. */
     private val preparing = MutableStateFlow(0)
     private val activityState = MutableStateFlow(TransferActivity())
@@ -181,6 +192,8 @@ class RoomChatEngine(
     override val diagnostics: StateFlow<Diagnostics> = diagnosticsState.asStateFlow()
     override val pendingPairings: StateFlow<List<SessionId>> = pendingState.asStateFlow()
     override val confirmedPairings: StateFlow<List<SessionId>> = confirmedState.asStateFlow()
+    private val fixState = MutableStateFlow<List<LinkFix>>(emptyList())
+    override val linkFixes: StateFlow<List<LinkFix>> = fixState.asStateFlow()
     private val groupState = MutableStateFlow<List<GroupView>>(emptyList())
     override val groups: StateFlow<List<GroupView>> = groupState.asStateFlow()
     override val groupsAvailable: Boolean get() = deps.groups
@@ -211,6 +224,7 @@ class RoomChatEngine(
             runtime.health.onChange = { health.update { it + 1 } }
             launch { health.collect { isolated { refresh() } } }
             launch { chat.changes("pairing_session").conflate().collect { isolated { refreshPairings() } } }
+            launch { chat.changes("link_fix").conflate().collect { isolated { refreshFixes() } } }
             launch { chat.changes("quarantine").conflate().collect { isolated { refreshLosses() } } }
             launch { retryEnrollmentWhileUnconnected() }
             launch { lookForMissedWifi() }
@@ -323,7 +337,7 @@ class RoomChatEngine(
     }
 
     /**
-     * Keeps polling and sending while an approved pairing is being finished, whatever the delivery
+     * Keeps polling and sending while an approved pairing or a fixed link is being finished, whatever the delivery
      * setting. The caller must hold a foreground service for as long as this is on.
      */
     fun setFinishingPairing(active: Boolean) {
@@ -757,8 +771,14 @@ class RoomChatEngine(
                 runtime.lifecycle.setNickname(command.contact.value.toString(), command.name)
             is Command.SetMute -> runtime.lifecycle.setMuted(command.contact.value.toString(), command.muted)
                 .also { runtime.notifications.publish() }
-            is Command.Disconnect -> runtime.lifecycle.disconnect(command.contact.value.toString()).also { kick() }
-            is Command.RepairRoute -> rejected(ErrorCode.Unsupported)
+            is Command.Disconnect -> {
+                runtime.fixes.cancel(command.contact.value.toString())
+                runtime.lifecycle.disconnect(command.contact.value.toString()).also { kick() }
+            }
+            is Command.GetLinkCode -> runtime.fixes.getCode(command.contact.value.toString())
+            is Command.EnterLinkCode -> runtime.fixes.enterCode(command.contact.value.toString(), command.code)
+            is Command.CancelLinkFix -> runtime.fixes.cancel(command.contact.value.toString())
+            is Command.AcknowledgeLinkFix -> runtime.fixes.acknowledge(command.contact.value.toString())
             is Command.SetBlocked ->
                 endingContact(command.contact.value.toString(), command.blocked) {
                     runtime.lifecycle.setBlocked(command.contact.value.toString(), command.blocked)
@@ -1189,8 +1209,7 @@ class RoomChatEngine(
     // Pairing
 
     private suspend fun startPairing(command: Command.StartPairing): Admission<SessionId> {
-        if (command.mode == PairingMode.RouteOnly) return rejected(ErrorCode.Unsupported)
-        val session = when (val result = runtime.pairing().startPairing(command.mode, null)) {
+        val session = when (val result = runtime.pairing().startPairing(command.mode)) {
             is PairingResult.Ok -> result.session
             is PairingResult.Rejected -> return Admission.Rejected(result.error)
         }
@@ -1321,6 +1340,21 @@ class RoomChatEngine(
 
     override suspend fun checkOwnConnection(): OwnConnection =
         runtime.checkConnection().let { (passed, note) -> OwnConnection(passed, note) }
+
+    private fun refreshFixes() {
+        val rows = chat.linkFixDao().all()
+        fixingState.value = rows.mapNotNull(runtime.fixes::openUntil).maxOrNull()
+        fixState.value = rows.mapNotNull { row ->
+            val open = row.code != null && !row.codeClosed && row.strangerLinkId == null
+            val checking = row.entered != null || row.peerLinkId != null && !row.answered
+            val result = row.result?.let { name -> LinkFixResult.entries.find { it.name == name } }
+            if (!open && !checking && result == null) return@mapNotNull null
+            LinkFix(
+                ContactId(UUID.fromString(row.contactId)), row.code.takeIf { open },
+                Instant.ofEpochMilli(row.codeExpiresAtMs).takeIf { open }, checking, result,
+            )
+        }
+    }
 
     private fun refreshPairings() {
         val all = sessions()
