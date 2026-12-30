@@ -240,24 +240,38 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     fun pairingState(id: SessionId) = pairings.getOrPut(id) { PairingUiState() }
 
+    /** True while an invitation is being made, which can take some seconds. */
+    var startingPairing by mutableStateOf(false)
+        private set
+
     fun startPairing(mode: PairingMode) {
+        if (startingPairing) return
+        startingPairing = true
         viewModelScope.launch {
-            // Only one invitation is left outstanding by this UI.
-            (openPairings + engine.pendingPairings.value).distinct().forEach { old ->
-                val view = (engine.pairing(old).first { it !is Load.Loading } as? Load.Data)?.value
-                if (view != null && outstandingInvitation(view) &&
-                    engine.submit(Command.CancelPairing(old)) is Admission.Accepted
-                ) {
-                    forget(old)
-                }
+            try {
+                makeInvitation(mode)
+            } finally {
+                startingPairing = false
             }
-            when (val result = engine.submit(Command.StartPairing(mode, null))) {
-                is Admission.Accepted -> {
-                    remember(result.value)
-                    navigate(Screen.Pairing(result.value))
-                }
-                is Admission.Rejected -> report(result.error)
+        }
+    }
+
+    private suspend fun makeInvitation(mode: PairingMode) {
+        // Only one invitation is left outstanding by this UI.
+        (openPairings + engine.pendingPairings.value).distinct().forEach { old ->
+            val view = (engine.pairing(old).first { it !is Load.Loading } as? Load.Data)?.value
+            if (view != null && outstandingInvitation(view) &&
+                engine.submit(Command.CancelPairing(old)) is Admission.Accepted
+            ) {
+                forget(old)
             }
+        }
+        when (val result = engine.submit(Command.StartPairing(mode, null))) {
+            is Admission.Accepted -> {
+                remember(result.value)
+                navigate(Screen.Pairing(result.value))
+            }
+            is Admission.Rejected -> report(result.error)
         }
     }
 

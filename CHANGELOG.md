@@ -2,6 +2,14 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.27.1 (2026-12-30)
+
+Test build with group chats on (`-Pgroups`).
+
+- The pairing code is whole on screen, also on a tablet on its side; the text about it is now below it.
+- A message no longer covers the buttons of the chat list.
+- "Show invitation" shows that it is working.
+
 ## 0.27.0 (2026-12-29, `02b2a2b`)
 
 Test build with group chats on (`-Pgroups`). From the owner's live test of 0.26.0.

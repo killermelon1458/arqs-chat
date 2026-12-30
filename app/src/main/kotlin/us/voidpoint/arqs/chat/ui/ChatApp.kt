@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.Playback
 import us.voidpoint.arqs.chat.contract.IdentityStatus
@@ -52,7 +53,9 @@ fun ChatApp(model: AppViewModel) {
                 model.message?.let {
                     NoticeBar(
                         it, { model.message = null; model.opens = null },
-                        Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding().imePadding(),
+                        Modifier.align(androidx.compose.ui.Alignment.BottomCenter).navigationBarsPadding().imePadding()
+                            // Above the buttons of the chat list.
+                            .padding(bottom = if (model.screen == Screen.Conversations) 80.dp else 0.dp),
                         open = model.opens?.takeIf { (text, _) -> text == it }?.second,
                     )
                 }

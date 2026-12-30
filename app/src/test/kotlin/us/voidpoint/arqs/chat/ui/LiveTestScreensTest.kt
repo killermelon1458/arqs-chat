@@ -25,6 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.fake.DemoEngine
 import us.voidpoint.arqs.chat.ui.logic.*
 
 /** What the owner's live test of 0.26.0 asked for. */
@@ -115,6 +116,20 @@ class LiveTestScreensTest {
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeBy(100)
         compose.onNodeWithText(linksLeftText(2)).assertExists()
+    }
+
+    // 2. The pairing code
+
+    @Config(qualifiers = "w1280dp-h750dp-land-xhdpi")
+    @Test fun theWholeCodeIsOnTheScreenOfATabletOnItsSide() {
+        val model = AppViewModel(DemoEngine())
+        compose.setContent { (model.screen as? Screen.Pairing)?.let { PairingScreen(model, it.session) } }
+        compose.runOnUiThread { model.startPairing(PairingMode.Combined) }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("pairing-qr").fetchSemanticsNodes().isNotEmpty() }
+        val code = compose.onNodeWithTag("pairing-qr").getUnclippedBoundsInRoot()
+        val screen = compose.onRoot().getBoundsInRoot()
+        assertTrue("$code in $screen", code.bottom <= screen.bottom)
+        assertTrue("and large", code.bottom - code.top > screen.bottom * 0.7f)
     }
 
     // 4. Search

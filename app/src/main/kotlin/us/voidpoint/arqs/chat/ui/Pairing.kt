@@ -51,7 +51,8 @@ fun NewChatScreen(model: AppViewModel) {
         ) {
             ConnectionNotice(model)
             Text("Pair with someone to start a chat. One person shows an invitation and the other scans it.")
-            WideButton("Show invitation") { model.startPairing(PairingMode.Combined) }
+            WideButton("Show invitation", enabled = !model.startingPairing) { model.startPairing(PairingMode.Combined) }
+            if (model.startingPairing) LinearProgressIndicator(Modifier.fillMaxWidth())
             WideButton("Scan invitation", onClick = input.scan)
             WideOutlinedButton("Paste pairing data", onClick = input.paste)
             WideOutlinedButton("Import pairing file", onClick = input.file)
@@ -124,9 +125,10 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
     when (panel(view, state.dismissedReview == view.review && view.review != null, state.responseClosed)) {
         PairingPanel.Invitation -> {
             Heading("Step 1 of 2 · Invitation")
-            Text("Let the other person scan this code, then scan their response.")
-            view.expiresAt?.let { Expiry(it) }
-            Artifact(model, view, state, response = false)
+            Artifact(model, view, state, response = false) {
+                Text("Let the other person scan this code, then scan their response.")
+                view.expiresAt?.let { Expiry(it) }
+            }
             WideButton("Scan response", onClick = input.scan)
             WideOutlinedButton("Paste response", onClick = input.paste)
             WideOutlinedButton("Import response file", onClick = input.file)
@@ -151,12 +153,13 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
         }
         PairingPanel.ResponseQr -> {
             Heading("Step 2 of 2 · Response")
-            Text("Show this response to the person who invited you. They must scan and approve it.")
-            if (view.awaitingPeer) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("Waiting for the other device. This closes when it answers; you can also leave.")
+            Artifact(model, view, state, response = true) {
+                Text("Show this response to the person who invited you. They must scan and approve it.")
+                if (view.awaitingPeer) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Waiting for the other device. This closes when it answers; you can also leave.")
+                }
             }
-            Artifact(model, view, state, response = true)
             WideButton(if (view.awaitingPeer) "Close (finishes in the background)" else "Done") {
                 state.responseClosed = true
             }
@@ -202,9 +205,11 @@ private fun Expiry(at: Instant) {
     Note("Expires at " + timeLabel(at, Instant.now(), ZoneId.systemDefault()) + " (ten minutes after creation).")
 }
 
-/** The QR plus copy and file export of the identical bytes. */
+/** The QR, then what to do with it in [below], then copy and file export of the identical bytes. */
 @Composable
-private fun Artifact(model: AppViewModel, view: PairingView, state: PairingUiState, response: Boolean) {
+private fun Artifact(
+    model: AppViewModel, view: PairingView, state: PairingUiState, response: Boolean, below: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(view.id, response) { if (state.exported == null) model.export(view.id) }
@@ -224,6 +229,7 @@ private fun Artifact(model: AppViewModel, view: PairingView, state: PairingUiSta
         exported != null -> {
             val text = remember(exported) { exported.copyBytes().toString(Charsets.UTF_8) }
             PairingCode(text, if (response) "Response QR code" else "Invitation QR code")
+            below()
             Note("This is short-lived private routing data. Share it only with the intended person.")
             WideOutlinedButton("Copy pairing data") { copyText(context, "ARQS Chat pairing", text, sensitive = true) }
             WideOutlinedButton("Save as file") { save.launch("arqs-chat-pairing.txt") }
@@ -274,8 +280,8 @@ private fun PairingCode(text: String, description: String) {
             value = (value + 1) % shown.size
         }
     }
-    // As wide as the page, but never higher than the screen.
-    val side = (LocalConfiguration.current.screenHeightDp * 0.75f).dp
+    // As wide as the page, but whole on screen below the title and heading, also on a tablet on its side.
+    val side = (LocalConfiguration.current.screenHeightDp - 160).coerceAtLeast(240).dp
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Image(
             shown[current % shown.size]!!, description,
