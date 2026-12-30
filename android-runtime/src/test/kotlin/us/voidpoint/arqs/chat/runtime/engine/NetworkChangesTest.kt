@@ -12,6 +12,17 @@ class NetworkChangesTest {
         assertEquals(0, reports)
     }
 
+    @Test fun gettingBackOntoTheNetworkCountsAndBeingKeptOffDoesNot() {
+        val changes = changes()
+        changes.blocked(false)
+        changes.blocked(true)
+        changes.blocked(true)
+        assertEquals(0, reports)
+        changes.blocked(false)
+        changes.blocked(false)
+        assertEquals(1, reports)
+    }
+
     /** Android may not yet answer for the new network when it is only announced. */
     @Test fun aNewNetworkIsReportedAgainOnceItIsKnownWhatItIs() {
         val changes = changes()

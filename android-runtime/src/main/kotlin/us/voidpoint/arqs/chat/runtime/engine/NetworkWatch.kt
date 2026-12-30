@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities
  */
 internal class NetworkChanges<N : Any>(private var current: N?, private var metered: Boolean?, private val changed: () -> Unit) {
     private var arriving = false
+    private var blocked = false
 
     fun available(network: N) {
         if (network == current) return
@@ -29,6 +30,16 @@ internal class NetworkChanges<N : Any>(private var current: N?, private var mete
         if (report) changed()
     }
 
+    /**
+     * Android keeps the app off the network, for example in the background with Battery Saver on, and
+     * lets it back when it is opened. What was tried in between has failed, and old connections are dead.
+     */
+    fun blocked(now: Boolean) {
+        val before = blocked
+        blocked = now
+        if (before && !now) changed()
+    }
+
     fun lost(network: N) {
         if (network == current) current = null
     }
@@ -37,7 +48,8 @@ internal class NetworkChanges<N : Any>(private var current: N?, private var mete
 private fun NetworkCapabilities.mobile() = !hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 
 /**
- * Reports every change of the default network, a VPN turning on or off included. The first network
+ * Reports every change of the default network, a VPN turning on or off included, and the end of a
+ * time in which Android kept the app off it. The first network
  * seen at registration is not a change.
  */
 internal fun watchDefaultNetwork(context: Context, changed: () -> Unit) {
@@ -49,6 +61,9 @@ internal fun watchDefaultNetwork(context: Context, changed: () -> Unit) {
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
             changes.capabilities(capabilities.mobile())
+
+        // Android 10 and later only.
+        override fun onBlockedStatusChanged(network: Network, blocked: Boolean) = changes.blocked(blocked)
 
         override fun onLost(network: Network) = changes.lost(network)
     })
