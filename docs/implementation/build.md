@@ -85,6 +85,8 @@ Serialize this substantial Gradle run with PAIR builds. Record actual observed r
 
 Off unless `-Pgroups` is given (`BuildConfig.GROUPS`), until their security review passes. A test build with them: `./gradlew -Pgroups -ParqsMaven="$CHAT_MAVEN" :app:assembleDebug`. `GroupDeviceTest` needs that build; it does nothing without `-e groupStep`.
 
+[Reactions](REACTIONS_DESIGN.md) have a switch of their own, `-Preactions`.
+
 ## Device smoke test
 
 Owner authorization and the permitted device actions are in the current coordination assignment. Debug and test APKs are signed with the development key described below. Build with `:android-runtime:assembleDebugAndroidTest`, name the serial on every `adb` call, install with `--user 0`, then run:

@@ -62,9 +62,6 @@ class ReactionsTest {
             if (outgoing) assertTrue(badge.left < text.left + 4.dp && badge.right < text.right)
             else assertTrue(badge.right > text.right - 4.dp && badge.left > text.left)
         }
-        val root = compose.onRoot().captureToImage()
-        assertTrue(root.width > 0)
-        System.getProperty("java.io.tmpdir")
         val view = compose.activity.window.decorView
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         compose.runOnUiThread { view.draw(Canvas(bitmap)) }
