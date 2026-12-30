@@ -99,6 +99,9 @@ class GroupDeviceTest {
         }
     }
 
+    private fun shell(command: String) = android.os.ParcelFileDescriptor
+        .AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+
     private fun sha256(file: File): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
@@ -232,6 +235,9 @@ class GroupDeviceTest {
                 val session = engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok()
                 val text = engine.exportPairing(session).ok().copyBytes().toString(Charsets.UTF_8)
                 engine.submit(Command.CancelPairing(session)).ok()
+                val whole = us.voidpoint.arqs.chat.ui.logic.pairingCode(text)!!
+                check(us.voidpoint.arqs.chat.ui.reads(us.voidpoint.arqs.chat.ui.singlePairingImage(whole)!!, whole)) { "unreadable" }
+                report("single=${whole.length} modules=${us.voidpoint.arqs.chat.ui.pairingQr(whole, 1)!!.width - 8}")
                 val codes = pairingCodes(text)!!
                 val reader = PairingCodeReader()
                 check(codes.mapNotNull(reader::add).single() == text) { "the codes give another text" }
@@ -242,6 +248,30 @@ class GroupDeviceTest {
                     )
                     delay(16_000)
                 }
+            }
+            // Approved on screen, then the screen goes off at once: does the pairing still finish?
+            "inviteThenSleep", "respondThenSleep" -> {
+                context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                delay(3_000)
+                val session = if (step == "inviteThenSleep") {
+                    engine.submit(Command.StartPairing(PairingMode.Combined, null)).ok().also {
+                        outgoing(it)
+                        check(engine.importPairing(incoming(), PairingSource.Paste).ok() == it)
+                    }
+                } else engine.importPairing(incoming(), PairingSource.Paste).ok()
+                approve(session)
+                if (step == "respondThenSleep") outgoing(session)
+                CoroutineScope(Dispatchers.IO).launch { engine.submit(Command.RetryPairingRoute(session)) }
+                delay(1_000)
+                val started = System.nanoTime()
+                shell("input keyevent KEYCODE_SLEEP")
+                val power = context.getSystemService(android.os.PowerManager::class.java)
+                await("the pairing finished", arguments.getString("limit")?.toInt() ?: 120) {
+                    ((engine.pairing(session).first { it !is Load.Loading } as? Load.Data)?.value?.peerConfirmed == true)
+                        .takeIf { it }
+                }
+                report("finished with the screen ${if (power.isInteractive) "ON" else "off"} after ${(System.nanoTime() - started) / 1_000_000}ms")
+                delay(25_000) // the other side still needs what leaves last
             }
             "invite", "respond" -> {
                 val before = contacts().keys
