@@ -44,6 +44,9 @@ class InboundDispatcher(
     /** Smallest batch size that has failed for size, time or memory and not yet been retried. */
     private var failedBatch: Int? = null
 
+    /** How often in a row a single delivery could not be read. */
+    private var unreadable = 0
+
     suspend fun pollOnce(waitSeconds: Int): PollReport {
         if (identityLost || acceptance.identityLost()) return PollReport.IdentityLost
         val requested = batch
@@ -63,11 +66,14 @@ class InboundDispatcher(
                 // The adapter reports a timeout as Temporary, an over-cap response as Oversize and one
                 // it cannot decode as Invalid. A smaller batch may stop short of what caused it.
                 if (result.kind in SHRINKING) shrink(requested)
-                val stuck = limit == 1 && result.kind in UNREADABLE
+                // Once may be a passing fault of the server; the same again is not.
+                unreadable = if (limit == 1 && result.kind in UNREADABLE) unreadable + 1 else 0
+                val stuck = unreadable >= STUCK_AFTER
                 return PollReport.PollFailed(result.kind, result.retryAfterSeconds, stuck)
             }
             is TransportResult.Ok -> result.value.take(requested)
         }
+        unreadable = 0
         val reports = acknowledge(deliveries) ?: return PollReport.IdentityLost
         adapt(requested, reports)
         return PollReport.Processed(reports)
@@ -151,6 +157,7 @@ class InboundDispatcher(
 
     private companion object {
         const val ACKS_IN_FLIGHT = 4
+        const val STUCK_AFTER = 3
         val UNREADABLE = setOf(TransportFailure.Oversize, TransportFailure.Invalid)
         val SHRINKING = UNREADABLE + setOf(TransportFailure.Temporary, TransportFailure.Uncertain)
     }

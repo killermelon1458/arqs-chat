@@ -64,8 +64,22 @@ class GroupDeviceTest {
 
     private fun group(): GroupView? = engine.groups.value.singleOrNull { it.title == groupName }
 
-    private suspend fun history(id: ConversationId): List<Message> =
-        (engine.history(id, HistoryWindow(null, 100)).first { it !is Load.Loading } as Load.Data).value.messages
+    private suspend fun page(id: ConversationId, before: Long?, count: Int): MessagePage =
+        (engine.history(id, HistoryWindow(before, count)).first { it !is Load.Loading } as Load.Data).value
+
+    private suspend fun history(id: ConversationId): List<Message> = page(id, null, 100).messages
+
+    /** Files called [name], however many messages came after them, the newest first. */
+    private suspend fun named(id: ConversationId, name: String): List<Message> {
+        val found = mutableListOf<Message>()
+        var before: Long? = null
+        do {
+            val page = page(id, before, 100)
+            found += page.messages.filter { it.attachment?.name == name }
+            before = page.nextBeforeOrder
+        } while (before != null)
+        return found.sortedByDescending { it.order }
+    }
 
     private suspend fun state(): String = buildString {
         val group = group()
@@ -153,7 +167,7 @@ class GroupDeviceTest {
         var n = 0
         while (true) {
             report("text $label ${ping(to, "$label ${++n}") ?: "none"}ms")
-            delay(8_000)
+            delay(15_000)
         }
     }
 
@@ -176,8 +190,9 @@ class GroupDeviceTest {
         var reported = -1
         val started = System.nanoTime()
         var moving = 0L
+        val order = await("$name in the chat") { named(to, name).firstOrNull { it.direction == direction } }.order
         await("end of $name", arguments.getString("limit")?.toInt() ?: 1500) {
-            val message = history(to).last { it.direction == direction && it.attachment?.name == name }
+            val message = page(to, order + 1, 1).messages.single()
             val transfer = message.attachment!!.transfer
             val part = ((transfer?.fraction ?: 1f) * 100).toInt()
             if (moving == 0L && part > 0) moving = System.nanoTime()
@@ -448,7 +463,7 @@ class GroupDeviceTest {
                 memory.cancel()
                 reportMemory()
                 if (direction == Direction.Incoming) {
-                    val id = history(to).last { it.direction == direction && it.attachment?.name == name }.id
+                    val id = named(to, name).first { it.direction == direction }.id
                     val file = engine.file(to, id, direction)!!
                     report("size=${file.length()} sha256=${sha256(file)}")
                 }
@@ -457,9 +472,9 @@ class GroupDeviceTest {
             // Removes the test file and its message, to free the space.
             "drop" -> {
                 val to = await("contact") { contacts()[peers.single()] }.conversation
-                val named = history(to).filter { it.attachment?.name == arguments.getString("file") }
-                named.forEach { engine.submit(Command.ConfirmDelete(to, it.id, it.order)).ok() }
-                report("dropped ${named.size}")
+                val files = named(to, arguments.getString("file")!!)
+                files.forEach { engine.submit(Command.ConfirmDelete(to, it.id, it.order)).ok() }
+                report("dropped ${files.size}")
                 delay(3_000)
             }
             "limits" -> {

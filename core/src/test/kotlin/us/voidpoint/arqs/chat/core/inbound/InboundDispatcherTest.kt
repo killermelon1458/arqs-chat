@@ -289,6 +289,18 @@ class InboundDispatcherTest {
     }
 
     @Test
+    fun onlyARepeatedFailureToReadOneDeliveryIsCalledStuck() {
+        val transport = FakeTransport(listOf(delivery()))
+        val dispatcher = InboundDispatcher(transport, release, InboundLimits(initialBatch = 1))
+        fun stuck() = (await { dispatcher.pollOnce(0) } as PollReport.PollFailed).stuck
+
+        transport.unreadable = transport.deliveries[0].id
+        assertEquals(listOf(false, false, true), List(3) { stuck() })
+        transport.unreadable = null
+        assertTrue(await { dispatcher.pollOnce(0) } is PollReport.Processed)
+    }
+
+    @Test
     fun profileRevisionsAreMonotonic() {
         assertEquals(ProfileDecision.Apply, decideProfile(0, null, 0, "a"))
         assertEquals(ProfileDecision.Apply, decideProfile(1, "a", 2, "b"))

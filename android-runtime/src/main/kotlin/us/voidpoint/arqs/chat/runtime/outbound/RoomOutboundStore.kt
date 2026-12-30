@@ -67,8 +67,8 @@ class RoomOutboundStore(
                     else -> groupDispatch(delivery.groupId, item.recipient)
                 }
             } ?: Dispatch.Send
-        OutboundKind.Receipt -> chat.groupDao().message(item.recipient, item.key.substringAfterLast(':'))
-            ?.let { if (!groups()) Dispatch.Hold else groupDispatch(it.groupId, item.recipient) }
+        OutboundKind.Receipt -> groupOf(item.recipient, item.key.substringAfterLast(':'))
+            ?.let { if (!groups()) Dispatch.Hold else groupDispatch(it, item.recipient) }
             ?: Dispatch.Send
         OutboundKind.Control -> when {
             item.key.startsWith(GROUP_EVENT_KEY) || item.key.startsWith(GROUP_ACK_KEY) ->
@@ -83,6 +83,12 @@ class RoomOutboundStore(
         }
         else -> Dispatch.Send
     }
+
+    /** The group of a message from [sender], also once it is deleted here: its deletion record names the chat. */
+    private fun groupOf(sender: String, messageId: String): String? =
+        chat.groupDao().message(sender, messageId)?.groupId
+            ?: messages.tombstone(localIdentity(), sender, messageId)
+                ?.let { chat.groupDao().byConversation(it.conversationId)?.groupId }
 
     /** A group's messages and receipts go only while it is active, between members still in it. */
     private fun groupDispatch(groupId: String, recipient: String): Dispatch {
@@ -323,7 +329,7 @@ class RoomOutboundStore(
                 return@mapNotNull null
             }
             // A receipt for a group message says which group it was in.
-            val group = chat.groupDao().message(it.recipientIdentityId, it.targetMessageId)?.groupId
+            val group = groupOf(it.recipientIdentityId, it.targetMessageId)
             ReceiptRequest(
                 groupId = group,
                 id = it.id,

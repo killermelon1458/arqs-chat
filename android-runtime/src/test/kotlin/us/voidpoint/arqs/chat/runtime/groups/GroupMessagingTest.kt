@@ -802,6 +802,33 @@ class GroupMessagingTest {
     }
 
     @Test
+    fun aReceiptForADeletedGroupMessageIsAlsoHeldWhileGroupsAreOff() = runBlocking {
+        val (a, b, _) = active()
+        val id = b.say("read and deleted")
+        settle()
+        a.read()
+        val row = a.row("read and deleted")
+        val deleted = a.runtime.groupChats.messages
+            .delete(a.identity, a.conversation(), UUID.fromString(row.messageId), row.localOrder)
+        assertTrue("$deleted", deleted is Admission.Accepted)
+        suspend fun turn(on: Boolean) {
+            a.runtime.shutdown()
+            a.groups = on
+            a.restart()
+        }
+        turn(false)
+        val before = sent(a, b)
+        repeat(3) {
+            settle()
+            a.now += 10 * 60_000
+        }
+        assertEquals("nothing says that it was read", before, sent(a, b))
+        turn(true)
+        settle()
+        assertEquals(Evidence.Read, b.deliveries(id).getValue(a.identity).evidence)
+    }
+
+    @Test
     fun theUnreadCountIsRecountedAfterDeletingAnUnreadMessage() = runBlocking {
         val (a, b, _) = active()
         b.say("one")
