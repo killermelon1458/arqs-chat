@@ -498,6 +498,22 @@ class GroupDeviceTest {
                 delay(10_000)
                 report("contacts=" + engine.conversations.value.size + " groups=" + engine.groups.value.size)
             }
+            // Blocks and an unfinished pairing that an earlier test left behind.
+            "release" -> {
+                val held = engine.diagnostics.first { it.held.any { it.fingerprint in peers } || peers.isEmpty() }.held
+                for (contact in held.filter { it.fingerprint in peers && it.blocked }) {
+                    engine.submit(Command.SetBlocked(contact.id, false)).ok()
+                }
+                if (arguments.getString("pairings") != null) {
+                    engine.pendingPairings.value.singleOrNull()?.let { engine.submit(Command.CancelPairing(it)).ok() }
+                }
+                delay(8_000)
+                report(
+                    "released; held test contacts=" + engine.diagnostics.value.held.count { it.fingerprint in peers } +
+                        " other held=" + engine.diagnostics.value.held.count { it.fingerprint !in peers } +
+                        " pairings=" + engine.pendingPairings.value.size,
+                )
+            }
             else -> error("unknown step")
         }
         report("step done")
