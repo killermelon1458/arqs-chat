@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -167,7 +168,8 @@ fun WithReactions(
     Layout(
         {
             bubble()
-            ReactionBadge(message.reactions) { open = true }
+            // Not part of a text selection of the chat.
+            DisableSelection { ReactionBadge(message.reactions) { open = true } }
         },
         modifier,
     ) { (body, badge), constraints ->
