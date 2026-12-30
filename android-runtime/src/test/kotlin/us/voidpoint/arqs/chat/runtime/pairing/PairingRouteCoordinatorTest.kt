@@ -68,11 +68,14 @@ class PairingRouteCoordinatorTest {
         assertEquals(1, redeemer.redeemCalls)
 
         redeemer.redeemFailure = null
-        assertEquals(RouteCheck.Failed(TransportFailure.Conflict), routes.redeem("CONSUMED", issuer.endpoint))
+        assertEquals(RouteCheck.Failed(TransportFailure.NotFound), routes.redeem("UNKNOWN", issuer.endpoint))
+        val late = code()
+        relay.expireCodes()
+        assertEquals(RouteCheck.Failed(TransportFailure.Conflict), routes.redeem(late, issuer.endpoint))
 
         redeemer.listFailure = TransportFailure.Temporary
         assertEquals(RouteCheck.Failed(TransportFailure.Temporary), routes.redeem(code(), issuer.endpoint))
-        assertEquals("listing must precede redemption", 2, redeemer.redeemCalls)
+        assertEquals("listing must precede redemption", 3, redeemer.redeemCalls)
     }
 
     @Test

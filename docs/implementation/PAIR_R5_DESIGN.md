@@ -1,5 +1,7 @@
 # PAIR-R5 route repair design (proposal)
 
+> **Historical.** This route repair was never switched on and was removed in 0.29.0. [Fix link](FIX_LINK_DESIGN.md) replaces it.
+
 **Status:** Owner decided 2026-12-24: **option D**, revoke the replaced link on promotion. This replaces the earlier amendment to decision 5; retention of the previous link is dropped. The repair window, disable rules and orphan-link cleanup stay. Route-only stays disabled until its security review passes.
 
 ## Basis in pinned E2EE `8c83d1a`

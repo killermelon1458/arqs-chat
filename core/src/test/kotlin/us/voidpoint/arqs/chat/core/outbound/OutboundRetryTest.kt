@@ -191,21 +191,41 @@ class OutboundRetryTest {
         assertEquals(kinds.size, h.transport.submitted.size)
     }
 
-    @Test fun blockRouteLossAndRouteChangeStopWithoutSubmittingOrRetargeting() {
+    @Test fun aBlockOrOtherTrustStopsWithoutSubmittingOrRetargeting() {
         val blocked = h.send()
         h.unavailable(ErrorCode.Blocked)
         drain()
         assertEquals(OutboundState.Failed, h.item(blocked).state)
         h.path = h.path
         val moved = h.send()
-        h.path = h.path.copy(routeId = "route-2", generation = 2)
+        // Another relationship, also when it comes with a new link.
+        h.path = h.path.copy(relationshipId = "rel-2", routeId = "route-2", generation = 2)
         drain()
         assertEquals(OutboundState.Failed, h.item(moved).state)
-        h.path = h.path.copy(relationshipId = "rel-2")
-        drain()
         assertTrue(h.transport.submitted.isEmpty())
         assertTrue(h.sealed.isEmpty())
         assertTrue(h.message(moved).text == "hello")
+    }
+
+    @Test fun aReplacedLinkCarriesWhatWaitedUnderTheSameTrust() {
+        val fresh = h.send()
+        h.path = h.path.copy(routeId = "route-2", generation = 2)
+        drain()
+        assertEquals(1, h.transport.submitted.size)
+        assertEquals("route-2", h.item(fresh).routeId)
+
+        h.transport.failure = TransportFailure.Temporary
+        val tried = h.send()
+        drain()
+        val envelope = h.packets(tried).single().envelope
+        h.transport.failure = null
+        h.path = h.path.copy(routeId = "route-3", generation = 3)
+        h.now += 5 * MINUTE
+        drain()
+        assertEquals("route-3", h.item(tried).routeId)
+        assertTrue(h.packets(tried).last().accepted)
+        assertTrue("sealed once", envelope.contentEquals(h.packets(tried).last().envelope) || h.packets(tried).last().envelope.isEmpty())
+        assertEquals("sealed once each", 2, h.sealed.size)
     }
 
     @Test fun transientUnavailabilityDefersWithoutSpendingBudget() {

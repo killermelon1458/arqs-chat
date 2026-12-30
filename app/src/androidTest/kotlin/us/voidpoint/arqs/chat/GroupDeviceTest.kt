@@ -213,6 +213,20 @@ class GroupDeviceTest {
         report("finished in ${(System.nanoTime() - started) / 1_000_000}ms moving ${(System.nanoTime() - moving) / 1_000_000}ms")
     }
 
+    private suspend fun awaitFixed(contact: ContactId) {
+        val fix = await("an outcome", 720) { engine.linkFixes.value.find { it.contact == contact && it.result != null } }
+        report("outcome=${fix.result}")
+        check(fix.result == LinkFixResult.Fixed) { "ended as ${fix.result}" }
+        engine.submit(Command.AcknowledgeLinkFix(contact)).ok()
+        val chat = await("an active link") { engine.conversations.value.find { it.contact == contact && it.route == Route.Active } }
+        report("text=${ping(chat.id, "After the fix")}ms")
+        // Whatever waited is confirmed too.
+        await("everything confirmed") {
+            history(chat.id).filter { it.direction == Direction.Outgoing }.all { it.evidence in setOf(Evidence.PeerAccepted, Evidence.Read) }.takeIf { it }
+        }
+        report("finished")
+    }
+
     @Test
     fun step() = runBlocking<Unit> {
         val step = arguments.getString("groupStep")
@@ -526,6 +540,26 @@ class GroupDeviceTest {
                 delay(8_000)
             }
             // Removes the test file and its message, to free the space.
+            // Fix link. The run may end in between, which is what a restart is.
+            "fixBreak" -> {
+                engine.submit(Command.Disconnect(contacts().getValue(peers.single()).id)).ok()
+                await("link gone here") { contacts().getValue(peers.single()).route.takeIf { it != Route.Active } }
+            }
+            "fixGet", "fixEnter" -> {
+                val contact = contacts().getValue(peers.single())
+                report("route=${contact.route}")
+                if (step == "fixGet") {
+                    engine.submit(Command.GetLinkCode(contact.id)).ok()
+                    val fix = await("a code") { engine.linkFixes.value.find { it.contact == contact.id && it.code != null } }
+                    File(context.filesDir, "pair.out").writeText(fix.code + "#")
+                } else {
+                    val code = String(incoming().copyBytes())
+                    engine.submit(Command.EnterLinkCode(contact.id, code)).ok()
+                }
+                report("under way " + engine.linkFixes.value.map { "${it.checking} ${it.result}" })
+                if (arguments.getString("stop") == null) awaitFixed(contact.id)
+            }
+            "fixWait" -> awaitFixed(contacts().getValue(peers.single()).id)
             "drop" -> {
                 val to = await("contact") { contacts()[peers.single()] }.conversation
                 val files = named(to, arguments.getString("file")!!)

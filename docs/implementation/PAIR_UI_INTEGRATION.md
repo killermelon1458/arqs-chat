@@ -89,5 +89,3 @@ be replaced and, only after confirmation, approve again with that contact's ID.
 - Pass the actual `PairingSource`; do not infer direct-device confirmation from a pasted/file artifact.
 - Construct one `PairingCoordinator` per process and rebuild it after enrollment. Never log
   `PairingSession`, artifacts or link codes.
-- Keep `routeOnlyEnabled` false until authenticated route repair passes its mandatory independent
-  qualification (R5); documenting `peer_fingerprint` does not enable it.
