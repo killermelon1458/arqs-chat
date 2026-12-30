@@ -34,3 +34,26 @@ subprojects {
         }
     }
 }
+
+// The release key belongs to the owner and is never made or kept by a build. `chatReleaseDir` holds
+// `release.p12` and, in `password`, its password.
+val releaseSigning = file(
+    providers.gradleProperty("chatReleaseDir").orNull
+        ?: "${System.getProperty("user.home")}/.config/arqs-chat/release",
+)
+
+subprojects {
+    plugins.withId("com.android.application") {
+        val keystore = releaseSigning.resolve("release.p12")
+        if (!keystore.isFile) return@withId
+        val secret = releaseSigning.resolve("password").readLines().first()
+        (extensions.getByName("android") as com.android.build.api.dsl.ApplicationExtension)
+            .signingConfigs.create("release").apply {
+                storeFile = keystore
+                storeType = "PKCS12"
+                storePassword = secret
+                keyAlias = "arqs-chat"
+                keyPassword = secret
+            }
+    }
+}

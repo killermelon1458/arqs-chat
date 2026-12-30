@@ -18,6 +18,23 @@ class Kinds(unittest.TestCase):
             self.assertTrue(check.kinds_problems(bad), bad[:30])
 
 
+GOOD = "package: name='us.voidpoint.arqs.chat' versionCode='9' versionName='1.2.0' x\n"
+KEY = "Signer #1 certificate SHA-256 digest: "
+
+
+class Apk(unittest.TestCase):
+    def test_apk(self):
+        self.assertEqual([], check.apk_problems(GOOD, KEY + "a" * 64, "1.2.0"))
+        for badging, key, words in (
+            (GOOD.replace("chat'", "chat.debug'"), "a" * 64, "test build"), (GOOD.replace("1.2.0", "1.1.0"), "a" * 64, "version 1.1.0"),
+            (GOOD + "application-debuggable\n", "a" * 64, "debuggable"), (GOOD, "", "not signed"), (GOOD, check.DEVELOPMENT_KEY, "development key"),
+            ("", "a" * 64, "not a readable APK"), (None, "", "not looked at"),
+        ):
+            problems = check.apk_problems(badging, KEY + key, "1.2.0")
+            self.assertEqual(1, len(problems))
+            self.assertIn(words, problems[0])
+
+
 class Before(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -35,6 +52,7 @@ class Before(unittest.TestCase):
         self.apk, self.update = self.root + "/out/arqs-chat-1.2.0.apk", self.root + "/out/update.json"
         self.write("out/arqs-chat-1.2.0.apk", "apk")
         self.write("out/update.json", '{"kinds":["fixes"]}')
+        check.inspect = lambda apk: (GOOD, KEY + "a" * 64)
 
     def git(self, *args):
         subprocess.run(("git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.org") + args, check=True)

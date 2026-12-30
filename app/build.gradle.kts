@@ -25,12 +25,24 @@ android {
         // Group chats are off unless -Pgroups is given, until their security review passes.
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        manifestPlaceholders["appLabel"] = "ARQS Chat"
     }
-    // -Plab builds a second app beside the installed one, for device tests; never given out.
-    if (providers.gradleProperty("lab").isPresent) {
-        defaultConfig.applicationIdSuffix = ".lab"
-        defaultConfig.manifestPlaceholders["appLabel"] = "ARQS Chat lab"
+    buildTypes {
+        // Test builds are an app of their own, so that they can never touch the release app or its data.
+        // -Plab makes a second one beside it, for device tests; never given out.
+        debug {
+            val lab = providers.gradleProperty("lab").isPresent
+            applicationIdSuffix = if (lab) ".lab" else ".debug"
+            manifestPlaceholders["appLabel"] = if (lab) "ARQS Chat Lab" else "ARQS Chat Test"
+        }
+        // Signed with the owner's key; see docs/implementation/RELEASING.md. Without that key the APK is unsigned.
+        release {
+            isDebuggable = false
+            // Neither this app nor the encryption library has been tested with code shrinking.
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.findByName("release")
+            manifestPlaceholders["appLabel"] = "ARQS Chat"
+        }
     }
     buildFeatures {
         compose = true

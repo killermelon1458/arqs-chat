@@ -6,10 +6,13 @@
 
 Exits with 1 and says why when something is missing. See docs/implementation/RELEASING.md.
 """
-import hashlib, json, os, re, subprocess, sys, urllib.error, urllib.request
+import glob, hashlib, json, os, re, subprocess, sys, urllib.error, urllib.request
 
 REPOSITORY = "killermelon1458/arqs-chat"
 KINDS = ("security", "fixes", "features", "major")
+APPLICATION = "us.voidpoint.arqs.chat"
+# The development key signs test builds. A release signed with it could never be updated with the owner's key.
+DEVELOPMENT_KEY = "61ed81848f389854140e8fcec9fe57687bc60c8b1228831ea371ae937a8008c4"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -32,6 +35,46 @@ def kinds_problems(data):
     if wrong:
         return ["unknown kind in update.json: " + ", ".join(wrong) + "; use: " + ", ".join(KINDS)]
     return ["update.json names a kind twice"] if len(set(kinds)) != len(kinds) else []
+
+
+def tool(name):
+    """The newest installed Android build tool of this name."""
+    home = os.environ.get("ANDROID_HOME", os.path.expanduser("~/Android/Sdk"))
+    found = sorted(glob.glob(os.path.join(home, "build-tools", "*", name)))
+    return found[-1] if found else None
+
+
+def inspect(apk):
+    """What the Android tools say about the APK, and about its signature."""
+    texts = []
+    for name, args in (("aapt2", ("dump", "badging")), ("apksigner", ("verify", "--print-certs"))):
+        path = tool(name)
+        if path is None:
+            return None, None
+        done = subprocess.run((path,) + args + (apk,), capture_output=True, text=True)
+        texts.append(done.stdout if done.returncode == 0 else "")
+    return texts
+
+
+def apk_problems(badging, certificates, version):
+    if badging is None:
+        return ["the Android build tools were not found, so the APK was not looked at; set ANDROID_HOME"]
+    problems = []
+    package = re.search(r"^package: name='([^']*)'.* versionName='([^']*)'", badging, re.M)
+    if not package:
+        return ["this is not a readable APK"]
+    if package.group(1) != APPLICATION:
+        problems.append(f"the APK is {package.group(1)}, not {APPLICATION}; is it a test build?")
+    if package.group(2) != version:
+        problems.append(f"the APK says it is version {package.group(2)}")
+    if "application-debuggable" in badging:
+        problems.append("the APK is debuggable, so it is a test build")
+    keys = re.findall(r"certificate SHA-256 digest: ([0-9a-f]{64})", certificates)
+    if not keys:
+        problems.append("the APK is not signed")
+    if DEVELOPMENT_KEY in keys:
+        problems.append("the APK is signed with the development key, not with the release key")
+    return problems
 
 
 def before(apk, update):
@@ -65,6 +108,10 @@ def before(apk, update):
         problems.append(f"update.json cannot be read: {error.strerror}")
     if digest:
         print(f"version {version}\nSHA-256 {digest}")
+        badging, certificates = inspect(apk)
+        problems += apk_problems(badging, certificates, version)
+        for key in re.findall(r"certificate SHA-256 digest: (\w+)", certificates or ""):
+            print("signed with the key " + key)
     return problems
 
 
