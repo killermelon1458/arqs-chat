@@ -259,10 +259,11 @@ class OutboundEvidenceTest {
         assertEquals("shown as waiting", SendStatus.Waiting, h.message(second).status)
         h.transport.failure = null
         h.now += 10 * SECOND
-        h.engine.retry(h.conversation, UUID.fromString(h.item(second).key))
-        assertEquals(listOf(first, second), h.transport.submitted.drop(1).map { packet ->
-            h.store.packets.values.last { it.packetId == packet.id }.itemId
-        })
+        h.engine.retry(h.conversation, java.util.UUID.fromString(h.item(second).key))
+        val sent = h.transport.submitted.drop(1).map { packet ->
+            h.store.items.getValue(h.store.packets.values.last { it.packetId == packet.id }.itemId).key
+        }
+        assertEquals(listOf(first, second).map { h.item(it).key }, sent)
     }
 
     @Test fun waitingBehindAnEarlierTextSpendsNoneOfItsRetries() {

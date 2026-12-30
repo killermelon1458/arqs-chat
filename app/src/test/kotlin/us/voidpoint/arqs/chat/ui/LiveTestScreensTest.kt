@@ -78,15 +78,29 @@ class LiveTestScreensTest {
         compose.mainClock.autoAdvance = false
         compose.setContent { NoticeBar("File saved.", { closed++ }) }
         compose.mainClock.advanceTimeBy(3_000)
-        // On the edge, where no text is selected by holding.
-        compose.onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(centerX, 20f)) }
+        // Beside the words, where holding selects nothing.
+        compose.onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(24f, centerY)) }
+        compose.waitForIdle()
         compose.mainClock.advanceTimeBy(20_000)
         assertEquals(0, closed)
         compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
         compose.mainClock.advanceTimeBy(4_500)
         assertEquals("the time starts again", 0, closed)
         compose.mainClock.advanceTimeBy(1_000)
         assertEquals(1, closed)
+    }
+
+    @Config(sdk = [27])
+    @Test fun selectingItsTextKeepsAMessageForAWhile() {
+        var closed = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NoticeBar("Something to copy.", { closed++ }) }
+        compose.onNodeWithText("Something to copy.").performTouchInput { longClick() }
+        compose.mainClock.advanceTimeBy(50_000)
+        assertEquals(0, closed)
+        compose.mainClock.advanceTimeBy(15_000)
+        assertEquals("but not for good", 1, closed)
     }
 
     @Test fun aNoticeWithNothingToDoGoesAwayAndComesBackOnlyWithNewWords() {
