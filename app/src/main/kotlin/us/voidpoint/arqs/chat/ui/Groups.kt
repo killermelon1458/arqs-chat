@@ -199,6 +199,9 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                                     onRepair = { model.navigate(Screen.GroupDetails(screen.id)) },
                                     onJump = { jumpTo = it.value.toString() },
                                     onMenu = { held = key to it },
+                                    onRemoveReaction = {
+                                        model.submit(Command.React(screen.id, message.id, message.order, null))
+                                    },
                                     onSendAgain = { resending = message },
                                     reconnecting = diagnostics.reconnecting || diagnostics.connection != null,
                                 )
@@ -226,6 +229,7 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
         }
     }
     fun find(key: String?) = shown.messages.find { messageKey(it) == key }
+    val reactionRow = rememberReactionRow(model, screen.id, view.canReact)
     held?.let { (key, anchor) ->
         val message = find(key) ?: return@let
         MessageMenu(
@@ -245,6 +249,7 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                 onDelete = { delete = message },
             ),
             { held = null },
+            reactionRow(message) { held = null },
         ) {
             CompositionLocalProvider(LocalMemberNames provides names) {
                 BubbleBody(message, false, null, null, {}, null, {})

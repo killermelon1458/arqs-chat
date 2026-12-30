@@ -55,6 +55,15 @@ sealed interface ChatContent {
 
     data class GroupReceipt(val groupId: String, val forMessageId: UUID, val kind: Receipt.Kind) : ChatContent
 
+    /**
+     * The sender's reaction to the message [messageId] of [author], or with a null [emoji] its removal.
+     * [seq] rises with every change the sender makes, so that a late one cannot undo a newer one.
+     * [groupId] is set in a group. Only sent to [REACTION_FEATURE] contacts.
+     */
+    data class Reaction(
+        val messageId: UUID, val author: String, val emoji: String?, val seq: Long, val groupId: String? = null,
+    ) : ChatContent
+
     /** A group control event was processed or stored. It is not an approval. */
     data class GroupControlAck(val groupId: String, val forEventId: UUID) : ChatContent
 }
@@ -83,6 +92,9 @@ interface ChatCodec {
 
 /** Features this build advertises to its contacts. */
 val CHAT_FEATURES: List<String> = listOf("file1", "avatar1", "tacr1", "pause1", "wifi1")
+
+/** Reactions to messages. */
+const val REACTION_FEATURE = "react1"
 
 /** Start of every binary application payload; JSON events start with `{`. */
 private val FILE_FRAME_MAGIC = byteArrayOf(0, 'A'.code.toByte(), 'C'.code.toByte(), 'F'.code.toByte())

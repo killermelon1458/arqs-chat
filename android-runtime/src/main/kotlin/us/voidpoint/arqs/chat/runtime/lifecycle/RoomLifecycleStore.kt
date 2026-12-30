@@ -162,6 +162,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         messages.deleteMessage(entry.recipient, entry.sender, entry.messageId)
         // Its file is swept once this transaction has committed.
         chat.fileDao().delete(entry.recipient, entry.sender, entry.messageId)
+        chat.reactionDao().delete(conversationId, entry.sender, entry.messageId)
     }
 
     override fun refreshConversation(conversationId: String, clearDraft: Boolean, nowMs: Long) {

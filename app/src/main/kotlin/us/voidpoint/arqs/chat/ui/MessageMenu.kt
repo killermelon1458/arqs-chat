@@ -30,6 +30,8 @@ import java.time.format.FormatStyle
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.*
 
+private val GAP = 8.dp
+
 class MessageAction(val label: String, val enabled: Boolean = true, val run: () -> Unit)
 
 /** The actions that apply to [message], in menu order. */
@@ -58,8 +60,8 @@ fun messageActions(
 }
 
 /**
- * The held message stays where it was with its actions below; the caller blurs the chat behind.
- * Anything added above the actions later (reactions) goes in this column.
+ * The held message stays where it was with its actions below and [reactions], a row of
+ * [REACTION_ROW], above; the caller blurs the chat behind.
  */
 @Composable
 fun MessageMenu(
@@ -67,10 +69,11 @@ fun MessageMenu(
     outgoing: Boolean,
     actions: List<MessageAction>,
     onDismiss: () -> Unit,
+    reactions: (@Composable () -> Unit)? = null,
     bubble: @Composable () -> Unit,
 ) {
     Window(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        MessageMenuContent(anchor, outgoing, actions, onDismiss, bubble)
+        MessageMenuContent(anchor, outgoing, actions, onDismiss, reactions, bubble)
     }
 }
 
@@ -80,6 +83,7 @@ fun MessageMenuContent(
     outgoing: Boolean,
     actions: List<MessageAction>,
     onDismiss: () -> Unit,
+    reactions: (@Composable () -> Unit)? = null,
     bubble: @Composable () -> Unit,
 ) {
     val view = LocalView.current
@@ -94,8 +98,9 @@ fun MessageMenuContent(
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(GAP),
             ) {
+                reactions?.invoke()
                 // The bubble keeps the width it had, so that its text does not wrap differently.
                 val width = with(LocalDensity.current) { anchor.width.toDp() }
                 Box(Modifier.width(width).heightIn(max = 240.dp).clipToBounds()) { bubble() }
@@ -119,7 +124,8 @@ fun MessageMenuContent(
             val location = IntArray(2)
             view.getLocationOnScreen(location)
             val x = (if (outgoing) anchor.right - content.width else anchor.left) - location[0]
-            val y = anchor.top - location[1]
+            val above = if (reactions == null) 0 else (REACTION_ROW + GAP).roundToPx()
+            val y = anchor.top - location[1] - above
             content.place(
                 x.coerceIn(0, maxOf(0, constraints.maxWidth - content.width)),
                 y.coerceIn(0, maxOf(0, constraints.maxHeight - content.height)),

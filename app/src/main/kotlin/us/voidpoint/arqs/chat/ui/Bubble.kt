@@ -114,13 +114,15 @@ fun MessageBubble(
     /** The player of an audio file that is stored here. */
     audio: (@Composable () -> Unit)? = null,
     onOpenFile: (menu: () -> Unit) -> Unit = { it() },
+    onRemoveReaction: () -> Unit = {},
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
     var failure by remember { mutableStateOf(false) }
     val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
     // Centered on a one-line bubble; a taller bubble keeps the same distance from its bottom.
-    val gap = ((line + 16.dp - PICTURE) / 2).coerceAtLeast(0.dp)
+    val gap = ((line + 16.dp - PICTURE) / 2).coerceAtLeast(0.dp) +
+        if (message.reactions.isEmpty()) 0.dp else REACTION_OVERHANG
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
@@ -138,7 +140,7 @@ fun MessageBubble(
                 }
             }
             if (!outgoing && picture != PictureSlot.None) beside()
-            Box(Modifier.weight(1f, fill = false)) {
+            WithReactions(message, onRemoveReaction, Modifier.weight(1f, fill = false)) {
                 BubbleBody(message, highlighted, photo, quoted, onJump, onMenu, onOpenPhoto, video, audio, onOpenFile)
             }
             if (outgoing && picture != PictureSlot.None) beside()

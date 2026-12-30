@@ -24,6 +24,8 @@ android {
         buildConfigField("String", "COMMIT", "\"$commit\"")
         // Group chats are off unless -Pgroups is given, until their security review passes.
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
+        // Reactions are off unless -Preactions is given.
+        buildConfigField("boolean", "REACTIONS", providers.gradleProperty("reactions").isPresent.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
@@ -69,6 +71,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // Plays videos from the app's own files; the core player only, with our own controls.
     implementation("androidx.media3:media3-exoplayer:1.10.1")
+    // Every emoji this phone can draw, offline.
+    implementation("androidx.emoji2:emoji2-emojipicker:1.6.0")
     // QR display and scanning (ZXing only, no Google Play services).
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 

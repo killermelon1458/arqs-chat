@@ -235,6 +235,9 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     onRepair = { model.navigate(if (gate.help == RouteHelp.FixLink) Screen.FixLink(screen.contact) else Screen.Contact(screen.contact)) },
                                     onJump = { jumpTo = it.value.toString() },
                                     onMenu = { held = key to it },
+                                    onRemoveReaction = {
+                                        model.submit(Command.React(screen.id, message.id, message.order, null))
+                                    },
                                     photo = rememberPhoto(model, screen.id, message),
                                     video = rememberVideo(model, screen.id, message),
                                     audio = if (!canPlayAudio(message)) null else message.attachment?.let { file ->
@@ -287,6 +290,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
         }
     }
     fun find(key: String?) = shown.messages.find { messageKey(it) == key }
+    val reactionRow = rememberReactionRow(model, screen.id, summary?.canReact == true && gate.live)
     held?.let { (key, anchor) ->
         val message = find(key) ?: return@let
         val outgoing = message.direction == Direction.Outgoing
@@ -305,6 +309,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 onDelete = { delete = message },
             ),
             { held = null },
+            reactionRow(message) { held = null },
         ) {
             BubbleBody(
                 message, false, rememberPhoto(model, screen.id, message),

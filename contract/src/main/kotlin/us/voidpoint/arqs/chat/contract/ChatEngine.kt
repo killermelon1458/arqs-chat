@@ -98,6 +98,17 @@ data class ConversationSummary(
     /** The contact's build has said that it can receive files. */
     val acceptsFiles: Boolean = false,
     val groupSupport: GroupSupport = GroupSupport.Unknown,
+    /** This build and the contact's know reactions. */
+    val canReact: Boolean = false,
+)
+
+/** One person's reaction to a message. */
+data class Reaction(
+    /** One emoji, which this phone may not be able to draw. */
+    val emoji: String,
+    /** The local label of who reacted. */
+    val by: String,
+    val own: Boolean,
 )
 
 /** What a contact's build has said about group chats. [Unknown] until it has said anything. */
@@ -149,6 +160,8 @@ data class GroupView(
     val updatedAt: Instant = Instant.EPOCH,
     val draft: Draft? = null,
     val outgoingEvidence: Evidence? = null,
+    /** As [canSend], with a member whose app knows reactions. */
+    val canReact: Boolean = false,
 )
 
 /** A line of the history that is not a message. Its [Message.sender] is who it is about. */
@@ -224,6 +237,7 @@ data class Message(
     val notice: MessageNotice? = null,
     /** When the sender's device says a received message was written; null for an own message. */
     val writtenAt: Instant? = null,
+    val reactions: List<Reaction> = emptyList(),
 )
 
 /** Why a file was not kept, or why its recipient refused it. */

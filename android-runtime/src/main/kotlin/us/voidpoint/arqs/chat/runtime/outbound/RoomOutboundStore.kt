@@ -22,6 +22,7 @@ import us.voidpoint.arqs.chat.core.outbound.ReplyIntent
 import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
 import us.voidpoint.arqs.chat.runtime.groups.saveDelivery
+import us.voidpoint.arqs.chat.runtime.reactions.GROUP_REACTION_KEY
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence as StoredEvidence
@@ -73,6 +74,8 @@ class RoomOutboundStore(
         OutboundKind.Control -> when {
             item.key.startsWith(GROUP_EVENT_KEY) || item.key.startsWith(GROUP_ACK_KEY) ->
                 if (groups()) Dispatch.Send else Dispatch.Hold
+            item.key.startsWith(GROUP_REACTION_KEY) -> if (!groups()) Dispatch.Hold else
+                groupDispatch(item.key.removePrefix(GROUP_REACTION_KEY).substringBefore(':'), item.recipient)
             // An offer or an acceptance still waiting when the transfer ended is not said any more.
             item.key.startsWith("offer:") || item.key.startsWith("accept:") -> {
                 val id = item.key.substringAfter(':').substringBeforeLast('#')

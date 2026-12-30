@@ -95,6 +95,7 @@ class ChatStore(private val database: ChatDatabase) {
     fun transferDao() = database.transferDao()
     fun groupDao(): GroupDao = database.groupDao()
     fun linkFixDao(): LinkFixDao = database.linkFixDao()
+    fun reactionDao(): ReactionDao = database.reactionDao()
 
     fun pairingSessionDao(): PairingSessionDao = pairingSessions
 

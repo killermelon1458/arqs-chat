@@ -139,6 +139,7 @@ class RoomChatEngine(
         },
         groupIdentity = { if (runtime.groupChats.enabled) runtime.groupIdentity() else null },
         groupUnconfirmed = { local, message -> runtime.groupChats.messages.unconfirmed(local, message) },
+        reactions = { if (runtime.reactions.enabled) runtime.groupIdentity() else null },
     )
     private val local = MutableStateFlow(Local())
 
@@ -392,7 +393,7 @@ class RoomChatEngine(
             combine(
                 chat.changes(
                     "message", "message_tombstone", "file_transfer", "chunk_transfer", "group_delivery", "group_member",
-                    "route",
+                    "route", "reaction",
                 ),
                 waits,
                 // What can be sent again also changes by time alone, when a packet expires at the server.
@@ -739,6 +740,11 @@ class RoomChatEngine(
                 runtime.onLocalChange()
                 result
             }
+            is Command.React -> runtime.groupIdentity()?.let {
+                runtime.reactions.react(
+                    it, command.conversation.value.toString(), command.message.value, command.order, command.emoji,
+                ).also { result -> if (result is Admission.Accepted) runtime.onLocalChange() }
+            } ?: rejected(ErrorCode.KeyUnavailable)
             is Command.ConfirmDelete -> (
                 groupLocal(command.conversation.value)?.let {
                     runtime.groupChats.messages.delete(

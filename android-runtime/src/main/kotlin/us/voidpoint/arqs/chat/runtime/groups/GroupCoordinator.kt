@@ -36,6 +36,7 @@ import us.voidpoint.arqs.chat.core.ports.GROUP_NAME_MAX_BYTES
 import us.voidpoint.arqs.chat.core.ports.GroupDescriptor
 import us.voidpoint.arqs.chat.core.ports.MemberName
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
+import us.voidpoint.arqs.chat.runtime.reactions.acceptsReactions
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
 import us.voidpoint.arqs.chat.runtime.storage.GroupDecision
@@ -106,6 +107,8 @@ class GroupCoordinator(
     private val codec: ChatCodec = createChatCodec(),
     /** False while the wall clock is in doubt: nothing is then expired for good. */
     private val steadyClock: () -> Boolean = { true },
+    /** This build offers reactions. */
+    private val reactions: Boolean = false,
 ) {
     private val dao get() = chat.groupDao()
     private val app get() = chat.installationDao()
@@ -745,6 +748,9 @@ class GroupCoordinator(
                     muted = group.muted,
                     unread = group.unreadCount,
                     canSend = blocker == null,
+                    canReact = reactions && blocker == null && members.any {
+                        !it.isSelf && it.answer == GroupAnswer.Accepted && byIdentity[it.fingerprint]?.acceptsReactions() == true
+                    },
                     sendBlockedBy = blocker.takeIf { group.state == GroupState.Active },
                     preview = last?.content?.take(PREVIEW_CHARS)?.ifEmpty { null },
                     updatedAt = Instant.ofEpochMilli(group.lastMessageAtMs ?: group.createdAtMs),

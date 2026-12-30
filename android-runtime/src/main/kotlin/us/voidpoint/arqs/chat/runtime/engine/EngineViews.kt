@@ -14,6 +14,7 @@ import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
 import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.runtime.groups.MEMBER_LEFT_CONTENT
+import us.voidpoint.arqs.chat.runtime.reactions.acceptsReactions
 import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
@@ -36,6 +37,8 @@ internal class EngineViews(
     /** The identity whose groups are shown; null in a build without them. */
     private val groupIdentity: () -> String? = { null },
     private val groupUnconfirmed: (local: String, message: UUID) -> Boolean = { _, _ -> false },
+    /** This user's identity in a build that offers reactions; null hides them. */
+    private val reactions: () -> String? = { null },
 ) {
     private val lifecycle = RoomLifecycleStore(chat)
 
@@ -44,6 +47,7 @@ internal class EngineViews(
         val contacts = chat.installationDao().activeContacts()
         val labels = labels(contacts)
         val cleanup = cleanupContacts()
+        val local = reactions()
         return contacts.mapNotNull { contact ->
             val conversation = chat.installationDao().conversation(contact.conversationId) ?: return@mapNotNull null
             val contactId = uuidOrNull(contact.id) ?: return@mapNotNull null
@@ -65,6 +69,7 @@ internal class EngineViews(
                     ?.let { Evidence.valueOf(it.evidence.name) },
                 acceptsFiles = contact.acceptsFiles(),
                 groupSupport = contact.groupSupport(),
+                canReact = local != null && contact.acceptsReactions(),
             )
         }
     }
@@ -102,10 +107,26 @@ internal class EngineViews(
         val page = rows.take(limit)
         val group = chat.groupDao().byConversation(conversation)
         val names = group?.let { memberNames() }
+        val reacted = reactions(conversation, page)
         return MessagePage(
-            page.mapNotNull { if (group == null) message(it) else groupMessage(it, checkNotNull(names)) },
+            page.mapNotNull { row ->
+                (if (group == null) message(row) else groupMessage(row, checkNotNull(names)))
+                    ?.copy(reactions = reacted[row.senderIdentityId to row.messageId].orEmpty())
+            },
             page.lastOrNull()?.localOrder?.takeIf { rows.size > limit },
         )
+    }
+
+    /** The reactions to the messages of [page], by author and ID. */
+    private fun reactions(conversation: String, page: List<MessageEntity>): Map<Pair<String, String>, List<Reaction>> {
+        val local = reactions() ?: return emptyMap()
+        if (page.isEmpty()) return emptyMap()
+        val rows = chat.reactionDao().shown(conversation, page.map { it.messageId }.distinct()).ifEmpty { return emptyMap() }
+        val names = memberNames()
+        return rows.groupBy({ it.author to it.messageId }) {
+            val own = it.reactor == local
+            Reaction(checkNotNull(it.emoji), if (own) "You" else names[it.reactor] ?: it.reactor.take(8), own)
+        }
     }
 
     fun search(query: SearchQuery): SearchPage {

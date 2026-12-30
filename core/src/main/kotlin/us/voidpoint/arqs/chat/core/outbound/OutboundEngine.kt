@@ -222,6 +222,31 @@ class OutboundEngine(
             result
         }
 
+    /**
+     * Queues change number [seq] of what [subject] names; the one before it, if it still waits, is not
+     * sent any more. Like a text it is held while the link is missing, and it goes over a new link to
+     * the same person. Repeating it adds nothing. Safe inside the caller's transaction.
+     */
+    fun queueLatest(conversationId: UUID, subject: String, seq: Long, payload: ByteArray): Admission<Unit> =
+        store.transaction {
+            val path = when (val found = store.path(conversationId)) {
+                is PathResult.Ready -> found.path
+                is PathResult.Unavailable ->
+                    found.queueOn ?: return@transaction rejected(
+                        found.code, if (found.permanent) NextAction.RestoreRoute else NextAction.Retry,
+                    )
+            }
+            val now = clock()
+            if (store.itemByKey(path.recipient, OutboundKind.Control, "$subject#$seq") == null) {
+                // Each change ends its predecessor, so at most one waits.
+                store.itemByKey(path.recipient, OutboundKind.Control, "$subject#${seq - 1}")?.let {
+                    if (it.state != OutboundState.Terminal) finish(it, "superseded", now)
+                }
+                store.insertItem(newItem(OutboundKind.Control, conversationId, path, "$subject#$seq", payload, now))
+            }
+            Admission.Accepted(Unit)
+        }
+
     /** Ends the delivery of a group event: it was acknowledged, or nothing waits for it any more. */
     fun settleEvent(recipient: String, key: String, reason: String) = store.transaction {
         val item = store.itemByKey(recipient, OutboundKind.Control, key) ?: return@transaction

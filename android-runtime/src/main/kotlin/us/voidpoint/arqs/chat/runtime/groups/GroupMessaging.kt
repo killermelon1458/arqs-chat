@@ -477,6 +477,7 @@ class GroupMessaging internal constructor(
                     dao.deleteDeliveries(local, row.messageId)
                 }
                 dao.deleteMessage(sender, row.messageId)
+                chat.reactionDao().delete(conversationId, sender, row.messageId)
                 messages.deleteMessage(recipient, sender, row.messageId)
             }
             val left = messages.history(conversationId)
@@ -527,7 +528,7 @@ class GroupMessaging internal constructor(
         dao.byConversation(conversationId)?.takeIf { it.localIdentity == local }
 
     /** The members other than this user who have not left. */
-    private fun recipients(group: GroupEntity): List<String> = dao.members(group.groupId)
+    internal fun recipients(group: GroupEntity): List<String> = dao.members(group.groupId)
         .filter { it.exit == null && it.fingerprint != group.localIdentity }
         .map { it.fingerprint }
 

@@ -20,6 +20,7 @@ import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_3_4
 import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_4_5
 import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_5_6
 import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_6_7
+import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_7_8
 import us.voidpoint.arqs.chat.runtime.files.AndroidStorageSpace
 import us.voidpoint.arqs.e2ee.android.AndroidE2eeClock
 import us.voidpoint.arqs.e2ee.android.AndroidKeystoreKeyProtector
@@ -35,11 +36,12 @@ object AndroidChatRuntime {
         context: Context,
         credentials: CredentialSource,
         groups: Boolean = false,
+        reactions: Boolean = false,
         transports: TransportFactory = TransportFactory.Arqs,
     ): RuntimeDependencies {
         val app = context.applicationContext
         val chat = ChatStore(Room.databaseBuilder(app, ChatDatabase::class.java, ChatDatabase.DATABASE_NAME)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build())
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build())
         val protector = AndroidKeystoreKeyProtector.create(app)
         val store = ChatE2eeSecurityStore(chat)
         val clock = AndroidE2eeClock.create(app)
@@ -55,6 +57,7 @@ object AndroidChatRuntime {
             chat = chat,
             e2ee = e2ee,
             groups = groups,
+            reactions = reactions,
             elapsed = android.os.SystemClock::elapsedRealtime,
             bootCount = { android.provider.Settings.Global.getInt(app.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0) },
             clockAnchor = PreferenceClockAnchorStore(app),

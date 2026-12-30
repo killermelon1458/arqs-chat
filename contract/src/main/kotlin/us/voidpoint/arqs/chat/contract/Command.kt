@@ -43,6 +43,12 @@ sealed interface Command<T> {
         /** The rows that were on screen. In a group two people can use the same message ID. */
         val orders: Set<Long> = emptySet(),
     ) : Command<Unit>
+    /**
+     * This user's one reaction to the message of the row [order]; another replaces it, and null
+     * removes it. Everyone in the chat sees it.
+     */
+    data class React(val conversation: ConversationId, val message: MessageId, val order: Long, val emoji: String?) :
+        Command<Unit>
     data class RetryMessage(val conversation: ConversationId, val message: MessageId) : Command<OperationId>
     /** Stops sending a file. A packet already on the server cannot be recalled. */
     data class CancelFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>

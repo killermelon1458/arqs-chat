@@ -29,8 +29,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroupOutboundEntity::class, GroupMessageEntity::class,
         GroupDeliveryEntity::class,
         LinkFixEntity::class,
+        ReactionEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -52,8 +53,10 @@ abstract class ChatDatabase : RoomDatabase() {
 
     abstract fun linkFixDao(): LinkFixDao
 
+    abstract fun reactionDao(): ReactionDao
+
     companion object {
-        const val VERSION: Int = 7
+        const val VERSION: Int = 8
         const val DATABASE_NAME: String = "arqs-chat.db"
     }
 }
@@ -217,5 +220,18 @@ val MIGRATION_6_7: Migration = object : Migration(6, 7) {
                 " `result` TEXT, `settled` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY " +
                 "KEY(`contactId`))",
         )
+    }
+}
+
+/** Additive: reactions to messages. */
+val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `reaction` (`conversationId` TEXT NOT NULL, `author` TEXT NOT NULL, " +
+                "`messageId` TEXT NOT NULL, `reactor` TEXT NOT NULL, `emoji` TEXT, `seq` INTEGER NOT NULL, " +
+                "`updatedAtMs` INTEGER NOT NULL, `heldUntilMs` INTEGER, `announce` INTEGER NOT NULL, " +
+                "`payload` BLOB, `owed` TEXT, PRIMARY KEY(`conversationId`, `author`, `messageId`, `reactor`))",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reaction_reactor` ON `reaction` (`reactor`)")
     }
 }

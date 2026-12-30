@@ -30,6 +30,7 @@ import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.runtime.links.LinkCheck
 import us.voidpoint.arqs.chat.runtime.links.LinkFixer
+import us.voidpoint.arqs.chat.runtime.reactions.Reactions
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
@@ -127,6 +128,8 @@ class InboundAcceptor(
     private val transfers: ChunkedTransfers? = null,
     /** Group events; without it they have no app effect. */
     private val groups: GroupCoordinator? = null,
+    /** Reactions; without it they have no app effect. */
+    private val reactions: Reactions? = null,
     /** Checks of a new server link; without it they are refused. */
     private val fixes: LinkFixer? = null,
     /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
@@ -568,6 +571,7 @@ class InboundAcceptor(
             is ChatContent.GroupInvite, is ChatContent.GroupVote, is ChatContent.GroupEnd,
             is ChatContent.GroupControlAck, is ChatContent.GroupText, is ChatContent.GroupReceipt,
             -> groups?.receive(local, sender, event, payload, hex(payload))
+            is ChatContent.Reaction -> reactions?.receive(local, contact, content)
         }
     }
 

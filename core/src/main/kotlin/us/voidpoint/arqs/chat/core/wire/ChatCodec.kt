@@ -13,6 +13,7 @@ import us.voidpoint.arqs.chat.core.ports.GroupDescriptor
 import us.voidpoint.arqs.chat.core.ports.GroupReply
 import us.voidpoint.arqs.chat.core.ports.MemberName
 import us.voidpoint.arqs.chat.core.ports.isFingerprint
+import us.voidpoint.arqs.chat.core.ports.isSingleEmoji
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
@@ -185,6 +186,14 @@ class ChatCodecImpl : ChatCodec {
                 writeMember(sb, "group_id", content.groupId); sb.append(',')
                 writeMember(sb, "for_message_id", content.forMessageId.toString())
             }
+            is ChatContent.Reaction -> {
+                content.groupId?.let { writeMember(sb, "group_id", it); sb.append(',') }
+                writeMember(sb, "message_id", content.messageId.toString()); sb.append(',')
+                writeMember(sb, "author", content.author); sb.append(',')
+                writeField(sb, "seq"); sb.append(':'); sb.append(content.seq); sb.append(',')
+                // Empty for a removal.
+                writeMember(sb, "emoji", content.emoji.orEmpty())
+            }
             is ChatContent.GroupControlAck -> {
                 writeMember(sb, "group_id", content.groupId); sb.append(',')
                 writeMember(sb, "for_event_id", content.forEventId.toString())
@@ -214,6 +223,7 @@ class ChatCodecImpl : ChatCodec {
             "group.receipt.read.v1"
         }
         is ChatContent.GroupControlAck -> "group.control_ack.v1"
+        is ChatContent.Reaction -> if (content.groupId == null) "reaction.v1" else "group.reaction.v1"
     }
 
     private fun isGroupControl(content: ChatContent): Boolean = content is ChatContent.GroupInvite ||
@@ -328,6 +338,11 @@ class ChatCodecImpl : ChatCodec {
             }
             is ChatContent.GroupReceipt -> if (!isFingerprint(content.groupId)) invalid()
             is ChatContent.GroupControlAck -> if (!isFingerprint(content.groupId)) invalid()
+            is ChatContent.Reaction -> {
+                if (content.seq <= 0 || !isFingerprint(content.author)) invalid()
+                if (content.emoji != null && !isSingleEmoji(content.emoji)) invalid()
+                if (content.groupId != null && !isFingerprint(content.groupId)) invalid()
+            }
         }
     }
 
@@ -444,6 +459,16 @@ class ChatCodecImpl : ChatCodec {
                 }
                 val target = uuidMember(content.entries, "for_message_id") ?: invalid()
                 ChatEvent(id, createdAt, ChatContent.GroupReceipt(hex64(content.entries, "group_id"), target, kind))
+            }
+            "reaction.v1", "group.reaction.v1" -> {
+                val seq = (content.entries["seq"] as? Json.Num)?.text?.toLongOrNull() ?: invalid()
+                val reaction = ChatContent.Reaction(
+                    uuidMember(content.entries, "message_id") ?: invalid(), requiredString(content.entries, "author"),
+                    requiredString(content.entries, "emoji").ifEmpty { null }, seq,
+                    if (typeName == "reaction.v1") null else requiredString(content.entries, "group_id"),
+                )
+                validateContent(reaction)
+                ChatEvent(id, createdAt, reaction)
             }
             "group.control_ack.v1" -> {
                 val target = uuidMember(content.entries, "for_event_id") ?: invalid()

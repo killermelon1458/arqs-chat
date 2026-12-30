@@ -37,6 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
 import us.voidpoint.arqs.chat.core.inbound.InboundLimits
 import us.voidpoint.arqs.chat.core.ports.CHAT_FEATURES
+import us.voidpoint.arqs.chat.core.ports.REACTION_FEATURE
 import us.voidpoint.arqs.chat.core.ports.GROUP_FEATURE
 import us.voidpoint.arqs.chat.runtime.groups.ClockAnchorStore
 import us.voidpoint.arqs.chat.runtime.groups.ClockGuard
@@ -56,6 +57,7 @@ import us.voidpoint.arqs.chat.runtime.acceptance.DeferredStatus
 import us.voidpoint.arqs.chat.runtime.acceptance.InboundAcceptor
 import us.voidpoint.arqs.chat.runtime.lifecycle.E2eeTrustRevoker
 import us.voidpoint.arqs.chat.runtime.lifecycle.LocalPictures
+import us.voidpoint.arqs.chat.runtime.reactions.Reactions
 import us.voidpoint.arqs.chat.runtime.lifecycle.PairingRouteSessions
 import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
 import us.voidpoint.arqs.chat.runtime.outbound.E2eeOutboundSealer
@@ -139,12 +141,16 @@ class RuntimeDependencies(
      * integrated feature has been reviewed.
      */
     val groups: Boolean = false,
+    /** Reactions to messages, and the [REACTION_FEATURE] that goes with them. */
+    val reactions: Boolean = false,
     /** Time the device has been running, for [ClockGuard]. By default it follows [clock]. */
     val elapsed: () -> Long = clock,
     val bootCount: () -> Int = { 0 },
     val clockAnchor: ClockAnchorStore = MemoryClockAnchorStore(),
 ) {
-    val advertised: List<String> = if (groups) features + GROUP_FEATURE else features
+    val advertised: List<String> = features + listOfNotNull(
+        GROUP_FEATURE.takeIf { groups }, REACTION_FEATURE.takeIf { reactions },
+    )
 }
 
 private const val ROUTE_KEY = "route:"
@@ -221,7 +227,8 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     )
     /** Group membership; inert while groups are off. */
     private val clockGuard = ClockGuard(deps.clock, deps.elapsed, deps.bootCount, deps.clockAnchor)
-    val groupChats = GroupCoordinator(chat, engine, deps.clock, deps.groups, steadyClock = clockGuard::steady)
+    val groupChats = GroupCoordinator(chat, engine, deps.clock, deps.groups, steadyClock = clockGuard::steady, reactions = deps.reactions)
+    val reactions = Reactions(chat, engine, groupChats.messages, deps.clock, deps.reactions, deps.groups)
 
     /** The local identity for a user action on a group, or null while it is not usable. */
     fun groupIdentity(): String? = if (ready()) localIdentity() else null
@@ -338,6 +345,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
                 onFileRefused = { peer, id, reason -> engine.refuseFile(peer, id, reason) },
                 pictures = pictures,
                 transfers = transfers,
+                reactions = reactions,
                 groups = groupChats,
                 fixes = fixes,
             )
@@ -450,6 +458,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(0) { publishOwnAvatar() }
             // After publication, so a new pairing can complete a waiting group.
             step(Unit) { groupChats.advance(localIdentity()); groupChats.pump(localIdentity()) }
+            step(Unit) { reactions.upkeep() }
             step(Unit) { mergeDelivered() }
             step(Unit) { failStaleFiles() }
             step(Unit) { notifications.publish() }

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import us.voidpoint.arqs.chat.runtime.groups.MEMBER_LEFT_CONTENT
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
+import us.voidpoint.arqs.chat.runtime.storage.ReactionEntity
 
 /** One conversation's notification. [title] and [text] are null when previews are off. */
 data class ConversationNotice(
@@ -29,6 +30,11 @@ interface NotificationSink {
 
     /** Conversations that currently show a notification. */
     fun shown(): Set<String>
+
+    /** A reaction to an own message: silent, beside the notification of messages. */
+    fun postReaction(notice: ConversationNotice) = Unit
+    fun cancelReaction(conversationId: String) = Unit
+    fun shownReactions(): Set<String> = emptySet()
 }
 
 /** What a group's notification says now; [title] is null when the group is not to be announced. */
@@ -85,7 +91,7 @@ class MessageNotifications(
     @Volatile var visibleConversationId: String? = null
         set(value) {
             field = value
-            value?.let(sink::cancel)
+            value?.let(::cancel)
         }
 
     @Synchronized
@@ -139,6 +145,7 @@ class MessageNotifications(
                 ),
             )
         }
+        announceReactions(previews, labels)
         for (conversationId in groups.invitations()) {
             val invitation = groups.notice(conversationId) ?: continue
             if (conversationId != visibleConversationId) {
@@ -157,9 +164,58 @@ class MessageNotifications(
         if (highest != after) marks.lastOrder = highest
     }
 
+    /** Neither an unread message nor a reason to move the chat up: only a silent notice, the latest of each chat. */
+    private fun announceReactions(previews: Boolean, labels: Map<String, String>) {
+        for (id in sink.shownReactions()) if (!hearsReactions(id)) sink.cancelReaction(id)
+        val dao = chat.reactionDao()
+        val fresh = dao.unannounced()
+        for ((conversationId, reaction) in fresh.associateBy { it.conversationId }) {
+            if (conversationId == visibleConversationId || !hearsReactions(conversationId)) continue
+            val emoji = reaction.emoji
+            if (emoji == null) {
+                sink.cancelReaction(conversationId)
+                continue
+            }
+            val group = groups.notice(conversationId)
+            val contact = chat.installationDao().conversation(conversationId)?.contactId
+            val to = messageText(reaction)
+            sink.postReaction(
+                ConversationNotice(
+                    conversationId,
+                    title = if (!previews) null else group?.title ?: labels[contact],
+                    text = if (!previews) null else {
+                        val who = if (group == null) "Reacted" else "${groups.sender(conversationId, reaction.reactor)} reacted"
+                        "$who $emoji to: $to".take(MAX_PREVIEW_CHARS)
+                    },
+                    unread = 0,
+                ),
+            )
+        }
+        chat.inTransaction {
+            // A newer change of the same person stays to be told.
+            for (told in fresh) {
+                dao.reaction(told.conversationId, told.author, told.messageId, told.reactor)
+                    ?.takeIf { it.seq == told.seq }?.let { dao.save(it.copy(announce = false)) }
+            }
+        }
+    }
+
+    private fun messageText(reaction: ReactionEntity): String = chat.supportDatabase().query(
+        "SELECT content FROM message WHERE conversationId = ? AND senderIdentityId = ? AND id = ?",
+        arrayOf<Any>(reaction.conversationId, reaction.author, reaction.messageId),
+    ).use { if (it.moveToFirst()) it.getString(0) else "" }
+
+    private fun hearsReactions(conversationId: String): Boolean {
+        groups.notice(conversationId)?.let { return !it.invitation }
+        val conversation = chat.installationDao().conversation(conversationId) ?: return false
+        val contact = chat.installationDao().contact(conversation.contactId) ?: return false
+        return !conversation.muted && !contact.muted && !contact.blocked && contact.retiredAtMs == null
+    }
+
     /** Takes sender and message out of notifications already shown, without alerting again. */
     @Synchronized
     fun redact() {
+        sink.shownReactions().forEach(sink::cancelReaction)
         for (id in sink.shown()) {
             val unread = chat.installationDao().conversation(id)?.unreadCount ?: groups.notice(id)?.unread ?: continue
             sink.post(ConversationNotice(id, title = null, text = null, unread = unread, quiet = true))
@@ -167,7 +223,10 @@ class MessageNotifications(
     }
 
     /** Call after history of a conversation was deleted, so no deleted preview stays visible. */
-    fun cancel(conversationId: String) = sink.cancel(conversationId)
+    fun cancel(conversationId: String) {
+        sink.cancel(conversationId)
+        sink.cancelReaction(conversationId)
+    }
 
     private fun eligible(conversationId: String): Boolean {
         val dao = chat.installationDao()
@@ -217,7 +276,28 @@ class AndroidNotificationSink(context: Context) : NotificationSink {
         .filter { it.id == ID }
         .mapNotNullTo(HashSet()) { it.tag }
 
-    private fun builder() = Notification.Builder(context, CHANNEL)
+    override fun postReaction(notice: ConversationNotice) {
+        if (!manager.areNotificationsEnabled()) return
+        // Low importance: no sound, vibration or pop-up.
+        manager.createNotificationChannel(
+            NotificationChannel(REACTIONS, "Reactions", NotificationManager.IMPORTANCE_LOW),
+        )
+        manager.notify(
+            notice.conversationId, REACTION_ID,
+            builder(REACTIONS).setContentTitle(notice.title ?: GENERIC_REACTION).setContentText(notice.text)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(builder(REACTIONS).setContentTitle(GENERIC_REACTION).build())
+                .setContentIntent(open(notice.conversationId)).build(),
+        )
+    }
+
+    override fun cancelReaction(conversationId: String) = manager.cancel(conversationId, REACTION_ID)
+
+    override fun shownReactions(): Set<String> = manager.activeNotifications
+        .filter { it.id == REACTION_ID }
+        .mapNotNullTo(HashSet()) { it.tag }
+
+    private fun builder(channel: String = CHANNEL) = Notification.Builder(context, channel)
         .setSmallIcon(android.R.drawable.stat_notify_chat)
         .setCategory(Notification.CATEGORY_MESSAGE)
         .setAutoCancel(true)
@@ -240,7 +320,10 @@ class AndroidNotificationSink(context: Context) : NotificationSink {
         const val CHANNEL = "messages"
         const val EXTRA_CONVERSATION_ID = "us.voidpoint.arqs.chat.conversation"
         const val ACTION_OPEN_CONVERSATION = "us.voidpoint.arqs.chat.OPEN_CONVERSATION"
+        private const val REACTIONS = "reactions"
         private const val ID = 1
+        private const val REACTION_ID = 2
         private const val GENERIC = "New message"
+        private const val GENERIC_REACTION = "New reaction"
     }
 }
