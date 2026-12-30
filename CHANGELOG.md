@@ -2,6 +2,15 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.26.0 (2026-12-29)
+
+Test build with group chats on (`-Pgroups`).
+
+- Files travel in packets of 1 MB instead of 256 KB, with up to 1,200 sends a minute, without any setting. The largest file is now about 19 GB, storage permitting, instead of 1.2 GB.
+- Before the first large file the app checks that the server takes packets of that size, and uses 256 KB if not. Limits you set yourself are kept.
+- With group chats off, nothing says any more that you read a group message you have since deleted.
+- A wrong clock is still distrusted after the device restarts. A single server error is no longer reported as a stuck inbox.
+
 ## 0.25.2 (2026-12-29, `62893fe`)
 
 Test build with group chats on (`-Pgroups`). Corrections from the review of 0.25.1.

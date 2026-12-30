@@ -453,7 +453,13 @@ Decisions made later now apply to work prepared earlier. The outbox asks, at the
 - A clock that is already wrong when the device starts is not noticed. A change of more than 15 minutes, including a correction, delays expiry by up to a day.
 - A member running 0.25.1 can still send a read receipt for a file it has only been offered; the sender shows it as read once the file has arrived.
 - A download paused because storage ran out is shown as paused and is resumed by the user.
-- An inbox packet the pinned ARQS server cannot render (headers, data or meta nested about 256 deep) blocks that inbox. The app reports it as unreadable and acknowledges nothing; only a server change removes it.
+- A linked contact with a modified client can block an inbox (finding 8). The app reports it and loses nothing, but only a server change removes it. The owner accepted this for the first release; it is on the ARQS backlog.
 - Not addressed: Codex findings 1 and 18, the remainder of 24, and lifetime limits on repeated chunks.
 
 **Tested (test build 0.25.2, `62893fe`).** 911 tests with groups on and again with groups off (1 skipped, the live NetQ test). S7, S21 and Tab S6 updated in place from 0.25.1 against the live server: the three-device group test, a 40 MiB file paused and resumed, one cancelled and one stopped by a block. Not reviewed or merged.
+
+### Corrections after Codex's check of 0.25.2 (0.26.0)
+
+- A receipt for a group message that was deleted here is still recognized as the group's, through the deletion record. It is held while groups are off, and says which group it belongs to when they are on.
+- A doubt about the wall clock outlasts a restart of the device; the clock must then stay settled for a day. A clock that goes wrong while the device is off is still not noticed.
+- The inbox is reported as stuck only after the same single delivery failed three times in a row.

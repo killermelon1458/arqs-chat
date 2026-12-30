@@ -433,7 +433,7 @@ class RoomChatEngine(
         val type = FileNames.mediaType(action.mediaType)
         val length = action.source?.length() ?: action.bytes.size.toLong()
         if (length > fileLimit(name, type).bytes && contact.acceptsTransfers()) {
-            runtime.transfers.checkPacketSize(action.conversation.value)
+            runtime.transfers.checkPacketSize(action.conversation.value, length)
         }
         val limit = fileLimit(name, type)
         if (action.source != null && length > limit.bytes && contact.acceptsTransfers()) {

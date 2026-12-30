@@ -116,6 +116,16 @@ Derived values:
 
 These are calculated from the pinned sources, not yet measured. They match the estimates in the amendment. The 256 KiB limit is the source default; the deployed value is confirmed by the live single-byte boundary test.
 
+**Defaults since 0.26.0:** packets of 1 MiB and 1,200 sends a minute. The live server took a packet of 1,048,576 accounted bytes and refused one of 1,048,577 (2026-12-29).
+
+What a file is cut into is fixed once the other side has accepted it, so the size is settled first. Before the first file that needs it, the sender submits one packet of padding at the size wanted. It is an ordinary sealed transfer frame that the receiving engine ignores, and it expires after a minute. The answer is kept across restarts:
+
+- **Taken:** that size is used from then on.
+- **Refused:** 256 KiB is used, and the larger size is tried again after a week or when the setting changes.
+- **No answer within 10 seconds, or mobile data:** 256 KiB for this file. Tried again with a file at least 10 minutes later.
+
+If a server lowers its limit later, a transfer cut for the old size is offered again as a new message, and a file refused as a single packet is sent again in pieces. In both cases the other person may have to accept again. A transfer keeps its chunk size across an app update.
+
 The receiver puts its own `max_frame` in `file.accept.v1`, and the sender uses `B = min(own B, max_frame)`. If that `B` cannot hold the file, the transfer fails with that reason before any hashing.
 
 ### Hidden limits to derive or remove

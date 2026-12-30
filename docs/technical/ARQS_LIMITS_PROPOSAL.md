@@ -4,7 +4,7 @@
 
 ## Problem
 
-A client that splits data into packets needs the server's packet limit. In ARQS `471ddc7e0ecd86b745294072cc308d239f19f47d` the limits are live-editable runtime settings, but no client endpoint reports them: `/health` returns status and time, and `/stats` returns counters. An oversize packet is rejected with `400 packet exceeds max packet bytes`, without the limit. ARQS Chat assumes the source default of 262,144 and will not probe with test packets.
+A client that splits data into packets needs the server's packet limit. In ARQS `471ddc7e0ecd86b745294072cc308d239f19f47d` the limits are live-editable runtime settings, but no client endpoint reports them: `/health` returns status and time, and `/stats` returns counters. An oversize packet is rejected with `400 packet exceeds max packet bytes`, without the limit. ARQS Chat finds out with one packet of padding before its first large file, and falls back to 262,144 (see the [file transfer design](../implementation/FILE_TRANSFER_DESIGN.md)). A reported limit would make that unnecessary.
 
 ## Proposed addition
 

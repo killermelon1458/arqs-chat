@@ -263,12 +263,14 @@ class ChunkedTransfers(
     /**
      * Learns whether the server takes packets of the size wanted, before a file is cut for it. The
      * packet is padding that the other side's transfer engine ignores, and it expires within a
-     * minute. A connection too slow to deliver it in time keeps the smaller size.
+     * minute. A connection too slow to deliver it in time keeps the smaller size. [length] is the
+     * file's: one that only fits the larger size is worth the check in any case.
      */
-    suspend fun checkPacketSize(conversationId: UUID) = checking.withLock {
+    suspend fun checkPacketSize(conversationId: UUID, length: Long = 0) = checking.withLock {
         val size = server.unchecked() ?: return@withLock
         // Not worth a megabyte of mobile data, nor holding up one file after another.
-        if (metered() || checkedAt != 0L && clock() - checkedAt in 0 until CHECK_AGAIN_MS) return@withLock
+        val optional = length <= (plan()?.limit?.bytes ?: 0)
+        if (optional && (metered() || checkedAt != 0L && clock() - checkedAt in 0 until CHECK_AGAIN_MS)) return@withLock
         val path = outbound.transferPath(conversationId) ?: return@withLock
         val padding = FileFrame.encodeTransfer(ByteArray(limits.frameBudget().toInt()))
         val sealed = sealer.seal(path.relationshipId, padding) as? SealResult.Sealed ?: return@withLock
@@ -314,7 +316,11 @@ class ChunkedTransfers(
         }
         val size = source.length()
         val plan = plan() ?: return rejected(ErrorCode.Oversize)
-        if (size <= 0 || size > plan.limit.bytes) return rejected(ErrorCode.Oversize)
+        if (size <= 0 || size > plan.limit.bytes) {
+            // It may fit once the server has said what it takes.
+            val fits = size > 0 && server.unchecked() != null && size <= (plan(wanted = true)?.limit?.bytes ?: 0)
+            return rejected(if (fits) ErrorCode.Temporary else ErrorCode.Oversize)
+        }
         // A file sent again is already stored: the new entry shares that copy, which stays as long as
         // either entry refers to it.
         val stored = source.parentFile == sources

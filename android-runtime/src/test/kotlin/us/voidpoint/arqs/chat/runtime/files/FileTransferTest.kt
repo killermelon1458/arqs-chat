@@ -671,8 +671,18 @@ class FileTransferTest {
         alice.asInstalled()
         alice.metered = true
         val before = alice.submitted.size
-        alice.runtime.transfers.checkPacketSize(alice.conversationId(bob))
+        alice.runtime.transfers.checkPacketSize(alice.conversationId(bob), 1_000_000)
         assertEquals(before, alice.submitted.size)
+        // A file that only fits larger packets cannot go without it.
+        val huge = 2_000_000_000L
+        val source = java.io.File.createTempFile("huge", ".bin").apply { deleteOnExit() }
+        java.io.RandomAccessFile(source, "rw").use { it.setLength(huge) }
+        val sent = alice.runtime.transfers.send(alice.conversationId(bob), UUID.randomUUID(), "huge", "a/b", source) { null }
+        assertEquals(ErrorCode.Temporary, (sent as Admission.Rejected).error.code)
+        alice.runtime.transfers.checkPacketSize(alice.conversationId(bob), huge)
+        assertEquals(1_048_576, alice.limits.sendingBytes())
+        source.delete()
+        assertTrue(alice.runtime.transfers.plan()!!.limit.bytes > huge)
     }
 
     @Test
