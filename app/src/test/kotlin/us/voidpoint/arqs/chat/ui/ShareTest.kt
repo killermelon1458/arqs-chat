@@ -247,6 +247,11 @@ class ShareTest {
             context, Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(a, b, a)),
         )!!
         assertEquals(listOf(a, b), several.files)
+        fun withText(add: Intent.() -> Unit) = ShareInto.read(
+            context, Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(a, b)).apply(add),
+        )!!.text
+        assertEquals("one text", withText { putExtra(Intent.EXTRA_TEXT, "one text") })
+        assertEquals("x\ny", withText { putCharSequenceArrayListExtra(Intent.EXTRA_TEXT, arrayListOf<CharSequence>("x", "y")) })
         val clip = ShareInto.read(context, send { clipData = ClipData.newRawUri("", a) })!!
         assertEquals(listOf(a), clip.files)
         val page = ShareInto.read(context, send { putExtra(Intent.EXTRA_SUBJECT, "Title"); putExtra(Intent.EXTRA_TEXT, "https://x.org") })!!
@@ -266,6 +271,12 @@ class ShareTest {
             assertTrue(bad, read.files.isEmpty())
             assertNotNull(read.problem)
         }
+    }
+
+    /** Such as the test app beside the release app. */
+    @Test fun anAppWithASimilarNameMayShare() {
+        val uri = Uri.parse("content://${context.packageName}.debug.open/a")
+        assertEquals(listOf(uri), ShareInto.read(context, send { putExtra(Intent.EXTRA_STREAM, uri) })!!.files)
     }
 
     @Test fun tooMuchIsRefused() {

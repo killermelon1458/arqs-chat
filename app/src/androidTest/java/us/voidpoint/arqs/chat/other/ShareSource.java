@@ -45,7 +45,7 @@ public class ShareSource extends Activity {
         share.setClipData(clip(files));
         startActivity(share);
         finish();
-        getWindow().getDecorView().postDelayed(() -> System.exit(0), 1_000);
+        new android.os.Handler(getMainLooper()).postDelayed(() -> System.exit(0), 1_000);
     }
 
     private static android.content.ClipData clip(ArrayList<Uri> files) {

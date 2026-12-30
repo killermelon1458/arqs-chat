@@ -56,8 +56,9 @@ class ShareInto : Activity() {
             val clip = intent.clipData
             if (files.isEmpty() && clip != null) files = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
             files = files.distinct()
-            val texts = if (several) intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT).orEmpty().filterNotNull()
-            else listOfNotNull(intent.getCharSequenceExtra(Intent.EXTRA_TEXT))
+            // Beside several files some apps put a list of texts, and some a single one.
+            val texts = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let(::listOf)
+                ?: intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT).orEmpty().filterNotNull()
             val text = texts.joinToString("\n").ifBlank { null }
                 ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()?.takeIf { files.isEmpty() && it.isNotBlank() }
             val usable = files.filter { usable(context, it) }
@@ -80,7 +81,7 @@ class ShareInto : Activity() {
             if (uri.scheme != "content") return false
             // A user number before the @ leads to the same provider.
             val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotEmpty() } ?: return false
-            if (authority.startsWith(context.packageName, ignoreCase = true)) return false
+            // Its own providers are always visible to an app. Unknown ones are other apps' that it may not see.
             return context.packageManager.resolveContentProvider(authority, 0)?.packageName != context.packageName
         }
 

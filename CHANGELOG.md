@@ -2,7 +2,16 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.31.0 (2026-12-30)
+## 0.32.0 (2026-12-30)
+
+Test build with group chats on (`-Pgroups`).
+
+- **Test builds are an app of their own**, "ARQS Chat Test" with an orange icon, beside the coming release app. This version starts fresh and does not replace the installed one.
+- The app has an icon.
+- Release build with a key that the owner supplies, and a check of the finished APK before publishing.
+- Fixed: shared text was lost when several files came with it, and files from apps with a similar ID were refused.
+
+## 0.31.0 (2026-12-30, `94105c3`)
 
 Test build with group chats on (`-Pgroups`).
 
