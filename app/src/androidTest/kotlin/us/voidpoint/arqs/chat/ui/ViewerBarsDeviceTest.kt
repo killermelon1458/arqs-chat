@@ -63,9 +63,8 @@ class ViewerBarsDeviceTest {
             MessageId(UUID.randomUUID()), Direction.Incoming, "clip.mp4", 3, Instant.EPOCH, null, null, null,
             attachment = Attachment("clip.mp4", "video/mp4", clip.length(), true),
         )
-        var open by mutableStateOf(true)
-        // The key that woke the screen gives a control the focus, which rightly keeps the controls up.
-        instrumentation.setInTouchMode(true)
+        val chat = ConversationId(UUID.randomUUID())
+        var open by mutableStateOf(false)
         // The app's own activity, since a compose test rule runs effects on a clock of its own.
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         SystemClock.sleep(2_000)
@@ -73,17 +72,28 @@ class ViewerBarsDeviceTest {
             ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().single()
         }
         onMain { activity.setContent {
-            if (open) VideoViewer(model, ConversationId(UUID.randomUUID()), message, PhotoActions({}, {}, {}, {})) { open = false }
+            if (open) VideoViewer(model, chat, message, PhotoActions({}, {}, {}, {})) { open = false }
         } }
-        val playback = Playback.of(context)
-        val end = SystemClock.elapsedRealtime() + 15_000
-        while (!onMain { playback.view.playing }) { assertTrue("plays", SystemClock.elapsedRealtime() < end); SystemClock.sleep(100) }
-        // The controls hide after five seconds, counted again when playback starts late.
-        var hidden = bar()
-        while (hidden >= 20 && SystemClock.elapsedRealtime() < end + 10_000) { SystemClock.sleep(500); hidden = bar() }
         val size = android.graphics.Point().also {
             @Suppress("DEPRECATION") (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealSize(it)
         }
+        // Touched first, as a person does to open a video. A test starts as if a keyboard were in use, and
+        // older Android then gives a control the focus, which rightly keeps the controls up.
+        SystemClock.sleep(1_000)
+        shell("input tap ${size.x / 2} ${size.y / 2}")
+        SystemClock.sleep(500)
+        onMain { open = true }
+        val playback = Playback.of(context)
+        val end = SystemClock.elapsedRealtime() + 15_000
+        while (!onMain { playback.view.playing }) {
+            if (SystemClock.elapsedRealtime() > end) {
+                val state = onMain { "${activity.lifecycle.currentState} clip=${playback.current != null} wanted=${playback.view.wanted} failed=${playback.view.failed} state=${playback.player?.playbackState}" }
+                throw AssertionError("does not play: $state " + Regex("mCurrentFocus=.*").findAll(shell("dumpsys window")).joinToString { it.value })
+            }
+            SystemClock.sleep(100)
+        }
+        SystemClock.sleep(7_000) // the controls hide after five
+        val hidden = bar()
         val swipe = "input swipe ${size.x / 2} 1 ${size.x / 2} ${size.y / 3} 250"
         shell(swipe)
         val seen = (1..4).map { SystemClock.sleep(350); bar() }

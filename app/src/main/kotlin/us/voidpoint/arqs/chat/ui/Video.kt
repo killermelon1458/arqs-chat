@@ -15,9 +15,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -189,7 +191,10 @@ fun VideoScreen(
     picture: @Composable () -> Unit,
 ) {
     val tap by rememberUpdatedState(onTap)
-    val focus = LocalFocusManager.current
+    // The picture has the focus, not a control. Before Android 9 a window gives it to its first control even
+    // when touched, and gives it back when cleared, which would keep the controls up for good.
+    val rest = remember { FocusRequester() }
+    LaunchedEffect(Unit) { rest.requestFocus() }
     // Selecting text gives its container the focus.
     var topFocus by remember { mutableStateOf(false) }
     var bottomFocus by remember { mutableStateOf(false) }
@@ -206,8 +211,8 @@ fun VideoScreen(
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
             // A tap beside selected text lets it go, as elsewhere, before it does anything else.
-            Modifier.fillMaxSize().pointerInput(Unit) {
-                detectTapGestures { if (selected) focus.clearFocus() else tap() }
+            Modifier.fillMaxSize().focusRequester(rest).focusTarget().pointerInput(Unit) {
+                detectTapGestures { if (selected) rest.requestFocus() else tap() }
             },
             contentAlignment = Alignment.Center,
         ) { picture() }
