@@ -573,7 +573,7 @@ class GroupDeviceTest {
                 val to = await("the group", 300) { group()?.takeIf { it.state == GroupState.Active } }.conversation
                 val name = arguments.getString("file")!!
                 val act = arguments.getString("act")
-                val offer = await("offer", 600) { history(to).firstOrNull { it.attachment?.name == name } }
+                val offer = await("offer", 600) { history(to).firstOrNull { it.attachment?.name == name && it.attachment?.transfer != null } }
                 check(contacts().values.none { named(it.conversation, name).isNotEmpty() }) { "it is in a direct chat too" }
                 report("offered ${offer.attachment?.transfer?.phase} ${offer.attachment?.size}")
                 if (act == "decline") {
