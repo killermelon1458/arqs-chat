@@ -126,6 +126,8 @@ What a file is cut into is fixed once the other side has accepted it, so the siz
 
 If a server lowers its limit later, a transfer cut for the old size is offered again as a new message, and a file refused as a single packet is sent again in pieces. In both cases the other person may have to accept again. A transfer keeps its chunk size across an app update.
 
+What is queued at the server ahead of a text is bounded in bytes, not in chunks: the first request is for at most 24 MB, and after that for what arrived in the last 8 seconds, at least about 3 MB. So larger packets do not make a text wait longer on a slow link.
+
 The receiver puts its own `max_frame` in `file.accept.v1`, and the sender uses `B = min(own B, max_frame)`. If that `B` cannot hold the file, the transfer fails with that reason before any hashing.
 
 ### Hidden limits to derive or remove

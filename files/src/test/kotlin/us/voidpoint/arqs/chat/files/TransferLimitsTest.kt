@@ -62,4 +62,16 @@ class TransferLimitsTest {
         assertEquals(1200, chunkWindow(4800, 1000))
         assertEquals(2, chunkWindow(1, 1))
     }
+
+    @Test
+    fun largerPacketsDoNotPutMoreBytesAheadOfAText() {
+        for ((chunk, least, first) in listOf(Triple(196_025L, 16, 122), Triple(785_849L, 4, 30))) {
+            assertEquals(least, leastQueued(chunk))
+            assertEquals(first, firstQueued(chunk))
+        }
+        assertEquals("small packets keep the count they had", 16, leastQueued(64))
+        assertEquals(2, leastQueued(5_699_417))
+        assertEquals(4, firstQueued(5_699_417))
+        assertEquals(2, firstQueued(100_000_000))
+    }
 }

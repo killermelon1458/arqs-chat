@@ -64,6 +64,15 @@ fun largestStorable(free: Long, chunkSize: Long): Long {
  */
 fun chunkWindow(fileSends: Int, inboxBatch: Int): Int = maxOf(2, minOf(fileSends / 4, inboxBatch * 2))
 
+/** The least that is kept asked for, about 3 MB whatever the chunk size. */
+fun leastQueued(chunkSize: Long): Int = chunksIn(3_200_000, chunkSize).coerceIn(2, 16)
+
+/** The first request, while the speed of the link is unknown: a text may have to wait behind all of it. */
+fun firstQueued(chunkSize: Long): Int = maxOf(leastQueued(chunkSize), chunksIn(24_000_000, chunkSize))
+
+private fun chunksIn(bytes: Long, chunkSize: Long): Int =
+    (bytes / maxOf(1, chunkSize)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
 private fun saturatingMultiply(a: Long, b: Long): Long = if (a > Long.MAX_VALUE / b) Long.MAX_VALUE else a * b
 
 /** Kind and length header of a TACR file frame (design section 4: `B = Pmax - 6`). */

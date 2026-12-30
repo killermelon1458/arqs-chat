@@ -1,6 +1,8 @@
 package us.voidpoint.arqs.chat.files.transfer
 
 import java.util.UUID
+import us.voidpoint.arqs.chat.files.firstQueued
+import us.voidpoint.arqs.chat.files.leastQueued
 
 /**
  * The transfer state machine (design sections 5 to 7). Only records decide what exists and what is
@@ -637,7 +639,7 @@ class TransferCoordinator(
         // Only what should arrive within a few seconds is queued at the server, so that a message
         // sent meanwhile is not stuck behind a long line of pieces. A faster link asks for more.
         while (arrivals.isNotEmpty() && now() - arrivals.first().first >= QUEUE_MS) arrivals.removeFirst()
-        val paced = minOf(window(), maxOf(MIN_QUEUE, arrivals.sumOf { it.second }))
+        val arrived = arrivals.sumOf { it.second }
         for (record in receiving) {
             val status = engine.status(record.key) ?: continue
             if (status.restoring || status.phase != EnginePhase.Receiving && status.phase != EnginePhase.Repairing) continue
@@ -646,9 +648,10 @@ class TransferCoordinator(
             if (asked?.sent == false) continue
             // After a restart or a pause, what was asked for before may still be queued.
             if (asked == null && !drained) continue
-            // Choosing again after silence takes the whole window: a few lost pieces asked for
+            // Choosing again after silence asks for many at once: a few lost pieces asked for
             // alone, over and over, would look to the sender like a transfer going nowhere.
-            val total = if (asked == null) window() else paced
+            val least = if (asked == null) firstQueued(record.chunkSize) else leastQueued(record.chunkSize)
+            val total = minOf(window(), maxOf(least, arrived))
             val share = maxOf(1, total / receiving.size)
             val outstanding = maxOf(0, (asked?.target ?: 0) - status.validatedCount)
             if (outstanding > share / 2) continue
@@ -772,7 +775,6 @@ class TransferCoordinator(
         const val REFUSALS_PER_MINUTE = 10
         /** How far ahead of the link pieces are asked for. */
         const val QUEUE_MS = 8_000L
-        const val MIN_QUEUE = 16
         const val FIRST_BACKOFF_MS = 30_000L
         const val AFTER_CHANGE_MS = 10_000L
         const val MAX_BACKOFF_MS = 3_600_000L
