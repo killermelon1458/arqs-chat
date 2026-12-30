@@ -12,11 +12,13 @@ class TransferCoordinator(
     private val store: TransferStore,
     private val controls: TransferControls,
     private val files: TransferFiles,
-    /** Largest frame this device accepts and, when sending, produces. */
+    /** Largest frame this device accepts. */
     private val maxFrame: () -> Long,
     /** Chunks outstanding over all incoming transfers. */
     private val window: () -> Int,
     private val now: () -> Long,
+    /** Largest frame this device produces. */
+    private val maxSendFrame: () -> Long = maxFrame,
 ) {
     private class Pace(var at: Long, var attempts: Int)
 
@@ -360,7 +362,7 @@ class TransferCoordinator(
         if (record == null || !record.sending) return
         when (record.state) {
             TransferState.Offered -> {
-                val budget = minOf(maxFrame(), peerMaxFrame)
+                val budget = minOf(maxSendFrame(), peerMaxFrame)
                 if (budget <= CHUNK_OVERHEAD) return fail(record, TransferReason.TooLarge)
                 val active = record.copy(
                     state = TransferState.Active, budget = budget, chunkSize = budget - CHUNK_OVERHEAD, updatedAt = now(),

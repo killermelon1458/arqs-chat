@@ -24,11 +24,11 @@ fun AdvancedLimits(model: AppViewModel, limits: LimitSettings) {
     Note("Only for a server you know allows more. A value that is too high slows transfers down or is refused.")
     OutlinedTextField(
         packet, { packet = it }, Modifier.fillMaxWidth(), singleLine = true, isError = !packetOk,
-        label = { Label("Packet size in KiB (default 256)") }, keyboardOptions = numbers,
+        label = { Label("Packet size in KiB (default 1024)") }, keyboardOptions = numbers,
     )
     OutlinedTextField(
         sends, { sends = it }, Modifier.fillMaxWidth(), singleLine = true, isError = !sendsOk,
-        label = { Label("Sends per minute (default 600)") }, keyboardOptions = numbers,
+        label = { Label("Sends per minute (default 1200)") }, keyboardOptions = numbers,
     )
     limits.refusedPacketKib?.let { Text(refusedPacketText(it), color = MaterialTheme.colorScheme.error) }
     WideOutlinedButton("Save limits", enabled = packetOk && sendsOk) {
@@ -42,5 +42,4 @@ fun AdvancedLimits(model: AppViewModel, limits: LimitSettings) {
 }
 
 fun refusedPacketText(kib: Int): String =
-    "The server refused packets of $kib KiB, so 256 KiB is used and files are being sent again. " +
-        "Check Settings > Advanced > Packet size."
+    "The server refused packets of $kib KiB, so 256 KiB is used."

@@ -1,12 +1,16 @@
 package us.voidpoint.arqs.chat
 
 import android.os.Bundle
+import android.os.Debug
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -107,6 +111,84 @@ class GroupDeviceTest {
     private suspend fun approve(session: SessionId) {
         val view = (engine.pairing(session).first { it !is Load.Loading } as Load.Data).value
         engine.submit(Command.ApprovePairing(session, view.review!!, null)).ok()
+    }
+
+    // Measuring a transfer: sizes given by "packet" (KiB) and "sends", either left out for the default.
+
+    private suspend fun setLimits() {
+        if (arguments.getString("keepLimits") != null) return
+        engine.submit(
+            Command.SetLimits(arguments.getString("packet")?.toInt(), arguments.getString("sends")?.toInt()),
+        ).ok()
+    }
+
+    @Volatile private var peakPssKb = 0L
+    @Volatile private var peakHeapKb = 0L
+
+    private fun CoroutineScope.sampleMemory() = launch(Dispatchers.Default) {
+        val runtime = Runtime.getRuntime()
+        while (true) {
+            peakPssKb = maxOf(peakPssKb, Debug.getPss())
+            repeat(20) {
+                peakHeapKb = maxOf(peakHeapKb, (runtime.totalMemory() - runtime.freeMemory()) shr 10)
+                delay(100)
+            }
+        }
+    }
+
+    private fun reportMemory() =
+        report("memory peakPssMb=${peakPssKb shr 10} peakHeapMb=${peakHeapKb shr 10} maxHeapMb=${Runtime.getRuntime().maxMemory() shr 20}")
+
+    /** Milliseconds until the other side confirmed a text, or null when it took over two minutes. */
+    private suspend fun ping(to: ConversationId, text: String): Long? {
+        val started = System.nanoTime()
+        val id = engine.send(SendText(UUID.randomUUID(), to, text, null)).ok()
+        return kotlinx.coroutines.withTimeoutOrNull(120_000) {
+            while (history(to).none { it.id == id && it.evidence in setOf(Evidence.PeerAccepted, Evidence.Read) }) delay(100)
+            (System.nanoTime() - started) / 1_000_000
+        }
+    }
+
+    private fun CoroutineScope.pings(to: ConversationId, label: String) = launch(Dispatchers.Default) {
+        var n = 0
+        while (true) {
+            report("text $label ${ping(to, "$label ${++n}") ?: "none"}ms")
+            delay(8_000)
+        }
+    }
+
+    /** Every block differs, and nothing repeats. Returns its SHA-256. */
+    private fun writeLarge(to: File, mib: Int): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val block = ByteArray(1 shl 20).also { java.util.Random(to.name.hashCode().toLong()).nextBytes(it) }
+        to.outputStream().use { out ->
+            for (n in 0 until mib) {
+                for (at in 0 until block.size step 4096) java.nio.ByteBuffer.wrap(block, at, 8).putInt(n).putInt(at)
+                digest.update(block)
+                out.write(block)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Waits until the transfer of [name] is over, reporting how far it is. */
+    private suspend fun follow(to: ConversationId, name: String, direction: Direction) {
+        var reported = -1
+        val started = System.nanoTime()
+        var moving = 0L
+        await("end of $name", arguments.getString("limit")?.toInt() ?: 1500) {
+            val message = history(to).last { it.direction == direction && it.attachment?.name == name }
+            val transfer = message.attachment!!.transfer
+            val part = ((transfer?.fraction ?: 1f) * 100).toInt()
+            if (moving == 0L && part > 0) moving = System.nanoTime()
+            if (part / 10 != reported) {
+                reported = part / 10
+                report("$part% after ${(System.nanoTime() - started) / 1_000_000_000}s ${transfer?.phase} ${transfer?.hold ?: ""}")
+            }
+            check(transfer?.phase !in setOf(TransferPhase.Failed, TransferPhase.Cancelled)) { "ended as ${transfer?.phase}" }
+            (if (direction == Direction.Incoming) message.attachment!!.available else transfer?.phase == TransferPhase.Done).takeIf { it }
+        }
+        report("finished in ${(System.nanoTime() - started) / 1_000_000}ms moving ${(System.nanoTime() - moving) / 1_000_000}ms")
     }
 
     @Test
@@ -309,6 +391,80 @@ class GroupDeviceTest {
                     report("sha256=${sha256(engine.file(contact.conversation, id, Direction.Incoming)!!)}")
                     delay(8_000)
                 }
+            }
+            // A measured file to the one peer named, with texts timed before and during it.
+            "measureSend", "offerLarge" -> {
+                setLimits()
+                val to = await("contact") { contacts()[peers.single()] }.conversation
+                val name = arguments.getString("file")!!
+                val source = File(context.cacheDir, name)
+                report("sha256=" + writeLarge(source, arguments.getString("mib")!!.toInt()))
+                if (step == "measureSend") repeat(3) { report("text before ${ping(to, "before ${it + 1}") ?: "none"}ms") }
+                val memory = sampleMemory()
+                engine.sendFile(
+                    SendFile(
+                        UUID.randomUUID(), to, name, "application/octet-stream", ByteArray(0),
+                        source = source, mobileData = true,
+                    ),
+                ).ok()
+                source.delete()
+                if (step == "offerLarge") {
+                    // For the screen-off runs, which go on in the app itself once this process has ended.
+                    delay(arguments.getString("stay")?.toLong() ?: 10_000)
+                } else {
+                    val texts = pings(to, "out")
+                    follow(to, name, Direction.Outgoing)
+                    texts.cancel()
+                }
+                memory.cancel()
+                reportMemory()
+            }
+            "measureReceive" -> {
+                setLimits()
+                val to = await("contact") { contacts()[peers.single()] }.conversation
+                val name = arguments.getString("file")!!
+                val offer = await("offer", 600) {
+                    history(to).lastOrNull { it.direction == Direction.Incoming && it.attachment?.name == name }
+                }
+                val memory = sampleMemory()
+                engine.submit(Command.DownloadFile(to, offer.id))
+                val texts = pings(to, "in")
+                follow(to, name, Direction.Incoming)
+                texts.cancel()
+                memory.cancel()
+                reportMemory()
+                val file = engine.file(to, offer.id, Direction.Incoming)!!
+                report("size=${file.length()} sha256=${sha256(file)}")
+                delay(8_000)
+            }
+            // After the process was killed or the app ran by itself: waits for the end and checks the file.
+            "followOut", "followIn" -> {
+                setLimits()
+                val direction = if (step == "followOut") Direction.Outgoing else Direction.Incoming
+                val to = await("contact") { contacts()[peers.single()] }.conversation
+                val name = arguments.getString("file")!!
+                val memory = sampleMemory()
+                follow(to, name, direction)
+                memory.cancel()
+                reportMemory()
+                if (direction == Direction.Incoming) {
+                    val id = history(to).last { it.direction == direction && it.attachment?.name == name }.id
+                    val file = engine.file(to, id, direction)!!
+                    report("size=${file.length()} sha256=${sha256(file)}")
+                }
+                delay(8_000)
+            }
+            // Removes the test file and its message, to free the space.
+            "drop" -> {
+                val to = await("contact") { contacts()[peers.single()] }.conversation
+                val named = history(to).filter { it.attachment?.name == arguments.getString("file") }
+                named.forEach { engine.submit(Command.ConfirmDelete(to, it.id, it.order)).ok() }
+                report("dropped ${named.size}")
+                delay(3_000)
+            }
+            "limits" -> {
+                setLimits()
+                report("limits=" + engine.diagnostics.value.limits)
             }
             "state" -> report(state())
             // Removes only what the test made: the named group and the named peers.

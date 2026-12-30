@@ -122,6 +122,8 @@ class RuntimeDependencies(
     val metered: () -> Boolean = { false },
     val limits: Limits = Limits(user = limitStore::load),
     val fileLimits: FileLimits = FileLimits({ limits.current().packetBytes }),
+    /** As [fileLimits], for what is sent: only sizes the server is known to take. */
+    val sendLimits: FileLimits = FileLimits(limits::sendingBytes),
     /** What one inbox response may take. */
     val responseCapBytes: Long = FileLimits.DEFAULT_RESPONSE_CAP,
     /** What this build advertises to contacts; see [CHAT_FEATURES]. */
@@ -214,7 +216,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     /** Files that travel in several packets. */
     val transfers = ChunkedTransfers(
         chat, files, engine, E2eeOutboundSealer(deps.e2ee), ActiveTransport(::binding, health), deps.fileLimits,
-        deps.storageSpace, deps.clock, ::localIdentity, deps.limits, deps.downloads, deps.metered,
+        deps.sendLimits, deps.storageSpace, deps.clock, ::localIdentity, deps.limits, deps.downloads, deps.metered,
     )
     /** Group membership; inert while groups are off. */
     private val clockGuard = ClockGuard(deps.clock, deps.elapsed, deps.bootCount, deps.clockAnchor)
@@ -490,6 +492,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         if (ready() && binding().transport != null) {
             isolated(RuntimeHealth.Area.Sending) { groupChats.pump(localIdentity()) }
             engine.drain()
+            while (true) transfers.packetRefused(engine.refusedForSize.poll() ?: break)
         }
     }
 

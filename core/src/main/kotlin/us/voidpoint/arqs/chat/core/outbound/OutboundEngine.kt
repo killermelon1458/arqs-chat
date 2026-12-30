@@ -81,6 +81,9 @@ class OutboundEngine(
 
     fun slowDown() = fileShare.slowDown()
 
+    /** Files that went as one packet and were refused for its size, for the owner to send in pieces. */
+    val refusedForSize = java.util.concurrent.ConcurrentLinkedQueue<UUID>()
+
     private val sending = Mutex()
     private val limits = CodecLimits(policy.maxPayloadBytes, 4)
 
@@ -943,6 +946,9 @@ class OutboundEngine(
         }
         if (!transient) {
             stop(item, error, now)
+            if (failure.kind == TransportFailure.Oversize && item.kind == OutboundKind.Message && isFile(item)) {
+                refusedForSize += UUID.fromString(item.key)
+            }
             return
         }
         // Nothing left the device, so the attempt is given back and repeated at a short steady interval.

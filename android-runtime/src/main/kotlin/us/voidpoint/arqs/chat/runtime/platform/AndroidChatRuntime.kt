@@ -45,7 +45,7 @@ object AndroidChatRuntime {
         val heap = Runtime.getRuntime().maxMemory()
         val memoryPayload = FileLimits.memoryPayload(heap)
         val limitStore = PreferenceLimitStore(app)
-        val limits = Limits(user = limitStore::load)
+        val limits = Limits(user = limitStore::load, checks = PreferencePacketCheckStore(app))
         val e2ee = ChatE2ee(
             store, protector, config = chatE2eeConfig(memoryPayload.toInt()), clock = clock,
             identities = AndroidIdentityLifecycle(store, protector, clock),
@@ -73,6 +73,7 @@ object AndroidChatRuntime {
             metered = { app.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == true },
             limits = limits,
             fileLimits = FileLimits({ limits.current().packetBytes }, memoryPayload),
+            sendLimits = FileLimits(limits::sendingBytes, memoryPayload),
             responseCapBytes = FileLimits.responseCap(heap),
         )
     }

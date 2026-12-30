@@ -10,11 +10,11 @@ class LimitsTest {
         var server: LimitValues? = null
         var user = LimitValues()
         val limits = Limits({ server }, { user })
-        assertEquals(ServerLimits(262_144, 600, 60, 200), limits.current())
-        user = LimitValues(packetBytes = 1_048_576, sendsPerWindow = 1200)
         assertEquals(ServerLimits(1_048_576, 1200, 60, 200), limits.current())
+        user = LimitValues(packetBytes = 524_288, sendsPerWindow = 600)
+        assertEquals(ServerLimits(524_288, 600, 60, 200), limits.current())
         server = LimitValues(sendsPerWindow = 900, windowSeconds = 30)
-        assertEquals(ServerLimits(1_048_576, 900, 30, 200), limits.current())
+        assertEquals(ServerLimits(524_288, 900, 30, 200), limits.current())
     }
 
     private fun filesPerWindow(sends: Int): Int {
@@ -28,7 +28,7 @@ class LimitsTest {
 
     @Test fun aSlowDownReplySettlesJustUnderWhatTheServerAccepted() {
         var now = 0L
-        val share = SendShare({ ServerLimits() }) { now }
+        val share = SendShare({ ServerLimits(sendsPerWindow = 600) }) { now }
         fun window() = generateSequence { share.take().takeIf { it } }.count()
         share.slowDown() // nothing sent: nothing to hold back
         repeat(300) { share.take() }
@@ -44,15 +44,51 @@ class LimitsTest {
         assertEquals(480, window())
     }
 
-    @Test fun aRefusedPacketSizeFallsBackUntilTheSettingChanges() {
-        var user = LimitValues()
-        val limits = Limits(user = { user })
-        assertFalse("nothing to fall back from", limits.packetRefused())
-        user = LimitValues(packetBytes = 1_048_576)
-        assertTrue(limits.packetRefused())
+    @Test fun aLargePacketSizeIsUsedForSendingOnlyOnceTheServerHasTakenIt() {
+        val checks = MemoryPacketCheckStore()
+        val limits = Limits(checks = checks)
+        assertEquals(1_048_576L, limits.unchecked())
+        assertEquals(262_144, limits.sendingBytes())
+        assertEquals("what may be received does not wait", 1_048_576, limits.current().packetBytes)
+        limits.packetTaken(1_048_576)
+        assertEquals(null, limits.unchecked())
+        assertEquals(1_048_576, limits.sendingBytes())
+        assertEquals("kept across a restart", 1_048_576, Limits(checks = checks).sendingBytes())
+        limits.serverChanged()
+        assertEquals(262_144, limits.sendingBytes())
+    }
+
+    @Test fun aSizeUpTo256KiBNeedsNoCheck() {
+        for (size in listOf(65_536L, 262_144L)) {
+            val limits = Limits(user = { LimitValues(packetBytes = size) })
+            assertEquals(null, limits.unchecked())
+            assertEquals(size, limits.sendingBytes())
+            assertFalse("nothing to fall back from", limits.packetRefused(size))
+        }
+    }
+
+    @Test fun aRefusedPacketSizeFallsBackUntilTheSettingChangesOrAWeekHasPassed() {
+        var now = 1_000L
+        val checks = MemoryPacketCheckStore()
+        val limits = Limits(checks = checks, clock = { now })
+        limits.packetTaken(1_048_576)
+        assertTrue(limits.packetRefused(1_048_576))
         assertEquals(262_144, limits.current().packetBytes)
-        assertFalse(limits.packetRefused())
+        assertEquals("kept across a restart", 262_144, Limits(checks = checks, clock = { now }).current().packetBytes)
+        assertEquals(null, limits.unchecked())
         limits.settingsChanged()
-        assertEquals(1_048_576, limits.current().packetBytes)
+        assertEquals("tried again, not assumed", 262_144, limits.sendingBytes())
+        assertEquals(1_048_576L, limits.unchecked())
+        limits.packetRefused(1_048_576)
+        now += 7L * 24 * 60 * 60 * 1000
+        assertEquals(1_048_576L, limits.unchecked())
+    }
+
+    @Test fun aRefusedSizeAboveTheSettingLeavesTheSettingInUse() {
+        val limits = Limits()
+        limits.packetTaken(4_194_304)
+        assertTrue(limits.packetRefused(4_194_304))
+        limits.packetTaken(1_048_576)
+        assertEquals(1_048_576, limits.sendingBytes())
     }
 }

@@ -14,6 +14,8 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import tacr.v1.Capacity
 import us.voidpoint.arqs.chat.contract.Admission
 import us.voidpoint.arqs.chat.contract.ChatError
@@ -105,6 +107,7 @@ class ChunkedTransfers(
     private val sealer: OutboundSealer,
     private val transport: TransportPort,
     private val limits: FileLimits,
+    private val sendLimits: FileLimits,
     private val space: StorageSpace,
     private val clock: () -> Long,
     private val localIdentity: () -> String,
@@ -132,6 +135,8 @@ class ChunkedTransfers(
     private var tickedAt = 0L
     /** Follows the settings; a transfer already running keeps its chunk size. */
     private val budget get() = maxOf(112L, limits.frameBudget())
+    private val checking = Mutex()
+    private var checkedAt = 0L
     private var created: Pair<TacrTransferEngine, TransferCoordinator>? = null
 
     /** True once any transfer exists; until then nothing of TACR is opened. */
@@ -143,7 +148,8 @@ class ChunkedTransfers(
         get() = created ?: run {
             val engine = TacrTransferEngine(File(root, "state"), sources, objects, limits.memoryPayloadBytes)
             val coordinator = TransferCoordinator(
-                engine, store, controls, discard, maxFrame = { budget }, window = {
+                engine, store, controls, discard, maxFrame = { budget },
+                maxSendFrame = { maxOf(112L, sendLimits.frameBudget()) }, window = {
                     val now = server.current()
                     chunkWindow(now.fileSends, limits.maxInboxBatch(serverBatch = now.inboxBatch))
                 },
@@ -254,8 +260,30 @@ class ChunkedTransfers(
         if (used()) synchronized(this) { coordinator.nudgeNow() }
     }
 
-    /** The largest file that may be offered now. */
-    fun plan(): ChunkPlan? = limits.chunkPlan(
+    /**
+     * Learns whether the server takes packets of the size wanted, before a file is cut for it. The
+     * packet is padding that the other side's transfer engine ignores, and it expires within a
+     * minute. A connection too slow to deliver it in time keeps the smaller size.
+     */
+    suspend fun checkPacketSize(conversationId: UUID) = checking.withLock {
+        val size = server.unchecked() ?: return@withLock
+        // Not worth a megabyte of mobile data, nor holding up one file after another.
+        if (metered() || checkedAt != 0L && clock() - checkedAt in 0 until CHECK_AGAIN_MS) return@withLock
+        val path = outbound.transferPath(conversationId) ?: return@withLock
+        val padding = FileFrame.encodeTransfer(ByteArray(limits.frameBudget().toInt()))
+        val sealed = sealer.seal(path.relationshipId, padding) as? SealResult.Sealed ?: return@withLock
+        if (!outbound.chargeFileSend()) return@withLock
+        checkedAt = clock()
+        val result = withTimeoutOrNull(CHECK_TIMEOUT_MS) {
+            transport.submit(outbound.framePacket(path, sealed.envelope, CHECK_TTL_SECONDS))
+        }
+        if (result is TransportResult.Ok) server.packetTaken(size)
+        else if ((result as? TransportResult.Failed)?.kind == TransportFailure.Oversize) server.packetRefused(size)
+        note("packets of ${size / 1024} KiB: ${if (result is TransportResult.Ok) "taken" else (result as? TransportResult.Failed)?.kind ?: "too slow"}")
+    }
+
+    /** The largest file that may be offered now, or with [wanted] once the packet size is checked. */
+    fun plan(wanted: Boolean = false): ChunkPlan? = (if (wanted) limits else sendLimits).chunkPlan(
         { b, c -> Capacity.maxObjectLength(b, c) ?: 0 },
         sourceCopyFree = space.availableForFiles(files.directory),
     )
@@ -400,12 +428,39 @@ class ChunkedTransfers(
         val row = chat.fileDao().byMessageId(id.toString()).firstOrNull {
             it.conversationId == conversationId.toString() && it.senderIdentityId == localIdentity()
         } ?: return null
+        if (store.get(TransferKey(row.relationshipId, id)) == null) return sendInPieces(row)
         val record = store.get(TransferKey(row.relationshipId, id))
             ?.takeIf { it.sending && !it.state.open && it.state != TransferState.Done } ?: return null
         val source = File(files.directory, row.localName ?: return rejected(ErrorCode.Invalid))
         if (!source.isFile) return rejected(ErrorCode.StorageUnavailable)
         check(record.key.transferId == id)
         return send(conversationId, UUID.randomUUID(), row.name, row.mediaType, source) { null }
+    }
+
+    /**
+     * A file that went as one packet and was refused for its size goes again in pieces, as a new
+     * message. Null when that is not what happened to it.
+     */
+    private fun sendInPieces(row: FileTransferEntity): Admission<MessageId>? {
+        val messages = chat.messageDao()
+        val message = messages.message(row.recipientIdentityId, row.senderIdentityId, row.messageId)
+            ?.takeIf { it.failureReason == TransportFailure.Oversize.name } ?: return null
+        val source = File(files.directory, row.localName ?: return null).takeIf { it.isFile } ?: return null
+        val payload = FileLimits.FRAME_HEADER_BYTES + FileFrame.maxMetadataBytes(row.name, row.mediaType) + row.size
+        if (!server.packetRefused(limits.accountedSize(limits.envelopeSize(payload)))) return null
+        val sent = send(UUID.fromString(row.conversationId), UUID.randomUUID(), row.name, row.mediaType, source) { null }
+        if (sent is Admission.Accepted) {
+            messages.updateMessage(
+                message.copy(failureReason = "TRANSFER_" + TransferReason.PacketSize.name, retryable = false, updatedAtMs = clock()),
+            )
+        }
+        return sent
+    }
+
+    /** The server refused this file, which went as one packet, for its size. */
+    @Synchronized
+    fun packetRefused(messageId: UUID) {
+        chat.fileDao().byMessageId(messageId.toString()).filter { it.senderIdentityId == localIdentity() }.forEach { sendInPieces(it) }
     }
 
     /** False when this message is not a transfer that can be paused or resumed. */
@@ -694,7 +749,9 @@ class ChunkedTransfers(
                 synchronized(this) { if (unsent.size < MAX_PARALLEL) unsent.addLast(outgoing) }
                 pausedUntil = clock() + (result.retryAfterSeconds?.coerceIn(1, 3600)?.times(1000) ?: RETRY_MS)
             }
-            TransportFailure.Oversize -> if (server.packetRefused()) prepareAgain()
+            TransportFailure.Oversize -> {
+                if (server.packetRefused(outgoing.packet.base64Body.length + FileLimits.JSON_OVERHEAD)) prepareAgain()
+            }
             // Dropped: the receiver asks again for what it lacks.
             else -> Unit
         }
@@ -702,13 +759,13 @@ class ChunkedTransfers(
     }
 
     /**
-     * The server refused the packet size the settings asked for. What was cut for it is offered
-     * again as new messages at the default size.
+     * The server no longer takes packets of a size it took before. What was cut for that is offered
+     * again as new messages at the smaller size; the other transfers go on.
      */
     @Synchronized
     private fun prepareAgain() {
-        unsent.clear()
-        for (record in store.all().filter { it.sending && it.state.open }) {
+        val most = sendLimits.frameBudget()
+        for (record in store.all().filter { it.sending && it.state == TransferState.Active && it.budget > most }) {
             val row = row(record.key) ?: continue
             val source = File(sources, record.ref ?: continue)
             if (!coordinator.refuseSize(record.key)) continue
@@ -911,5 +968,8 @@ class ChunkedTransfers(
         const val TICK_MS = 1_000L
         const val IDLE_MS = 500L
         const val RETRY_MS = 15_000L
+        const val CHECK_TIMEOUT_MS = 10_000L
+        const val CHECK_TTL_SECONDS = 60
+        const val CHECK_AGAIN_MS = 10L * 60 * 1000
     }
 }

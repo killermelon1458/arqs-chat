@@ -408,8 +408,9 @@ class RoomChatEngine(
         identityError()?.let { return@guarded it }
         fileRecipient(conversation) ?: return@guarded rejected(ErrorCode.Unsupported)
         val single = fileLimit(FileNames.sanitize(name), FileNames.mediaType(mediaType))
+        // The size the server is hoped to allow; [offerFile] checks it.
         val contact = fileRecipient(conversation)
-        val chunked = if (contact?.acceptsTransfers() == true) runtime.transfers.plan()?.limit else null
+        val chunked = if (contact?.acceptsTransfers() == true) runtime.transfers.plan(wanted = true)?.limit else null
         val limit = if (chunked != null && chunked.bytes > single.bytes) chunked else single
         Admission.Accepted(FileAllowance(limit.bytes, FileLimitCause.valueOf(limit.cause.name)))
     }
@@ -430,8 +431,11 @@ class RoomChatEngine(
         val contact = fileRecipient(action.conversation) ?: return rejected(ErrorCode.Unsupported)
         val name = FileNames.sanitize(action.name)
         val type = FileNames.mediaType(action.mediaType)
-        val limit = fileLimit(name, type)
         val length = action.source?.length() ?: action.bytes.size.toLong()
+        if (length > fileLimit(name, type).bytes && contact.acceptsTransfers()) {
+            runtime.transfers.checkPacketSize(action.conversation.value)
+        }
+        val limit = fileLimit(name, type)
         if (action.source != null && length > limit.bytes && contact.acceptsTransfers()) {
             return sendChunked(action, name, type)
         }
@@ -530,7 +534,7 @@ class RoomChatEngine(
         return dao.contact(row.contactId)?.takeIf { it.acceptsFiles() }
     }
 
-    private fun fileLimit(name: String, mediaType: String) = deps.fileLimits.singlePacket(
+    private fun fileLimit(name: String, mediaType: String) = deps.sendLimits.singlePacket(
         FileFrame.maxMetadataBytes(name, mediaType),
         deps.storageSpace.availableForFiles(deps.filesDirectory),
     )
@@ -1020,6 +1024,7 @@ class RoomChatEngine(
                     false
                 }
                 if (stored) {
+                    deps.limits.serverChanged()
                     recordEnrollment(
                         server, ServerState.Active, StoredEnrollment.Active,
                         result.outcome.identity.defaultEndpointId.toString(),
@@ -1396,7 +1401,7 @@ class RoomChatEngine(
             limits = deps.limitStore.load().let { set ->
                 LimitSettings(
                     set.packetBytes?.div(1024)?.toInt(), set.sendsPerWindow,
-                    deps.limits.refusedPacketBytes?.div(1024)?.toInt(),
+                    deps.limits.refusedPacketBytes?.let { ((it + 512) / 1024).toInt() },
                 )
             },
             lostKeyPairings = state.lostKeys,

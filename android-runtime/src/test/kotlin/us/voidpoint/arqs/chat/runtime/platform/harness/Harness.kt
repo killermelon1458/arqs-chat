@@ -113,7 +113,11 @@ internal class Node(
     var whileSubmitting: (() -> Unit)? = null
     /** Bytes this installation still has for files. */
     var space = Long.MAX_VALUE
-    val limitStore = MemoryLimitStore()
+    /** Small packets, so that small test files need several. */
+    val limitStore = MemoryLimitStore().apply { save(us.voidpoint.arqs.chat.core.limits.LimitValues(262_144, 600)) }
+    /** Large packets are taken as known to be accepted, unless a test says otherwise. */
+    val packetChecks = us.voidpoint.arqs.chat.core.limits.MemoryPacketCheckStore()
+        .apply { check = us.voidpoint.arqs.chat.core.limits.PacketCheck(takenBytes = Long.MAX_VALUE) }
     val downloads = us.voidpoint.arqs.chat.runtime.platform.MemoryDownloadStore()
     var metered = false
     var listFailure: TransportFailure? = null
@@ -198,11 +202,15 @@ internal class Node(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
             notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, groups = groups, limitStore = limitStore, downloads = downloads, metered = { metered },
-            limits = Limits(user = limitStore::load).also { limits = it },
+            limits = Limits(user = limitStore::load, checks = packetChecks, clock = { now }).also { limits = it },
             transports = { transport }, clock = { now + wallJump }, elapsed = { now }, clockAnchor = clockAnchor, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds, resumeQuietRounds = resumeRounds),
             fileLimits = FileLimits(
                 { limits.current().packetBytes },
+                heap?.let(FileLimits::memoryPayload) ?: FileLimits.DEFAULT_MEMORY_PAYLOAD,
+            ),
+            sendLimits = FileLimits(
+                { limits.sendingBytes() },
                 heap?.let(FileLimits::memoryPayload) ?: FileLimits.DEFAULT_MEMORY_PAYLOAD,
             ),
             responseCapBytes = heap?.let(FileLimits::responseCap) ?: FileLimits.DEFAULT_RESPONSE_CAP,

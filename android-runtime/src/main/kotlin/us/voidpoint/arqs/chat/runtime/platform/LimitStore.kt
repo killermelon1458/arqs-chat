@@ -2,6 +2,8 @@ package us.voidpoint.arqs.chat.runtime.platform
 
 import android.content.Context
 import us.voidpoint.arqs.chat.core.limits.LimitValues
+import us.voidpoint.arqs.chat.core.limits.PacketCheck
+import us.voidpoint.arqs.chat.core.limits.PacketCheckStore
 
 /** The user's Advanced limit settings. A missing value means "use the default". */
 interface LimitStore {
@@ -35,5 +37,27 @@ class PreferenceLimitStore(context: Context) : LimitStore {
     private companion object {
         const val PACKET = "packetBytes"
         const val SENDS = "sendsPerWindow"
+    }
+}
+
+class PreferencePacketCheckStore(context: Context) : PacketCheckStore {
+    private val preferences = context.applicationContext.getSharedPreferences("server-packet-check", Context.MODE_PRIVATE)
+
+    @Volatile private var value: PacketCheck? = null
+
+    override var check: PacketCheck
+        get() = value ?: PacketCheck(
+            preferences.getLong(TAKEN, 0), preferences.getLong(REFUSED, 0).takeIf { it > 0 }, preferences.getLong(REFUSED_AT, 0),
+        ).also { value = it }
+        set(check) {
+            preferences.edit().putLong(TAKEN, check.takenBytes).putLong(REFUSED, check.refusedBytes ?: 0)
+                .putLong(REFUSED_AT, check.refusedAtMs).apply()
+            value = check
+        }
+
+    private companion object {
+        const val TAKEN = "taken"
+        const val REFUSED = "refused"
+        const val REFUSED_AT = "refusedAt"
     }
 }
