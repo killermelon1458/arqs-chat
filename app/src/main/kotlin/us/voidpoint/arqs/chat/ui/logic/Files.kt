@@ -11,6 +11,8 @@ import us.voidpoint.arqs.chat.contract.FileLimitCause
 import us.voidpoint.arqs.chat.contract.FileRefusal
 import us.voidpoint.arqs.chat.contract.Message
 import us.voidpoint.arqs.chat.contract.SendStatus
+import us.voidpoint.arqs.chat.contract.TransferState
+import us.voidpoint.arqs.chat.contract.RecipientDelivery
 import us.voidpoint.arqs.chat.contract.TransferHold
 import us.voidpoint.arqs.chat.contract.TransferPhase
 
@@ -82,6 +84,7 @@ fun attachmentNote(message: Message): String? {
     val attachment: Attachment = message.attachment ?: return null
     val outgoing = message.direction == Direction.Outgoing
     attachment.transfer?.let { transfer ->
+        if (outgoing && message.deliveries.isNotEmpty()) return groupFileText(transfer)
         val percent = (transfer.fraction * 100).toInt()
         return when (transfer.phase) {
             TransferPhase.Offered -> when {
@@ -160,9 +163,54 @@ fun cancelLabel(message: Message): String = when {
     else -> "Cancel"
 }
 
-/** A send that was cancelled or failed can be offered again, as a new transfer. */
+/**
+ * A send that was cancelled or failed can be offered again, as a new transfer. In a group it goes to
+ * those who did not get it, once nothing of the first is under way any more.
+ */
 fun canSendAgain(message: Message): Boolean = message.direction == Direction.Outgoing &&
-    message.attachment?.transfer?.phase.let { it == TransferPhase.Cancelled || it == TransferPhase.Failed }
+    message.attachment?.transfer?.phase.let {
+        it == TransferPhase.Cancelled || it == TransferPhase.Failed ||
+            it == TransferPhase.Done && message.deliveries.any { one -> one.transfer?.phase == TransferPhase.Failed }
+    }
+
+private fun percent(transfer: TransferState) = (transfer.fraction * 100).toInt()
+
+/** The line in the bubble of an own file in a group; who has it is told below the bubble. */
+fun groupFileText(transfer: TransferState): String? = when (transfer.phase) {
+    TransferPhase.Offered -> if (transfer.hold == TransferHold.ByYou) "Paused." else "Waiting for the others to download it."
+    TransferPhase.Active -> when (transfer.hold) {
+        null, TransferHold.Queued -> "Sending, ${percent(transfer)}%."
+        TransferHold.WaitingForWifi -> "Waiting for Wi-Fi: over your mobile data limit, ${percent(transfer)}%. It goes on by itself."
+        TransferHold.ByYou, TransferHold.ByBoth -> "Paused, ${percent(transfer)}%."
+        else -> "Paused on the other side, ${percent(transfer)}%."
+    }
+    TransferPhase.Done -> null
+    TransferPhase.Failed -> "Not delivered."
+    TransferPhase.Cancelled -> if (transfer.cancelled == Cancelled.ByThem) "Declined." else "Cancelled by you."
+}
+
+/** How one member's copy stands, for Message info; null once it has arrived. */
+fun copyText(transfer: TransferState): String? = when (transfer.phase) {
+    TransferPhase.Offered -> when (transfer.hold) {
+        TransferHold.ByYou -> "Paused by you"
+        TransferHold.Queued -> "Waiting for its turn"
+        else -> "Not downloaded yet"
+    }
+    TransferPhase.Active -> when (transfer.hold) {
+        null, TransferHold.Queued -> "Sending, ${percent(transfer)}%"
+        TransferHold.WaitingForWifi -> "Waiting for Wi-Fi, ${percent(transfer)}%"
+        TransferHold.ByYou -> "Paused by you, ${percent(transfer)}%"
+        TransferHold.ByThem, TransferHold.ByBoth -> "Paused by them, ${percent(transfer)}%"
+        else -> "Paused at the resend limit, ${percent(transfer)}%. It tries again by itself"
+    }
+    TransferPhase.Done -> null
+    TransferPhase.Failed -> "Failed"
+    TransferPhase.Cancelled -> when (transfer.cancelled) {
+        Cancelled.ByThem -> "Declined"
+        Cancelled.ByYouTooLate -> "Cancelled, but they already had the whole file"
+        else -> "Cancelled by you"
+    }
+}
 
 fun canPauseFile(message: Message): Boolean = message.attachment?.transfer
     ?.let { it.phase == TransferPhase.Active && it.hold != TransferHold.ByYou && it.hold != TransferHold.ByBoth } == true
@@ -180,3 +228,13 @@ fun cancelFileAlreadyAcceptedNotice(message: Message): String? =
 /** The attach button looks disabled but still handles taps: sending is allowed, but the peer cannot receive files yet. */
 fun attachDisabledButTappable(allowed: Boolean, acceptsFiles: Boolean): Boolean =
     allowed && !acceptsFiles
+
+enum class CopyAction { Pause, Resume, Cancel }
+
+/** What the sender can do about one member's copy, whatever the others do. */
+fun copyActions(one: RecipientDelivery): List<CopyAction> {
+    val transfer = one.transfer ?: return emptyList()
+    if (one.leftBeforeArrival || transfer.phase != TransferPhase.Offered && transfer.phase != TransferPhase.Active) return emptyList()
+    val paused = transfer.hold == TransferHold.ByYou || transfer.hold == TransferHold.ByBoth
+    return listOf(if (paused) CopyAction.Resume else CopyAction.Pause, CopyAction.Cancel)
+}

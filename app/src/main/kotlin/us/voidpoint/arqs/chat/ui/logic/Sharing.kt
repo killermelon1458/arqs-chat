@@ -34,7 +34,7 @@ fun shareProblem(row: ConversationSummary, shared: Shared): String? = when {
 }
 
 fun shareProblem(group: GroupView, shared: Shared): String? = when {
-    shared.files.isNotEmpty() -> "Groups take only text for now"
     group.state != GroupState.Active -> groupBlockedText(group) ?: "Messages cannot be sent to this group now"
+    shared.files.isNotEmpty() && !group.canSendFiles -> "This group cannot receive files now"
     else -> null
 }

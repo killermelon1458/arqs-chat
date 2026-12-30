@@ -24,15 +24,18 @@ import us.voidpoint.arqs.chat.ui.logic.sizeParts
 
 /** The two choices of what downloads by itself, on Wi-Fi and on mobile data. */
 @Composable
-fun DownloadChoices(limits: DownloadLimits, onChange: (DownloadLimits) -> Unit) {
-    DownloadChoice("On Wi-Fi", "Never", limits.wifi, DownloadLimits.DEFAULT_WIFI) { onChange(limits.copy(wifi = it)) }
-    DownloadChoice("On mobile data", "Don't download files", limits.mobile, DownloadLimits.DEFAULT_MOBILE) {
-        onChange(limits.copy(mobile = it))
-    }
+fun DownloadChoices(limits: DownloadLimits, group: Boolean = false, onChange: (DownloadLimits) -> Unit) {
+    DownloadChoice(
+        "On Wi-Fi", "Never", limits.wifi, if (group) DownloadLimits.DEFAULT_GROUP else DownloadLimits.DEFAULT_WIFI,
+    ) { onChange(limits.copy(wifi = it)) }
+    DownloadChoice(
+        "On mobile data", "Don't download files", limits.mobile,
+        if (group) DownloadLimits.DEFAULT_GROUP else DownloadLimits.DEFAULT_MOBILE,
+    ) { onChange(limits.copy(mobile = it)) }
     Text(
         "A metered Wi-Fi network, such as a phone hotspot, counts as mobile data, by Android's own setting. " +
-            "A file that would use more than 10% of the free space always asks first. Small files and photos " +
-            "that arrive in one piece are received with the message and cannot be held back.",
+            "A file that would use more than 10% of the free space always asks first." + if (group) "" else
+            " Small files and photos that arrive in one piece are received with the message and cannot be held back.",
         style = MaterialTheme.typography.bodySmall,
     )
 }

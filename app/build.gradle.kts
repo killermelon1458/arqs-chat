@@ -29,6 +29,11 @@ android {
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
         // Reactions are off unless -Preactions is given.
         buildConfigField("boolean", "REACTIONS", providers.gradleProperty("reactions").isPresent.toString())
+        // Files in groups are off unless -PgroupFiles is given, and need -Pgroups.
+        buildConfigField(
+            "boolean", "GROUP_FILES",
+            (providers.gradleProperty("groups").isPresent && providers.gradleProperty("groupFiles").isPresent).toString(),
+        )
         // Voice messages are off unless -Pvoice is given; only then the app asks for the microphone.
         buildConfigField("boolean", "VOICE", voice.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -333,8 +333,9 @@ class GroupFilesTest {
     @Test
     fun aFileThatComesBeforeTheGroupIsActiveIsShownOnceItIs() = runBlocking {
         val (a, b, c) = invited()
-        b.accept()
         c.accept()
+        c.runtime.sync()
+        b.accept()
         // C's app learns last that everyone accepted.
         settle(4, without = c)
         assertTrue(until(without = c) { a.view().state == GroupState.Active })

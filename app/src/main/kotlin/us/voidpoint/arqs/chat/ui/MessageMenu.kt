@@ -19,6 +19,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -154,15 +155,31 @@ fun messageInfo(message: Message): List<String> = buildList {
         add("Received: ${time(message.timestamp)}")
     }
     delivery(message)?.let { add("Status: ${it.label}") }
-    message.deliveries.forEach { add(recipientLine(it)) }
+    message.deliveries.forEach { add(recipientLine(it, message.attachment != null)) }
 }
 
 @Composable
-fun MessageInfoDialog(message: Message, onClose: () -> Unit) {
+fun MessageInfoDialog(
+    message: Message,
+    /** Pauses, resumes or cancels one member's copy of an own file in a group. */
+    onCopy: (CopyAction, RecipientDelivery) -> Unit = { _, _ -> },
+    onClose: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Message info") },
-        text = { Column { messageInfo(message).forEach { Text(it) } } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                messageInfo(message).forEach { Text(it) }
+                for (one in message.deliveries) {
+                    val actions = copyActions(one).ifEmpty { null } ?: continue
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(one.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        for (action in actions) TextButton(onClick = { onCopy(action, one) }) { Label(action.name) }
+                    }
+                }
+            }
+        },
         confirmButton = { TextButton(onClick = onClose) { Label("Close") } },
     )
 }

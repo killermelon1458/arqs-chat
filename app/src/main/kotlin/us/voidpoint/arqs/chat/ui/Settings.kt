@@ -128,6 +128,12 @@ fun SettingsScreen(model: AppViewModel) {
             )
             Heading("Automatic downloads")
             DownloadChoices(diagnostics.downloads) { model.submit(Command.SetDownloadLimits(null, it)) }
+            if (BuildConfig.GROUP_FILES) {
+                Heading("Automatic downloads in groups")
+                DownloadChoices(diagnostics.groupDownloads, group = true) {
+                    model.submit(Command.SetDownloadLimits(null, it, groups = true))
+                }
+            }
 
             if (diagnostics.held.isNotEmpty()) {
                 HorizontalDivider()

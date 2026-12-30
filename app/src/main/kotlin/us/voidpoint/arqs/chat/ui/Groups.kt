@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.UUID
 import kotlinx.coroutines.launch
+import us.voidpoint.arqs.chat.BuildConfig
+import us.voidpoint.arqs.chat.TransferService
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.*
 
@@ -60,9 +62,12 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
     val installation by model.engine.installation.collectAsStateWithLifecycle()
     val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
     val composer = model.composer(screen.id)
+    val files = rememberChatFiles(model, screen.id, diagnostics.chatDownloads[screen.id] ?: diagnostics.groupDownloads)
+    val pending = model.attachments[screen.id].orEmpty()
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    LaunchedEffect(screen.id) { TransferService.clearEnded(context.applicationContext, screen.id.value.toString()) }
     var delete by remember { mutableStateOf<Message?>(null) }
     var resending by remember { mutableStateOf<Message?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -143,11 +148,23 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                         reply = composer.replyTo?.let {
                             "${nameOf(composer.replySender)}: ${original?.text ?: "Original message"}"
                         },
-                        canSend = view.canSend && composer.text.isNotBlank() && !composer.inFlight,
+                        replyThumbnail = original?.let { rememberPhoto(model, screen.id, it) },
+                        canSend = !composer.inFlight && if (pending.isEmpty()) view.canSend && composer.text.isNotBlank()
+                        else view.canSendFiles && pending.all { it.ready },
                         onText = { model.edit(screen.id, it, composer.replyTo, composer.replySender) },
                         onCancelReply = { model.edit(screen.id, composer.text, null) },
-                        onSend = { model.send(screen.id) },
-                        attachments = false,
+                        onSend = {
+                            files.send(pending, view.members.count { !it.isSelf && it.answer == GroupAnswer.Accepted })
+                        },
+                        canAttach = view.canSendFiles,
+                        onAttachPhoto = files.attach.photo,
+                        onAttachFile = files.attach.file,
+                        attachDisabledButTappable = view.canSend && !view.canSendFiles,
+                        onAttachUnavailable = { model.message = "Nobody in this group can receive files yet." },
+                        waiting = pending,
+                        onRemove = { model.removeAttachment(screen.id, it) },
+                        voice = rememberVoice(model, screen.id, BuildConfig.VOICE && BuildConfig.GROUP_FILES),
+                        attachments = BuildConfig.GROUP_FILES,
                     )
                 }
             }
@@ -202,7 +219,21 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                                     onRemoveReaction = {
                                         model.submit(Command.React(screen.id, message.id, message.order, null))
                                     },
-                                    onSendAgain = { resending = message },
+                                    photo = rememberPhoto(model, screen.id, message),
+                                    video = rememberVideo(model, screen.id, message),
+                                    audio = files.audio(message, view.title),
+                                    quoted = quotedPhoto(model, screen.id, shown.messages, message),
+                                    onOpenPhoto = { files.view(message) },
+                                    onOpenFile = { menu -> files.open(message, menu) },
+                                    onDownload = { files.download(message) },
+                                    onUseMobileData = { files.useMobileData(message) },
+                                    onPause = { files.pause(message) },
+                                    onResume = { files.resume(message) },
+                                    onCancel = { files.cancel(message) },
+                                    onSendAgain = {
+                                        if (message.attachment == null) resending = message
+                                        else model.submit(Command.RetryMessage(screen.id, message.id))
+                                    },
                                     reconnecting = diagnostics.reconnecting || diagnostics.connection != null,
                                 )
                                 deliveryCount(message)?.let {
@@ -241,22 +272,33 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                     if (view.state == GroupState.Active) model.edit(screen.id, composer.text, message.id, author)
                 },
                 onCopy = { copyText(context, "Message", message.text) },
-                onSave = {},
+                onCopyName = { message.attachment?.let { copyText(context, "File name", it.name) } },
+                onSave = { files.save(message) },
                 onInfo = { info = key },
                 onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                 onResend = { resending = message },
-                onCancelSending = {},
+                onCancelSending = { files.cancel(message) },
                 onDelete = { delete = message },
             ),
             { held = null },
             reactionRow(message) { held = null },
         ) {
             CompositionLocalProvider(LocalMemberNames provides names) {
-                BubbleBody(message, false, null, null, {}, null, {})
+                BubbleBody(
+                    message, false, rememberPhoto(model, screen.id, message),
+                    quotedPhoto(model, screen.id, shown.messages, message), {}, null, {},
+                    video = rememberVideo(model, screen.id, message),
+                )
             }
         }
     }
-    find(info)?.let { MessageInfoDialog(it) { info = null } }
+    find(info)?.let { message ->
+        MessageInfoDialog(message, { action, one -> files.copy(message, action, one) }) { info = null }
+    }
+    files.Windows(
+        shown.messages, { if (view.state == GroupState.Active) model.edit(screen.id, composer.text, it.id, it.sender) },
+        { info = messageKey(it) }, { delete = it },
+    )
     resending?.let { chosen ->
         Confirm(
             "Send this again?",
@@ -348,6 +390,18 @@ fun GroupDetailsScreen(model: AppViewModel, id: ConversationId) {
                 TextButton(onClick = { model.submit(Command.RenameGroup(id, null)) }) { Label("Use the original name") }
             }
             SwitchRow("Mute notifications", view.muted) { model.submit(Command.SetGroupMute(id, it)) }
+            if (BuildConfig.GROUP_FILES && view.state == GroupState.Active) {
+                Heading("Automatic downloads")
+                val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
+                val own = diagnostics.chatDownloads[id]
+                Option("Use the settings for all groups", own == null) { model.submit(Command.SetDownloadLimits(id, null)) }
+                Option("Choose for this group", own != null) {
+                    if (own == null) model.submit(Command.SetDownloadLimits(id, diagnostics.groupDownloads))
+                }
+                own?.let { limits ->
+                    DownloadChoices(limits, group = true) { model.submit(Command.SetDownloadLimits(id, it)) }
+                }
+            }
             if (!pending) {
                 val others = view.members.mapNotNull { it.contact.takeIf { _ -> !it.isSelf } }
                 WideOutlinedButton("New group with these people", enabled = others.isNotEmpty()) {

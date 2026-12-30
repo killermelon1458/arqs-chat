@@ -71,25 +71,15 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val summary = conversations.find { it.id == screen.id }
     val view = (contact as? Load.Data)?.value
     val composer = model.composer(screen.id)
-    val attach = rememberAttachers(model, screen.id)
-    val limits = diagnostics.chatDownloads[screen.id] ?: diagnostics.downloads
-    var mobile by remember { mutableStateOf<MobileAsk?>(null) }
-    mobile?.let { ask ->
-        MobileDataDialog(
-            ask.question, { ask.useMobile(); mobile = null }, { ask.wait(); mobile = null }, { mobile = null },
-        )
-    }
-    val save = rememberFileSaver(model, screen.id)
+    val files = rememberChatFiles(model, screen.id, diagnostics.chatDownloads[screen.id] ?: diagnostics.downloads)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<Message?>(null) }
-    var cancelling by remember { mutableStateOf<Message?>(null) }
     var resending by remember { mutableStateOf<Message?>(null) }
     var menu by remember { mutableStateOf(false) }
     // The message whose menu is open and where its bubble was.
     var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
-    var viewing by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedText = remember { mutableStateOf<MessageId?>(null) }
     val context = LocalContext.current
     // Saved as a string so that a finished jump is not repeated after rotation.
@@ -114,16 +104,9 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
             }
         }
     }
-    val playback = remember(context) { Playback.of(context) }
-    val owner = LocalLifecycleOwner.current
-    DisposableEffect(screen.id) {
-        // Leaving the chat leaves its audio player; an activity that is destroyed does not.
-        onDispose { if (owner.lifecycle.currentState != Lifecycle.State.DESTROYED) playback.left(screen.id) }
-    }
     FollowNewest(list, shown.messages)
     MarkVisible(model, screen.id, list, shown.messages)
 
-    val openFile = rememberFileOpening(model, screen.id)
     val gate = if (view == null) SendGate(false, null) else sendGate(view.trust, view.route, view.blocked)
     val title = summary?.title ?: view?.nickname ?: view?.peerName ?: "Chat"
     Scaffold(
@@ -180,22 +163,10 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     else gate.live && acceptsFiles && !composer.inFlight && pending.all { it.ready },
                     onText = { model.edit(screen.id, it, composer.replyTo) },
                     onCancelReply = { model.edit(screen.id, composer.text, null) },
-                    onSend = {
-                        val asking = pending.filter { asksForMobileData(metered(appContext), it.size, limits) }
-                        if (asking.isNotEmpty()) {
-                            // Sent without the agreement, it is held until Wi-Fi by itself.
-                            mobile = MobileAsk(
-                                "Send ${formatSize(asking.sumOf { it.size })} on mobile data?",
-                                { model.send(screen.id, mobileData = true) },
-                                { model.send(screen.id) },
-                            )
-                        } else {
-                            model.send(screen.id)
-                        }
-                    },
+                    onSend = { files.send(pending) },
                     canAttach = gate.live && acceptsFiles,
-                    onAttachPhoto = attach.photo,
-                    onAttachFile = attach.file,
+                    onAttachPhoto = files.attach.photo,
+                    onAttachFile = files.attach.file,
                     attachDisabledButTappable = attachDisabledButTappable(gate.live, acceptsFiles),
                     onAttachUnavailable = {
                         model.message = "This person cannot receive files yet. Their app may need an update."
@@ -241,36 +212,15 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     },
                                     photo = rememberPhoto(model, screen.id, message),
                                     video = rememberVideo(model, screen.id, message),
-                                    audio = if (!canPlayAudio(message)) null else message.attachment?.let { file ->
-                                        val clip = Clip(
-                                            screen.id, message.id, message.direction, message.order,
-                                            file.name, title, video = false,
-                                        )
-                                        val player: @Composable () -> Unit = { AudioPlayer(model, clip) }
-                                        player
-                                    },
+                                    audio = files.audio(message, title),
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
-                                    onOpenPhoto = { viewing = key },
-                                    onOpenFile = { menu -> openFile(message, menu) },
-                                    onDownload = {
-                                        val size = message.attachment?.size ?: 0
-                                        if (asksForMobileData(metered(appContext), size, limits)) {
-                                            mobile = MobileAsk(
-                                                "Download ${formatSize(size)} on mobile data?",
-                                                {
-                                                    model.submit(Command.UseMobileData(screen.id, message.id))
-                                                    model.submit(Command.DownloadFile(screen.id, message.id))
-                                                },
-                                                { model.submit(Command.WaitForWifi(screen.id, message.id)) },
-                                            )
-                                        } else {
-                                            model.submit(Command.DownloadFile(screen.id, message.id))
-                                        }
-                                    },
-                                    onUseMobileData = { model.submit(Command.UseMobileData(screen.id, message.id)) },
-                                    onPause = { model.submit(Command.PauseFile(screen.id, message.id)) },
-                                    onResume = { model.submit(Command.ResumeFile(screen.id, message.id)) },
-                                    onCancel = { cancelling = message },
+                                    onOpenPhoto = { files.view(message) },
+                                    onOpenFile = { menu -> files.open(message, menu) },
+                                    onDownload = { files.download(message) },
+                                    onUseMobileData = { files.useMobileData(message) },
+                                    onPause = { files.pause(message) },
+                                    onResume = { files.resume(message) },
+                                    onCancel = { files.cancel(message) },
                                     onSendAgain = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                                     reconnecting = diagnostics.reconnecting || diagnostics.connection != null,
                                 )
@@ -302,11 +252,11 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 onReply = { model.edit(screen.id, composer.text, message.id) },
                 onCopy = { copyText(context, "Message", message.text) },
                 onCopyName = { message.attachment?.let { copyText(context, "File name", it.name) } },
-                onSave = { save(message) },
+                onSave = { files.save(message) },
                 onInfo = { info = key },
                 onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
                 onResend = { resending = message },
-                onCancelSending = { cancelling = message },
+                onCancelSending = { files.cancel(message) },
                 onDelete = { delete = message },
             ),
             { held = null },
@@ -320,20 +270,9 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
         }
     }
     find(info)?.let { MessageInfoDialog(it) { info = null } }
-    find(viewing)?.let { message ->
-        val viewer: @Composable (AppViewModel, ConversationId, Message, PhotoActions, () -> Unit) -> Unit =
-            if (canPlay(message)) { m, c, shownMessage, actions, close -> VideoViewer(m, c, shownMessage, actions, close) }
-            else { m, c, shownMessage, actions, close -> PhotoViewer(m, c, shownMessage, actions, close) }
-        viewer(
-            model, screen.id, message,
-            PhotoActions(
-                onReply = { viewing = null; model.edit(screen.id, composer.text, message.id) },
-                onSave = { save(message) },
-                onInfo = { info = messageKey(message) },
-                onDelete = { delete = message },
-            ),
-        ) { viewing = null }
-    }
+    files.Windows(
+        shown.messages, { model.edit(screen.id, composer.text, it.id) }, { info = messageKey(it) }, { delete = it },
+    )
     resending?.let { chosen ->
         Confirm(
             "Send this again?",
@@ -345,25 +284,6 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
             { resending = null },
         )
     }
-    cancelling?.let { chosen ->
-        Confirm(
-            if (cancelLabel(chosen) == "Decline") "Decline this file?" else "Cancel this transfer?",
-            "This ends the transfer for both of you and cannot be undone. A partly received file is deleted.",
-            if (cancelLabel(chosen) == "Decline") "Decline" else "Cancel transfer",
-            {
-                // It may have finished while the question was open.
-                val now = shown.messages.find { messageKey(it) == messageKey(chosen) } ?: chosen
-                if (!canCancelFile(now)) {
-                    model.message = "The transfer had already ended."
-                } else {
-                    cancelFileAlreadyAcceptedNotice(now)?.let { model.message = it }
-                    model.submit(Command.CancelFile(screen.id, chosen.id))
-                }
-            },
-            { cancelling = null },
-            dismiss = "Keep",
-        )
-    }
     delete?.let { chosen ->
         Confirm(
             "Delete message?", "This deletes only your copy on this device. It is not recalled from the other person.",
@@ -373,7 +293,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
 }
 
 @Composable
-private fun quotedPhoto(model: AppViewModel, conversation: ConversationId, messages: List<Message>, message: Message): Quoted? {
+internal fun quotedPhoto(model: AppViewModel, conversation: ConversationId, messages: List<Message>, message: Message): Quoted? {
     val target = message.reply?.let { reply -> messages.singleOrNull { it.id == reply.target } } ?: return null
     return rememberPhoto(model, conversation, target)?.let { Quoted(it) }
 }
@@ -575,8 +495,6 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
     }
 }
 
-private class MobileAsk(val question: String, val useMobile: () -> Unit, val wait: () -> Unit)
-
 @Composable
 fun MobileDataDialog(question: String, onUseMobile: () -> Unit, onWait: () -> Unit, onCancel: () -> Unit) {
     AlertDialog(
@@ -594,5 +512,5 @@ fun MobileDataDialog(question: String, onUseMobile: () -> Unit, onWait: () -> Un
     )
 }
 
-private fun metered(context: Context): Boolean =
+internal fun metered(context: Context): Boolean =
     context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true

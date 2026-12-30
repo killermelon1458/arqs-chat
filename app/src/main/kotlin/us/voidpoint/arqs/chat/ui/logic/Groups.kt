@@ -77,19 +77,24 @@ fun deliveryCount(message: Message): String? {
     if (message.direction != Direction.Outgoing || all.isEmpty()) return null
     val read = all.count { it.evidence == Evidence.Read }
     val delivered = all.count { it.evidence == Evidence.Read || it.evidence == Evidence.PeerAccepted }
+    val declined = all.count { it.transfer?.phase == TransferPhase.Cancelled }
     val failed = all.count {
-        it.sendStatus == SendStatus.Failed && it.evidence != Evidence.Read && it.evidence != Evidence.PeerAccepted
+        it.sendStatus == SendStatus.Failed && it.evidence != Evidence.Read && it.evidence != Evidence.PeerAccepted &&
+            it.transfer?.phase != TransferPhase.Cancelled
     }
     val missed = all.count { it.leftBeforeArrival }
     return listOfNotNull(
         if (read > 0) "Read by $read of ${all.size}" else "Delivered to $delivered of ${all.size}",
+        if (declined > 0) "$declined declined or cancelled" else null,
         if (failed > 0) "$failed failed" else null,
         if (missed > 0) "$missed left before it arrived" else null,
     ).joinToString(" · ")
 }
 
-fun recipientLine(delivery: RecipientDelivery): String = delivery.label + ": " + when {
+fun recipientLine(delivery: RecipientDelivery, file: Boolean = false): String = delivery.label + ": " + when {
     delivery.leftBeforeArrival -> "Left before it arrived"
+    delivery.transfer?.let(::copyText) != null -> copyText(delivery.transfer!!)
+    file && delivery.transfer == null && delivery.sendStatus == SendStatus.Failed -> "Their app cannot receive files in groups yet"
     else -> delivery(Direction.Outgoing, delivery.evidence, delivery.sendStatus)!!.label
 }
 

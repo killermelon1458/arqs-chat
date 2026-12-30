@@ -258,11 +258,12 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         if (items.any { !it.ready }) return
         val text = composer.text
         val replyTo = composer.replyTo
+        val replySender = composer.replySender
         if (text.isBlank() && replyTo != null) {
             message = "A photo or file alone cannot be a reply. Add some text, or cancel the reply."
             return
         }
-        var caption = text.takeIf { it.isNotBlank() }?.let { SendText(UUID.randomUUID(), id, it, replyTo) }
+        var caption = text.takeIf { it.isNotBlank() }?.let { SendText(UUID.randomUUID(), id, it, replyTo, replySender) }
         composer.inFlight = true
         viewModelScope.launch {
             try {
@@ -276,7 +277,11 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                         is Admission.Accepted -> {
                             removeAttachment(id, item.id)
                             if (caption != null) {
-                                edit(id, composer.text.removePrefix(text), composer.replyTo.takeIf { it != replyTo })
+                                edit(
+                                    id, composer.text.removePrefix(text),
+                                    composer.replyTo.takeIf { it != replyTo || composer.replySender != replySender },
+                                    composer.replySender,
+                                )
                             }
                             caption = null
                         }
