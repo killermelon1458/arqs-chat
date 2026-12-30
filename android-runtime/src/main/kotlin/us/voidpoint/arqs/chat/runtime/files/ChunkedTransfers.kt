@@ -22,6 +22,12 @@ import us.voidpoint.arqs.chat.contract.ChatError
 import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.MessageId
 import us.voidpoint.arqs.chat.contract.NextAction
+import us.voidpoint.arqs.chat.core.outbound.Dispatch
+import us.voidpoint.arqs.chat.runtime.groups.GroupMessaging
+import us.voidpoint.arqs.chat.runtime.groups.groupDispatch
+import us.voidpoint.arqs.chat.runtime.groups.saveDelivery
+import us.voidpoint.arqs.chat.runtime.storage.GROUP_COPIES
+import us.voidpoint.arqs.chat.runtime.storage.GroupDeliveryEntity
 import us.voidpoint.arqs.chat.core.outbound.OutboundEngine
 import us.voidpoint.arqs.chat.core.outbound.OutboundPath
 import us.voidpoint.arqs.chat.core.outbound.OutboundSealer
@@ -115,6 +121,9 @@ class ChunkedTransfers(
     private val downloads: DownloadStore = MemoryDownloadStore(),
     private val metered: () -> Boolean = { false },
 ) {
+    /** The groups whose files these are too; null in a build without files in groups. */
+    internal var groups: GroupMessaging? = null
+
     /** Offers that just arrived and may download by themselves. Older ones never start this way. */
     private val fresh = LinkedHashSet<TransferKey>()
 
@@ -228,11 +237,11 @@ class ChunkedTransfers(
     /** Accepted transfers, finished ones too. Who and what are told only with [named]. */
     fun items(named: Boolean, label: (String) -> String?): List<TransferItem> {
         val now = clock()
-        return store.all().filter { it.state != TransferState.Offered }.mapNotNull { record ->
+        val items = store.all().filter { it.state != TransferState.Offered }.mapNotNull { record ->
             val row = row(record.key) ?: return@mapNotNull null
             val part = if (record.sending) record.chunkSends else record.validatedCount.toLong()
             TransferItem(
-                row.conversationId, record.key.transferId,
+                row.conversationId, UUID.fromString(row.messageId),
                 if (named) label(row.conversationId) else null,
                 if (named) row.name else null,
                 record.sending,
@@ -243,6 +252,13 @@ class ChunkedTransfers(
                     !waitsForWifi(record.key, record.size),
                 record.reason == TransferReason.ByPeer,
                 record.updatedAt,
+            )
+        }
+        // The copies of one file for the members of a group are one line.
+        return items.groupBy { Triple(it.conversationId, it.messageId, it.sending) }.values.map { copies ->
+            val lead = copies.firstOrNull { it.moving } ?: copies.firstOrNull { it.state.open } ?: copies.maxBy { it.changedAtMs }
+            if (copies.size == 1) lead else lead.copy(
+                fraction = copies.map { it.fraction }.average().toFloat(), changedAtMs = copies.maxOf { it.changedAtMs },
             )
         }
     }
@@ -318,6 +334,94 @@ class ChunkedTransfers(
             return if (it.name == name && it.relationshipId == path.relationshipId) Admission.Accepted(MessageId(id))
             else rejected(ErrorCode.Invalid)
         }
+        val (ref, size) = when (val stored = store(source) { ref, size, sha256 ->
+            when (val asked = caption()) {
+                is Admission.Rejected -> asked
+                else -> when (val opened = outbound.openTransfer(conversationId, id, name, sha256)) {
+                    is Admission.Rejected -> opened
+                    else -> {
+                        chat.fileDao().save(
+                            FileTransferEntity(
+                                path.recipient, localIdentity(), id.toString(), contact.conversationId, path.relationshipId,
+                                name, mediaType, size, sha256, "chunked/src/$ref", null, clock(),
+                            ),
+                        )
+                        null
+                    }
+                }
+            }
+        }) {
+            is Admission.Rejected -> return stored
+            is Admission.Accepted -> stored.value
+        }
+        // Before the offer, so that nothing of it is ever held that was agreed to.
+        if (mobileData) downloads.markConfirmed(scope(TransferKey(path.relationshipId, id), true))
+        coordinator.send(path.relationshipId, id, ref, size)
+        return Admission.Accepted(MessageId(id))
+    }
+
+    /**
+     * As [send], to each member of a group, or to those in [only]. One stored copy serves all of
+     * them, and each has a transfer of its own, so that nobody waits for somebody else.
+     */
+    @Synchronized
+    fun sendToGroup(
+        conversationId: UUID,
+        id: UUID,
+        name: String,
+        mediaType: String,
+        source: File,
+        mobileData: Boolean = false,
+        only: Set<String>? = null,
+        caption: () -> Admission<MessageId>?,
+    ): Admission<MessageId> {
+        val messages = groups ?: return rejected(ErrorCode.Unsupported)
+        val local = localIdentity()
+        val conversation = conversationId.toString()
+        chat.fileDao().file(local, local, id.toString())?.let {
+            return if (it.name == name && it.conversationId == conversation) Admission.Accepted(MessageId(id))
+            else rejected(ErrorCode.Invalid)
+        }
+        val stored = store(source) { ref, size, sha256 ->
+            when (val asked = caption()) {
+                is Admission.Rejected -> asked
+                else -> when (val opened = messages.openFile(local, conversation, id, name, sha256, only)) {
+                    is Admission.Rejected -> opened
+                    else -> {
+                        chat.fileDao().save(
+                            FileTransferEntity(
+                                local, local, id.toString(), conversation, GROUP_COPIES, name, mediaType, size, sha256,
+                                "chunked/src/$ref", null, clock(),
+                            ),
+                        )
+                        null
+                    }
+                }
+            }
+        }
+        if (stored is Admission.Rejected) return stored
+        val row = checkNotNull(chat.fileDao().file(local, local, id.toString()))
+        if (mobileData) for ((_, key) in copies(row)) if (key != null) downloads.markConfirmed(scope(key, true))
+        offerCopies(row)
+        return Admission.Accepted(MessageId(id))
+    }
+
+    /** Offers a group's file to each member who still needs it and has no offer yet. */
+    private fun offerCopies(row: FileTransferEntity) {
+        for ((copy, key) in copies(row)) {
+            if (key == null || copy.gone || copy.evidence >= Evidence.PeerAccepted || copy.sendStatus != SendStatus.Sending) continue
+            if (store.get(key) != null || !mayWrite(key)) continue
+            coordinator.send(key.context, key.transferId, checkNotNull(row.localName).substringAfterLast('/'), row.size)
+        }
+    }
+
+    /**
+     * Puts a file to send into app storage and commits what [commit] writes together with it. It
+     * gives the stored name and size.
+     */
+    private fun store(
+        source: File, commit: (ref: String, size: Long, sha256: String) -> Admission.Rejected?,
+    ): Admission<Pair<String, Long>> {
         val size = source.length()
         val plan = plan() ?: return rejected(ErrorCode.Oversize)
         if (size <= 0 || size > plan.limit.bytes) {
@@ -337,34 +441,21 @@ class ChunkedTransfers(
             drop()
             return rejected(ErrorCode.StorageUnavailable)
         }
-        var refused: Admission<MessageId>? = null
+        var refused: Admission.Rejected? = null
         try {
-            chat.inTransaction {
-                caption()?.let { if (it is Admission.Rejected) { refused = it; throw Rollback() } }
-                val opened = outbound.openTransfer(conversationId, id, name, sha256)
-                if (opened is Admission.Rejected) { refused = opened; throw Rollback() }
-                chat.fileDao().save(
-                    FileTransferEntity(
-                        path.recipient, localIdentity(), id.toString(), contact.conversationId, path.relationshipId,
-                        name, mediaType, copy.length(), sha256, "chunked/src/$ref", null, clock(),
-                    ),
-                )
-            }
+            chat.inTransaction { commit(ref, copy.length(), sha256)?.let { refused = it; throw Rollback() } }
         } catch (_: Rollback) {
             drop()
             return refused!!
         }
-        // Before the offer, so that nothing of it is ever held that was agreed to.
-        if (mobileData) downloads.markConfirmed(scope(TransferKey(path.relationshipId, id), true))
-        coordinator.send(path.relationshipId, id, ref, copy.length())
-        return Admission.Accepted(MessageId(id))
+        return Admission.Accepted(ref to copy.length())
     }
 
     /** Asks for an offered file. */
     @Synchronized
     fun download(conversationId: UUID, id: UUID): Admission<Unit> {
         val row = incoming(conversationId, id) ?: return rejected(ErrorCode.Invalid)
-        val key = TransferKey(row.relationshipId, id)
+        val key = key(row)
         val record = store.get(key) ?: return rejected(ErrorCode.Invalid)
         val chunk = maxOf(1, budget - TransferCoordinator.CHUNK_OVERHEAD)
         // Already asked for: a second tap changes nothing.
@@ -382,24 +473,44 @@ class ChunkedTransfers(
 
     /** False when this message is not an unfinished chunked transfer. */
     @Synchronized
-    fun cancel(conversationId: UUID, id: UUID): Boolean {
+    fun cancel(conversationId: UUID, id: UUID, member: String? = null): Boolean {
         val row = chat.fileDao().byMessageId(id.toString()).firstOrNull { it.conversationId == conversationId.toString() }
             ?: return false
-        val key = TransferKey(row.relationshipId, id)
+        if (row.relationshipId == GROUP_COPIES) return cancelCopies(row, member)
+        val key = key(row)
         if (store.get(key)?.state?.open != true) return false
         coordinator.cancel(key)
         history()
         return true
     }
 
+    private fun cancelCopies(row: FileTransferEntity, member: String?): Boolean {
+        var any = false
+        for ((copy, key) in copies(row, member)) {
+            if (copy.gone || copy.evidence >= Evidence.PeerAccepted || copy.sendStatus != SendStatus.Sending) continue
+            any = true
+            // One that could not be offered yet has no transfer to end.
+            if (key == null || store.get(key) == null) {
+                update(copy) { it.copy(sendStatus = SendStatus.Failed, failureReason = "TRANSFER_" + TransferReason.ByUser.name) }
+            } else {
+                coordinator.cancel(key)
+            }
+        }
+        history()
+        return any
+    }
+
     // Peer events. The acceptor has authenticated and admitted the sender.
 
     // The history entry is committed with the offer. Without one the message was deleted since, or
     // there were too many offers, and then the coordinator refuses it.
-    fun offered(context: String, id: UUID, size: Long) = event {
+    // A group's offer that is not shown may be waiting for its group, or not concern it at all; it is
+    // refused only when there is no room for it.
+    fun offered(context: String, id: UUID, size: Long, groupId: String? = null) = event {
         val key = TransferKey(context, id)
         val shown = row(key) != null
-        if (shown || !roomForOffer(context)) {
+        val refusable = groupId == null || groups != null && dispatch(groupId, context) == Dispatch.Send
+        if (shown || !roomForOffer(context) && refusable) {
             val new = store.get(key) == null
             coordinator.onOffer(context, id, size)
             if (new && shown) synchronized(this) { fresh += key }
@@ -416,13 +527,51 @@ class ChunkedTransfers(
     /** True when this offer was cancelled before it arrived, or has been dealt with already. */
     fun offerSettled(context: String, id: UUID) = store.get(TransferKey(context, id)) != null
 
-    fun accepted(context: String, id: UUID, maxFrame: Long) = event { coordinator.onAccept(context, id, maxFrame) }
+    fun accepted(context: String, id: UUID, maxFrame: Long) = event {
+        synchronized(this) {
+            val key = TransferKey(context, id)
+            val copy = copy(key)
+            if (copy == null || store.get(key)?.state != TransferState.Offered) {
+                coordinator.onAccept(context, id, maxFrame)
+            } else {
+                update(copy) { if (it.acceptedFrame == maxFrame) it else it.copy(acceptedFrame = maxFrame) }
+                startTurns()
+            }
+        }
+    }
+
+    /**
+     * Begins the copies that members asked for. A small file goes to everyone at once; of a large one
+     * a single copy moves at a time, and one that is paused, stuck or silent does not keep the others.
+     */
+    @Synchronized
+    private fun startTurns() {
+        if (groups == null) return
+        val now = clock()
+        for (copies in chat.groupDao().askedFor(localIdentity()).groupBy { it.messageId }.values) {
+            val records = copies.mapNotNull { copy -> key(copy)?.let(store::get)?.takeIf { it.sending }?.let { copy to it } }
+            val waiting = records.filter { (copy, record) ->
+                record.state == TransferState.Offered && !copy.paused && mayWrite(record.key)
+            }
+            if (waiting.isEmpty()) continue
+            val size = waiting.first().second.size
+            val busy = size > SMALL_FILE && records.any { (_, record) ->
+                record.state == TransferState.Active && !record.held && (waitsForWifi(record.key, size) ||
+                    now - record.updatedAt < TURN_QUIET_MS && (record.chunkCount == 0 || record.chunkSends < record.chunkCount))
+            }
+            if (busy) continue
+            for ((copy, record) in if (size > SMALL_FILE) waiting.take(1) else waiting) {
+                coordinator.onAccept(record.key.context, record.key.transferId, checkNotNull(copy.acceptedFrame))
+            }
+        }
+    }
 
     fun cancelled(context: String, id: UUID) = event {
         // A cancel can overtake its offer, and is then remembered. One about a file of ours, such as
         // the refusal of a single-packet file, is no transfer and leaves nothing.
         val ownFile = chat.fileDao().byMessageId(id.toString())
-            .any { it.relationshipId == context && it.senderIdentityId == localIdentity() }
+            .any { it.relationshipId == context && it.senderIdentityId == localIdentity() } ||
+            copy(TransferKey(context, id)) != null
         if (store.get(TransferKey(context, id)) != null || !ownFile) coordinator.onCancel(context, id)
     }
 
@@ -438,6 +587,7 @@ class ChunkedTransfers(
         val row = chat.fileDao().byMessageId(id.toString()).firstOrNull {
             it.conversationId == conversationId.toString() && it.senderIdentityId == localIdentity()
         } ?: return null
+        if (row.relationshipId == GROUP_COPIES) return sendCopiesAgain(row)
         if (store.get(TransferKey(row.relationshipId, id)) == null) return sendInPieces(row)
         val record = store.get(TransferKey(row.relationshipId, id))
             ?.takeIf { it.sending && !it.state.open && it.state != TransferState.Done } ?: return null
@@ -445,6 +595,19 @@ class ChunkedTransfers(
         if (!source.isFile) return rejected(ErrorCode.StorageUnavailable)
         check(record.key.transferId == id)
         return send(conversationId, UUID.randomUUID(), row.name, row.mediaType, source) { null }
+    }
+
+    /** As a new message, only to the members who did not get it. */
+    private fun sendCopiesAgain(row: FileTransferEntity): Admission<MessageId>? {
+        val without = copies(row).filter { (copy, _) ->
+            !copy.gone && copy.evidence < Evidence.PeerAccepted && copy.sendStatus == SendStatus.Failed
+        }.mapTo(HashSet()) { (copy, _) -> copy.member }
+        if (without.isEmpty()) return null
+        val source = File(files.directory, row.localName ?: return rejected(ErrorCode.Invalid))
+        if (!source.isFile) return rejected(ErrorCode.StorageUnavailable)
+        return sendToGroup(
+            UUID.fromString(row.conversationId), UUID.randomUUID(), row.name, row.mediaType, source, only = without,
+        ) { null }
     }
 
     /**
@@ -475,16 +638,38 @@ class ChunkedTransfers(
 
     /** False when this message is not a transfer that can be paused or resumed. */
     @Synchronized
-    fun pause(conversationId: UUID, id: UUID, pause: Boolean): Boolean {
+    fun pause(conversationId: UUID, id: UUID, pause: Boolean, member: String? = null): Boolean {
         val row = chat.fileDao().byMessageId(id.toString()).firstOrNull { it.conversationId == conversationId.toString() }
             ?: return false
-        val key = TransferKey(row.relationshipId, id)
+        if (row.relationshipId == GROUP_COPIES) return pauseCopies(row, pause, member)
+        val key = key(row)
         if (store.get(key) == null) return false
         return if (pause) coordinator.pause(key) else coordinator.resume(key)
     }
 
+    /** A copy that has not begun is only kept from beginning. */
+    private fun pauseCopies(row: FileTransferEntity, pause: Boolean, member: String?): Boolean {
+        var any = false
+        for ((copy, key) in copies(row, member)) {
+            if (copy.gone || copy.evidence >= Evidence.PeerAccepted || copy.sendStatus != SendStatus.Sending) continue
+            val record = key?.let(store::get)
+            val begun = record != null && record.state != TransferState.Offered
+            if (begun) {
+                if (if (pause) coordinator.pause(key!!) else coordinator.resume(key!!)) any = true
+            } else if (copy.paused != pause) {
+                any = true
+            }
+            if (copy.paused != (pause && !begun)) update(copy) { it.copy(paused = pause && !begun) }
+        }
+        startTurns()
+        return any
+    }
+
     @Synchronized
     fun frame(context: String, bytes: ByteArray) {
+        // What was on its way when a group, or that member's part in it, ended is not taken any more.
+        val key = coordinator.frameOf(bytes)?.let { TransferKey(context, it.first) }
+        if (key != null && groupOf(key)?.let { dispatch(it, context) } == Dispatch.End) return reconcile()
         if (coordinator.onFrame(context, bytes)) history()
     }
 
@@ -497,8 +682,9 @@ class ChunkedTransfers(
         for (key in fresh.toList()) {
             fresh -= key
             val record = store.get(key)?.takeIf { !it.sending && it.state == TransferState.Offered } ?: continue
-            val conversation = row(key)?.conversationId ?: continue
-            val limits = downloads.limits(conversation)
+            val row = row(key) ?: continue
+            val conversation = row.conversationId
+            val limits = limitsOf(conversation)
             val mobile = metered()
             val now = record.size <= (if (mobile) limits.mobile else limits.wifi)
             if (!now && !(mobile && record.size <= limits.wifi)) continue
@@ -508,7 +694,7 @@ class ChunkedTransfers(
             if (record.size > (space.availableForFiles(files.directory) - promised) / 10) continue
             val id = scope(key, false)
             downloads.markAutomatic(id)
-            if (now) download(UUID.fromString(conversation), key.transferId) else downloads.setWaiting(id, true)
+            if (now) download(UUID.fromString(conversation), UUID.fromString(row.messageId)) else downloads.setWaiting(id, true)
         }
     }
 
@@ -520,8 +706,8 @@ class ChunkedTransfers(
             if (waitsForWifi(record.key, record.size)) continue
             // Tried once: a refusal, such as for lack of space, leaves it to be asked for by hand.
             downloads.setWaiting(scope(record.key, false), false)
-            val conversation = row(record.key)?.conversationId ?: continue
-            download(UUID.fromString(conversation), record.key.transferId)
+            val row = row(record.key) ?: continue
+            download(UUID.fromString(row.conversationId), UUID.fromString(row.messageId))
         }
     }
 
@@ -529,7 +715,7 @@ class ChunkedTransfers(
     @Synchronized
     fun waitForWifi(conversationId: UUID, id: UUID): Admission<Unit> {
         val row = incoming(conversationId, id) ?: return rejected(ErrorCode.Invalid)
-        val key = TransferKey(row.relationshipId, id)
+        val key = key(row)
         store.get(key)?.takeIf { it.state == TransferState.Offered } ?: return rejected(ErrorCode.Invalid)
         downloads.markAutomatic(scope(key, false))
         downloads.setWaiting(scope(key, false), true)
@@ -545,7 +731,7 @@ class ChunkedTransfers(
         val record = store.get(key) ?: return false
         if (downloads.confirmed(scope(key, record.sending))) return false
         if (!record.sending && !automatic(record)) return false
-        return size > downloads.limits(row(key)?.conversationId ?: return false).mobile
+        return size > limitsOf(row(key)?.conversationId ?: return false).mobile
     }
 
     /** An open transfer, not paused by this user, that is waiting or may have to. */
@@ -553,18 +739,21 @@ class ChunkedTransfers(
         if (!record.state.open || record.pausedByUser) return false
         if (!record.sending && record.state == TransferState.Offered && !record.queued && !waiting(record)) return false
         if (downloads.confirmed(scope(record.key, record.sending)) || !record.sending && !automatic(record)) return false
-        return record.size > downloads.limits(row(record.key)?.conversationId ?: return false).mobile
+        return record.size > limitsOf(row(record.key)?.conversationId ?: return false).mobile
     }
 
     /** The user's agreement to use mobile data for one file of one chat. */
     @Synchronized
     fun useMobileData(conversationId: UUID, id: UUID) {
         for (row in chat.fileDao().byMessageId(id.toString()).filter { it.conversationId == conversationId.toString() }) {
-            val key = TransferKey(row.relationshipId, id)
-            val record = store.get(key) ?: continue
-            downloads.markConfirmed(scope(key, record.sending))
+            val keys = if (row.relationshipId == GROUP_COPIES) copies(row).mapNotNull { it.second } else
+                listOf(key(row))
+            for (key in keys) store.get(key)?.let { downloads.markConfirmed(scope(key, it.sending)) }
         }
     }
+
+    private fun limitsOf(conversation: String) =
+        downloads.limits(conversation, chat.groupDao().byConversation(conversation) != null)
 
     private fun scope(key: TransferKey, sending: Boolean) =
         "${key.context}:${if (sending) "out" else "in"}:${key.transferId}"
@@ -625,6 +814,7 @@ class ChunkedTransfers(
                 if (clock() - tickedAt !in 0 until TICK_MS) {
                     tickedAt = clock()
                     reconcile()
+                    startTurns()
                     coordinator.tick()
                     stopWhenFull()
                     history()
@@ -772,8 +962,11 @@ class ChunkedTransfers(
         for (record in store.all().filter { it.sending && it.state == TransferState.Active && it.budget > most }) {
             val row = row(record.key) ?: continue
             val source = File(sources, record.ref ?: continue)
+            val copy = copy(record.key)
             if (!coordinator.refuseSize(record.key)) continue
-            send(UUID.fromString(row.conversationId), UUID.randomUUID(), row.name, row.mediaType, source) { null }
+            if (copy != null) sendToGroup(
+                UUID.fromString(row.conversationId), UUID.randomUUID(), row.name, row.mediaType, source, only = setOf(copy.member),
+            ) { null } else send(UUID.fromString(row.conversationId), UUID.randomUUID(), row.name, row.mediaType, source) { null }
         }
         history()
     }
@@ -790,17 +983,29 @@ class ChunkedTransfers(
         for (row in chat.fileDao().chunkedSends()) {
             val message = chat.messageDao().message(row.recipientIdentityId, row.senderIdentityId, row.messageId)
             if (message?.sendStatus != SendStatus.Sending) continue
+            if (row.relationshipId == GROUP_COPIES) {
+                if (groups != null) offerCopies(row)
+                continue
+            }
             val key = TransferKey(row.relationshipId, UUID.fromString(row.messageId))
             if (store.get(key) == null) {
                 coordinator.send(key.context, key.transferId, checkNotNull(row.localName).substringAfterLast('/'), row.size)
             }
+        }
+        // One that waited for its group, or was cut off between its history entry and its record.
+        if (groups != null) for (row in chat.fileDao().unrecordedGroupOffers(localIdentity())) {
+            val key = key(row)
+            if (!mayWrite(key) || !roomForOffer(key.context)) continue
+            coordinator.onOffer(key.context, key.transferId, row.size)
+            fresh += key
         }
         val dao = chat.installationDao()
         for (record in store.all().filter { it.state.open }) {
             val contact = dao.contactByRelationship(record.key.context)
             if (contact == null || contact.blocked || contact.retiredAtMs != null) {
                 coordinator.dropContact(record.key.context)
-            } else if (row(record.key) == null) {
+            } else if (row(record.key) == null || groupOf(record.key)?.let { dispatch(it, record.key.context) } == Dispatch.End) {
+                // Deleted here, or its group or that member's part in it is over.
                 coordinator.cancel(record.key)
             }
         }
@@ -810,6 +1015,10 @@ class ChunkedTransfers(
     private fun history() {
         for (record in store.all()) {
             val row = row(record.key) ?: continue
+            if (row.relationshipId == GROUP_COPIES) {
+                copyHistory(record)
+                continue
+            }
             val messages = chat.messageDao()
             val message = messages.message(row.recipientIdentityId, row.senderIdentityId, row.messageId) ?: continue
             if (!record.sending && record.state == TransferState.Done && row.localName == null) {
@@ -834,8 +1043,73 @@ class ChunkedTransfers(
         }
     }
 
-    private fun row(key: TransferKey): FileTransferEntity? =
-        chat.fileDao().byMessageId(key.transferId.toString()).firstOrNull { it.relationshipId == key.context }
+    /** The state of one member's copy; the message's own state follows from all of them. */
+    private fun copyHistory(record: TransferRecord) {
+        val copy = copy(record.key) ?: return
+        when (record.state) {
+            TransferState.Done -> update(copy) {
+                val read = it.evidence == Evidence.Read || downloads.readPending(scope(record.key, true))
+                it.copy(
+                    evidence = if (read) Evidence.Read else Evidence.PeerAccepted, sendStatus = SendStatus.Settled,
+                    failureReason = null, gone = false,
+                )
+            }
+            TransferState.Failed, TransferState.Cancelled -> update(copy) {
+                if (it.gone || it.evidence >= Evidence.PeerAccepted) it else {
+                    it.copy(sendStatus = SendStatus.Failed, failureReason = "TRANSFER_" + record.reason?.name)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /** Changes one member's copy as it stands now, and with it what the message says. */
+    private fun update(copy: GroupDeliveryEntity, change: (GroupDeliveryEntity) -> GroupDeliveryEntity) = chat.inTransaction {
+        val current = chat.groupDao().delivery(copy.member, copy.messageId) ?: return@inTransaction
+        val next = change(current)
+        if (next != current) chat.saveDelivery(next.copy(updatedAtMs = clock()))
+    }
+
+    /** The file of a transfer. In a direct chat its ID is the message's, in a group one of its own. */
+    private fun row(key: TransferKey): FileTransferEntity? {
+        val id = key.transferId.toString()
+        return chat.fileDao().byMessageId(id).firstOrNull { it.relationshipId == key.context && it.transferId == null }
+            ?: chat.fileDao().byTransferId(id).firstOrNull { it.relationshipId == key.context }
+            ?: copy(key)?.let { chat.fileDao().file(it.localIdentity, it.localIdentity, it.messageId) }
+                ?.takeIf { it.relationshipId == GROUP_COPIES }
+    }
+
+    /** The copy of an own group file that [key] carries, if it is one. */
+    private fun copy(key: TransferKey): GroupDeliveryEntity? {
+        val member = chat.installationDao().contactByRelationship(key.context)?.activeIdentityId ?: return null
+        return chat.groupDao().deliveryByTransfer(member, key.transferId.toString())?.takeIf { it.localIdentity == localIdentity() }
+    }
+
+    private fun key(row: FileTransferEntity) =
+        TransferKey(row.relationshipId, UUID.fromString(row.transferId ?: row.messageId))
+
+    private fun key(copy: GroupDeliveryEntity): TransferKey? {
+        val relationship = chat.installationDao().contactByActiveIdentity(copy.member)?.relationshipId ?: return null
+        return TransferKey(relationship, UUID.fromString(copy.transferId ?: return null))
+    }
+
+    /** Every member's copy of an own group file, or the one of [member], with its transfer's key. */
+    private fun copies(row: FileTransferEntity, member: String? = null): List<Pair<GroupDeliveryEntity, TransferKey?>> =
+        chat.groupDao().deliveries(localIdentity(), row.messageId)
+            .filter { member == null || it.member == member }.map { it to key(it) }
+
+    /** The group a transfer belongs to; null for one of a direct chat. */
+    private fun groupOf(key: TransferKey): String? =
+        row(key)?.let { chat.groupDao().byConversation(it.conversationId) }?.groupId
+
+    private fun dispatch(groupId: String, context: String): Dispatch {
+        if (groups == null) return Dispatch.Hold
+        val member = chat.installationDao().contactByRelationship(context)?.activeIdentityId ?: return Dispatch.End
+        return chat.groupDispatch(groupId, member)
+    }
+
+    private fun mayWrite(key: TransferKey): Boolean =
+        groupOf(key)?.let { dispatch(it, key.context) == Dispatch.Send } ?: true
 
     private fun incoming(conversationId: UUID, id: UUID): FileTransferEntity? =
         chat.fileDao().byMessageId(id.toString())
@@ -860,6 +1134,8 @@ class ChunkedTransfers(
         override fun waiting(key: TransferKey): Boolean =
             store.get(key)?.let { waitsForWifi(key, it.size) } == true
 
+        override fun mayWrite(key: TransferKey) = this@ChunkedTransfers.mayWrite(key)
+
         override fun announced(key: TransferKey) = downloads.announced(scope(key, true))
 
         override fun announce(key: TransferKey, waiting: Boolean) =
@@ -871,7 +1147,11 @@ class ChunkedTransfers(
 
         override fun offer(key: TransferKey, size: Long) {
             val row = row(key) ?: return
-            control(key, "offer", ChatContent.FileOffer(key.transferId, row.name, row.mediaType, size))
+            // The offer says which chat the file belongs to; without its group it is not made at all.
+            val group = if (row.relationshipId != GROUP_COPIES) null else copy(key)?.let {
+                ChatContent.GroupFile(it.groupId, UUID.fromString(it.messageId))
+            } ?: return
+            control(key, "offer", ChatContent.FileOffer(key.transferId, row.name, row.mediaType, size, group))
         }
 
         override fun accept(key: TransferKey, maxFrame: Long) =
@@ -964,6 +1244,10 @@ class ChunkedTransfers(
 
     private companion object {
         const val MAX_PARALLEL = 8L
+        /** A group file up to this size goes to every member at once. */
+        const val SMALL_FILE = 5L shl 20
+        /** A copy that has not moved for this long gives up its turn. */
+        const val TURN_QUIET_MS = 60_000L
         const val WORK_STEPS = 64
         const val TICK_MS = 1_000L
         const val IDLE_MS = 500L

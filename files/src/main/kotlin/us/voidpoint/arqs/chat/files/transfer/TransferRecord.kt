@@ -86,6 +86,8 @@ interface TransferControls {
     fun flow(key: TransferKey, state: FlowState, seq: Long) = Unit
     /** True while no file data should be asked for or sent, as for a transfer that waits for Wi-Fi. */
     fun waiting(key: TransferKey): Boolean = false
+    /** False while nothing of this transfer may be sent, as in a group that ended or whose trust is in question. */
+    fun mayWrite(key: TransferKey): Boolean = true
     /** What [announce] last recorded for a transfer this side sends, kept across restarts. */
     fun announced(key: TransferKey): Boolean = false
     fun announce(key: TransferKey, waiting: Boolean) = Unit

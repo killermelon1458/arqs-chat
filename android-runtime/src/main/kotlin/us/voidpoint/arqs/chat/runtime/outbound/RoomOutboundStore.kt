@@ -21,12 +21,12 @@ import us.voidpoint.arqs.chat.core.outbound.ReceiptRequest
 import us.voidpoint.arqs.chat.core.outbound.ReplyIntent
 import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
+import us.voidpoint.arqs.chat.runtime.groups.groupDispatch
 import us.voidpoint.arqs.chat.runtime.groups.saveDelivery
 import us.voidpoint.arqs.chat.runtime.reactions.GROUP_REACTION_KEY
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence as StoredEvidence
-import us.voidpoint.arqs.chat.runtime.storage.GroupState
 import us.voidpoint.arqs.chat.runtime.storage.IncomingMessage
 import us.voidpoint.arqs.chat.runtime.storage.MessageEntity
 import us.voidpoint.arqs.chat.runtime.storage.MessageInsertion
@@ -80,7 +80,16 @@ class RoomOutboundStore(
             item.key.startsWith("offer:") || item.key.startsWith("accept:") -> {
                 val id = item.key.substringAfter(':').substringBeforeLast('#')
                 val state = chat.transferDao().transfer(item.relationshipId, id)?.state
-                if (state == "Cancelled" || state == "Failed") Dispatch.End else Dispatch.Send
+                // In a group the offer goes to a member, and the acceptance to whoever sent the file.
+                val group = chat.groupDao().deliveryByTransfer(item.recipient, id)?.groupId
+                    ?: chat.fileDao().byTransferId(id).firstOrNull { it.senderIdentityId == item.recipient }
+                        ?.let { chat.groupDao().byConversation(it.conversationId)?.groupId }
+                when {
+                    state == "Cancelled" || state == "Failed" -> Dispatch.End
+                    group == null -> Dispatch.Send
+                    !groups() -> Dispatch.Hold
+                    else -> groupDispatch(group, item.recipient)
+                }
             }
             else -> Dispatch.Send
         }
@@ -93,20 +102,7 @@ class RoomOutboundStore(
             ?: messages.tombstone(localIdentity(), sender, messageId)
                 ?.let { chat.groupDao().byConversation(it.conversationId)?.groupId }
 
-    /** A group's messages and receipts go only while it is active, between members still in it. */
-    private fun groupDispatch(groupId: String, recipient: String): Dispatch {
-        val dao = chat.groupDao()
-        val group = dao.group(groupId) ?: return Dispatch.End
-        if (group.state != GroupState.Active) return Dispatch.End
-        val members = dao.members(groupId)
-        if (members.none { it.fingerprint == recipient && it.exit == null }) return Dispatch.End
-        // While another member's trust is in question nothing of the group is written to anyone.
-        val inQuestion = members.filter { it.exit == null && it.fingerprint != group.localIdentity }.any {
-            val contact = app.contactByActiveIdentity(it.fingerprint)
-            contact == null || contact.blocked || contact.retiredAtMs != null || contact.trust != Trust.Verified
-        }
-        return if (inQuestion) Dispatch.Hold else Dispatch.Send
-    }
+    private fun groupDispatch(groupId: String, recipient: String): Dispatch = chat.groupDispatch(groupId, recipient)
 
     override fun sendsReadReceipts(): Boolean = chat.installation()?.sendReadReceipts != false
 

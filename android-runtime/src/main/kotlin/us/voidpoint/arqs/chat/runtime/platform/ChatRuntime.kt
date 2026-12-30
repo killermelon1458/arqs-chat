@@ -37,6 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import us.voidpoint.arqs.chat.core.inbound.InboundDispatcher
 import us.voidpoint.arqs.chat.core.inbound.InboundLimits
 import us.voidpoint.arqs.chat.core.ports.CHAT_FEATURES
+import us.voidpoint.arqs.chat.core.ports.GROUP_FILE_FEATURE
 import us.voidpoint.arqs.chat.core.ports.REACTION_FEATURE
 import us.voidpoint.arqs.chat.core.ports.GROUP_FEATURE
 import us.voidpoint.arqs.chat.runtime.groups.ClockAnchorStore
@@ -143,6 +144,8 @@ class RuntimeDependencies(
     val groups: Boolean = false,
     /** Reactions to messages, and the [REACTION_FEATURE] that goes with them. */
     val reactions: Boolean = false,
+    /** Files in groups, and the [GROUP_FILE_FEATURE] that goes with them. Nothing without [groups]. */
+    val groupFiles: Boolean = false,
     /** Time the device has been running, for [ClockGuard]. By default it follows [clock]. */
     val elapsed: () -> Long = clock,
     val bootCount: () -> Int = { 0 },
@@ -150,6 +153,7 @@ class RuntimeDependencies(
 ) {
     val advertised: List<String> = features + listOfNotNull(
         GROUP_FEATURE.takeIf { groups }, REACTION_FEATURE.takeIf { reactions },
+        GROUP_FILE_FEATURE.takeIf { groups && groupFiles },
     )
 }
 
@@ -227,7 +231,9 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
     )
     /** Group membership; inert while groups are off. */
     private val clockGuard = ClockGuard(deps.clock, deps.elapsed, deps.bootCount, deps.clockAnchor)
-    val groupChats = GroupCoordinator(chat, engine, deps.clock, deps.groups, steadyClock = clockGuard::steady, reactions = deps.reactions)
+    val groupChats = GroupCoordinator(chat, engine, deps.clock, deps.groups, steadyClock = clockGuard::steady, reactions = deps.reactions,
+        files = transfers.takeIf { deps.groups && deps.groupFiles })
+        .also { if (deps.groups && deps.groupFiles) transfers.groups = it.messages }
     val reactions = Reactions(chat, engine, groupChats.messages, deps.clock, deps.reactions, deps.groups)
 
     /** The local identity for a user action on a group, or null while it is not usable. */

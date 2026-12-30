@@ -15,7 +15,14 @@ sealed interface ChatContent {
     data class Features(val features: List<String>) : ChatContent
 
     /** A file too large for one packet is announced; nothing is sent until the recipient accepts. */
-    data class FileOffer(val transferId: UUID, val name: String, val mediaType: String, val size: Long) : ChatContent
+    data class FileOffer(
+        val transferId: UUID, val name: String, val mediaType: String, val size: Long,
+        /** The group message the file belongs to; null for the direct chat. The two never mix. */
+        val group: GroupFile? = null,
+    ) : ChatContent
+
+    /** Everyone's copy of a file belongs to the same [messageId], and has a transfer ID of its own. */
+    data class GroupFile(val groupId: String, val messageId: UUID)
 
     /** The recipient wants the offered file and takes frames of at most [maxFrame] bytes. */
     data class FileAccept(val transferId: UUID, val maxFrame: Long) : ChatContent
@@ -92,6 +99,9 @@ interface ChatCodec {
 
 /** Features this build advertises to its contacts. */
 val CHAT_FEATURES: List<String> = listOf("file1", "avatar1", "tacr1", "pause1", "wifi1")
+
+/** Announced by an app that takes files in groups. */
+const val GROUP_FILE_FEATURE = "gfile1"
 
 /** Reactions to messages. */
 const val REACTION_FEATURE = "react1"

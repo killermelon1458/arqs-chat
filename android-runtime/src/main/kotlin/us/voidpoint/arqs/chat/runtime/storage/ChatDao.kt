@@ -200,6 +200,21 @@ interface FileDao {
     @Query("SELECT * FROM file_transfer WHERE localName LIKE 'chunked/src/%'")
     fun chunkedSends(): List<FileTransferEntity>
 
+    /** Files offered in a group whose transfer was not recorded yet, as after a wait for the group itself. */
+    @Query(
+        "SELECT f.* FROM file_transfer f JOIN group_chat g ON g.conversationId = f.conversationId " +
+            "WHERE f.recipientIdentityId = :local AND f.senderIdentityId != :local AND f.localName IS NULL " +
+            "AND f.refusal IS NULL AND NOT EXISTS (SELECT 1 FROM chunk_transfer t " +
+            "WHERE t.context = f.relationshipId AND t.transferId = f.transferId)",
+    )
+    fun unrecordedGroupOffers(local: String): List<FileTransferEntity>
+
+    @Query("SELECT * FROM file_transfer WHERE transferId = :transferId")
+    fun byTransferId(transferId: String): List<FileTransferEntity>
+
+    @Query("SELECT COUNT(*) FROM file_transfer WHERE conversationId = :conversationId AND messageId = :messageId")
+    fun sharing(conversationId: String, messageId: String): Int
+
     @Query("SELECT localName FROM file_transfer WHERE localName IS NOT NULL")
     fun localNames(): List<String>
 }

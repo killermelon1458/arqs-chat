@@ -11,6 +11,8 @@ import us.voidpoint.arqs.chat.contract.DownloadLimits
 interface DownloadStore {
     fun global(): DownloadLimits
     fun chats(): Map<String, DownloadLimits>
+    /** For groups without their own. */
+    var groups: DownloadLimits
     /** Null [limits] removes a chat's own; the global ones are never removed. */
     fun save(conversation: String?, limits: DownloadLimits?)
     fun automatic(message: String): Boolean
@@ -29,12 +31,14 @@ interface DownloadStore {
     /** The features contacts were last told this app has, so that an update tells them again. */
     var advertised: String?
 
-    fun limits(conversation: String): DownloadLimits = chats()[conversation] ?: global()
+    fun limits(conversation: String, group: Boolean = false): DownloadLimits =
+        chats()[conversation] ?: if (group) groups else global()
 }
 
 /** Downloads nothing by itself unless told otherwise, as tests expect. */
 class MemoryDownloadStore(private var all: DownloadLimits = DownloadLimits(DownloadLimits.NEVER, DownloadLimits.NEVER)) :
     DownloadStore {
+    @Volatile override var groups: DownloadLimits = all
     private val own = HashMap<String, DownloadLimits>()
     private val automatic = HashSet<String>()
     private val confirmed = HashSet<String>()
@@ -80,6 +84,11 @@ class PreferenceDownloadStore(context: Context) : DownloadStore {
 
     override fun global() = read(preferences.getString(GLOBAL, null)) ?: DownloadLimits()
 
+    override var groups: DownloadLimits
+        get() = read(preferences.getString(GROUPS, null))
+            ?: DownloadLimits(DownloadLimits.DEFAULT_GROUP, DownloadLimits.DEFAULT_GROUP)
+        set(value) = preferences.edit().putString(GROUPS, "${value.wifi} ${value.mobile}").apply()
+
     override fun chats(): Map<String, DownloadLimits> = preferences.all.keys.filter { it.startsWith(CHAT) }
         .mapNotNull { key -> read(preferences.getString(key, null))?.let { key.removePrefix(CHAT) to it } }
         .toMap()
@@ -115,6 +124,7 @@ class PreferenceDownloadStore(context: Context) : DownloadStore {
         const val READ = "read:"
         const val ANNOUNCED = "told:"
         const val GLOBAL = "global"
+        const val GROUPS = "groups"
         const val CHAT = "chat:"
         const val AUTOMATIC = "auto:"
         const val CONFIRMED = "mobile:"

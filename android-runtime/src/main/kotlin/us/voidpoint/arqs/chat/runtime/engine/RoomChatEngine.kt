@@ -334,6 +334,9 @@ class RoomChatEngine(
         }
         runtime.transfers.items(chat.installation()?.notificationPreviews == true) { conversation ->
             dao.conversation(conversation)?.let { labels[it.contactId] }
+                ?: groupLocal(UUID.fromString(conversation))?.let { local ->
+                    runtime.groupChats.views(local).firstOrNull { it.conversation.value.toString() == conversation }?.title
+                }
         }
     }
 
@@ -437,6 +440,12 @@ class RoomChatEngine(
         mediaType: String,
     ): Admission<FileAllowance> = guarded {
         identityError()?.let { return@guarded it }
+        if (groupLocal(conversation.value) != null) {
+            // Whatever its size, a file goes to a group in pieces.
+            groupFileRecipient(conversation) ?: return@guarded rejected(ErrorCode.Unsupported)
+            val limit = runtime.transfers.plan(wanted = true)?.limit ?: return@guarded rejected(ErrorCode.StorageUnavailable)
+            return@guarded Admission.Accepted(FileAllowance(limit.bytes, FileLimitCause.valueOf(limit.cause.name)))
+        }
         fileRecipient(conversation) ?: return@guarded rejected(ErrorCode.Unsupported)
         val single = fileLimit(FileNames.sanitize(name), FileNames.mediaType(mediaType))
         // The size the server is hoped to allow; [offerFile] checks it.
@@ -459,6 +468,7 @@ class RoomChatEngine(
 
     private suspend fun offerFile(action: SendFile): Admission<MessageId> {
         identityError()?.let { return it }
+        groupLocal(action.conversation.value)?.let { return offerToGroup(it, action) }
         val contact = fileRecipient(action.conversation) ?: return rejected(ErrorCode.Unsupported)
         val name = FileNames.sanitize(action.name)
         val type = FileNames.mediaType(action.mediaType)
@@ -517,6 +527,36 @@ class RoomChatEngine(
         return admitted
     }
 
+    /** A file for a group never takes the way of a direct one, not even a small one. */
+    private suspend fun offerToGroup(local: String, action: SendFile): Admission<MessageId> {
+        val someone = groupFileRecipient(action.conversation) ?: return rejected(ErrorCode.Unsupported)
+        require(action.caption == null || action.caption?.conversation == action.conversation)
+        val given = action.source
+        val source = given ?: java.io.File.createTempFile("group", null, deps.filesDirectory.apply { mkdirs() })
+            .also { it.writeBytes(action.bytes) }
+        try {
+            runtime.transfers.checkPacketSize(UUID.fromString(someone.conversationId), source.length())
+            val result = runtime.transfers.sendToGroup(
+                action.conversation.value, action.requestId, FileNames.sanitize(action.name),
+                FileNames.mediaType(action.mediaType), source, action.mobileData,
+            ) { action.caption?.let { runtime.groupChats.messages.send(local, it) } }
+            if (result is Admission.Accepted) runtime.onLocalChange()
+            return result
+        } finally {
+            if (given == null) source.delete()
+        }
+    }
+
+    /** A member of this group whose app takes files in groups, when one can be sent. */
+    private fun groupFileRecipient(conversation: ConversationId): ContactEntity? {
+        val group = chat.groupDao().byConversation(conversation.value.toString()) ?: return null
+        val messages = runtime.groupChats.messages
+        if (!messages.canSendFiles(group)) return null
+        return messages.recipients(group).firstNotNullOfOrNull { member ->
+            chat.installationDao().contactByActiveIdentity(member)?.takeIf { it.acceptsGroupFiles() }
+        }
+    }
+
     private fun sendChunked(action: SendFile, name: String, type: String): Admission<MessageId> {
         val source = action.source ?: return rejected(ErrorCode.Invalid)
         require(action.caption == null || action.caption?.conversation == action.conversation)
@@ -570,8 +610,8 @@ class RoomChatEngine(
         deps.storageSpace.availableForFiles(deps.filesDirectory),
     )
 
-    private fun pauseFile(conversation: UUID, message: UUID, pause: Boolean): Admission<Unit> {
-        if (!runtime.transfers.pause(conversation, message, pause)) return rejected(ErrorCode.Invalid)
+    private fun pauseFile(conversation: UUID, message: UUID, pause: Boolean, member: String?): Admission<Unit> {
+        if (!runtime.transfers.pause(conversation, message, pause, member)) return rejected(ErrorCode.Invalid)
         runtime.onLocalChange()
         return Admission.Accepted(Unit)
     }
@@ -585,6 +625,13 @@ class RoomChatEngine(
 
     private suspend fun retryMessage(command: Command.RetryMessage): Admission<OperationId> {
         groupLocal(command.conversation.value)?.let { local ->
+            val again = if (runtime.groupChats.messages.sendsFiles) {
+                runtime.transfers.sendAgain(command.conversation.value, command.message.value)
+            } else null
+            if (again != null) {
+                runtime.onLocalChange()
+                return if (again is Admission.Rejected) again else operation()
+            }
             val result = runtime.groupChats.messages
                 .retry(local, command.conversation.value.toString(), command.message.value)
             runtime.onLocalChange()
@@ -616,7 +663,7 @@ class RoomChatEngine(
     }
 
     private fun cancelFile(command: Command.CancelFile): Admission<Unit> {
-        if (runtime.transfers.cancel(command.conversation.value, command.message.value)) {
+        if (runtime.transfers.cancel(command.conversation.value, command.message.value, command.member)) {
             runtime.onLocalChange()
             return Admission.Accepted(Unit)
         }
@@ -715,12 +762,17 @@ class RoomChatEngine(
             is Command.MarkShown -> markShown(command)
             is Command.RetryMessage -> retryMessage(command)
             is Command.CancelFile -> cancelFile(command)
-            is Command.PauseFile -> pauseFile(command.conversation.value, command.message.value, true)
-            is Command.ResumeFile -> pauseFile(command.conversation.value, command.message.value, false)
+            is Command.PauseFile -> pauseFile(command.conversation.value, command.message.value, true, command.member)
+            is Command.ResumeFile -> pauseFile(command.conversation.value, command.message.value, false, command.member)
             is Command.DownloadFile -> runtime.transfers.download(command.conversation.value, command.message.value)
                 .also { runtime.onLocalChange() }
             is Command.SetDownloadLimits -> {
-                deps.downloads.save(command.conversation?.value?.toString(), command.limits)
+                val limits = command.limits
+                if (command.groups && command.conversation == null) {
+                    deps.downloads.groups = limits ?: return rejected(ErrorCode.Invalid)
+                } else {
+                    deps.downloads.save(command.conversation?.value?.toString(), limits)
+                }
                 waitsChanged()
                 refresh()
                 runtime.onLocalChange()
@@ -1462,6 +1514,7 @@ class RoomChatEngine(
             uploadsStuck = runtime.health.uploadsStuck,
             busy = activityState.value.running || runtime.somethingWaits(),
             downloads = deps.downloads.global(),
+            groupDownloads = deps.downloads.groups,
             chatDownloads = deps.downloads.chats().mapKeys { ConversationId(UUID.fromString(it.key)) },
             limits = deps.limitStore.load().let { set ->
                 LimitSettings(

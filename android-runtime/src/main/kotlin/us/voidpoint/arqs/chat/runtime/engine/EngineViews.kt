@@ -2,26 +2,28 @@ package us.voidpoint.arqs.chat.runtime.engine
 
 import java.time.Instant
 import java.util.UUID
-import us.voidpoint.arqs.chat.contract.GroupSupport
-import us.voidpoint.arqs.chat.core.ports.GROUP_FEATURE
-import us.voidpoint.arqs.chat.contract.Cancelled
 import us.voidpoint.arqs.chat.contract.*
-import us.voidpoint.arqs.chat.files.transfer.TransferReason
-import us.voidpoint.arqs.chat.files.transfer.FlowState
-import us.voidpoint.arqs.chat.files.transfer.TransferState as FileState
+import us.voidpoint.arqs.chat.contract.Cancelled
+import us.voidpoint.arqs.chat.contract.GroupSupport
 import us.voidpoint.arqs.chat.core.lifecycle.NamedContact
 import us.voidpoint.arqs.chat.core.lifecycle.effectiveLabels
 import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
+import us.voidpoint.arqs.chat.core.ports.GROUP_FEATURE
+import us.voidpoint.arqs.chat.core.ports.GROUP_FILE_FEATURE
+import us.voidpoint.arqs.chat.files.transfer.FlowState
+import us.voidpoint.arqs.chat.files.transfer.TransferReason
+import us.voidpoint.arqs.chat.files.transfer.TransferState as FileState
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
 import us.voidpoint.arqs.chat.runtime.groups.MEMBER_LEFT_CONTENT
-import us.voidpoint.arqs.chat.runtime.reactions.acceptsReactions
 import us.voidpoint.arqs.chat.runtime.lifecycle.RoomLifecycleStore
+import us.voidpoint.arqs.chat.runtime.reactions.acceptsReactions
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
+import us.voidpoint.arqs.chat.runtime.storage.Direction as StoredDirection
+import us.voidpoint.arqs.chat.runtime.storage.GroupDeliveryEntity
 import us.voidpoint.arqs.chat.runtime.storage.MessageEntity
 import us.voidpoint.arqs.chat.runtime.storage.ReceiptKind
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
-import us.voidpoint.arqs.chat.runtime.storage.Direction as StoredDirection
 
 private const val PREVIEW_CHARS = 200
 private const val MAX_PAGE = 100
@@ -198,6 +200,9 @@ internal class EngineViews(
         }
         val quotedSender = dao.message(row.senderIdentityId, row.messageId)?.replySender
         val base = message(row.copy(replyToId = null)) ?: return null
+        val isFile = outgoing && row.contentType == FILE_CONTENT
+        val relationships = if (!isFile) emptyMap() else
+            chat.installationDao().activeContacts().associate { it.activeIdentityId to it.relationshipId }
         val deliveries = if (!outgoing) emptyList() else {
             dao.deliveries(row.senderIdentityId, row.messageId).map {
                 RecipientDelivery(
@@ -207,6 +212,7 @@ internal class EngineViews(
                     sendStatus = it.sendStatus?.let { s -> SendStatus.valueOf(s.name) },
                     leftBeforeArrival = it.gone && it.evidence.name != Evidence.PeerAccepted.name &&
                         it.evidence.name != Evidence.Read.name,
+                    transfer = if (isFile) copy(it, relationships[it.member]) else null,
                 )
             }
         }
@@ -214,6 +220,9 @@ internal class EngineViews(
             reply = row.replyToId?.let { groupReply(row, quotedSender, it) },
             sender = row.senderIdentityId,
             deliveries = deliveries,
+            attachment = if (!isFile) base.attachment else base.attachment?.copy(
+                transfer = together(deliveries.filter { !it.leftBeforeArrival }.mapNotNull { it.transfer }),
+            ),
             unconfirmed = outgoing && groupUnconfirmed(row.senderIdentityId, base.id.value),
         )
     }
@@ -244,9 +253,13 @@ internal class EngineViews(
                 FileRefusal.Quota
             else -> null
         }
-        val record = chat.transferDao().transfer(file.relationshipId, file.messageId)
-            ?.takeIf { it.sending == (row.direction == StoredDirection.Outgoing) }
-        val transfer = record?.let {
+        val transfer = transfer(file.relationshipId, file.transferId ?: file.messageId, row.direction == StoredDirection.Outgoing)
+        return Attachment(file.name, file.mediaType, file.size, file.localName != null, refusal, transfer)
+    }
+
+    private fun transfer(relationship: String, message: String, sending: Boolean): TransferState? {
+        val record = chat.transferDao().transfer(relationship, message)?.takeIf { it.sending == sending }
+        return record?.let {
             val phase = when (FileState.valueOf(it.state)) {
                 FileState.Offered -> TransferPhase.Offered
                 FileState.Accepted, FileState.Active -> TransferPhase.Active
@@ -258,7 +271,7 @@ internal class EngineViews(
             val fraction = if (phase == TransferPhase.Done) 1f else
                 if (it.chunkCount > 0) (moved.toFloat() / it.chunkCount).coerceIn(0f, 1f) else 0f
             val hold = when {
-                phase == TransferPhase.Offered && waitsForWifi(file.relationshipId, file.messageId, it.size) ->
+                phase == TransferPhase.Offered && waitsForWifi(relationship, message, it.size) ->
                     TransferHold.WaitingForWifi
                 phase == TransferPhase.Offered && !it.sending && it.ref != null -> TransferHold.Queued
                 phase == TransferPhase.Offered && it.peerHold == FlowState.WaitingForWifi.name ->
@@ -266,7 +279,7 @@ internal class EngineViews(
                 phase != TransferPhase.Active -> null
                 it.pausedByUser && it.peerHold == FlowState.Paused.name -> TransferHold.ByBoth
                 it.pausedByUser -> TransferHold.ByYou
-                waitsForWifi(file.relationshipId, file.messageId, it.size) -> TransferHold.WaitingForWifi
+                waitsForWifi(relationship, message, it.size) -> TransferHold.WaitingForWifi
                 it.stalledUntil != 0L -> TransferHold.Stalled
                 it.peerHold == FlowState.Paused.name -> TransferHold.ByThem
                 it.peerHold == FlowState.Stalled.name -> TransferHold.TheyStalled
@@ -282,7 +295,49 @@ internal class EngineViews(
             }
             TransferState(phase, fraction, hold, retryAt, cancelled)
         }
-        return Attachment(file.name, file.mediaType, file.size, file.localName != null, refusal, transfer)
+    }
+
+    /** One member's copy of an own file, with what only this side knows: its turn and an early pause. */
+    private fun copy(delivery: GroupDeliveryEntity, relationship: String?): TransferState? {
+        val state = relationship?.let { transfer(it, delivery.transferId ?: return null, sending = true) }
+        return when {
+            state == null -> if (delivery.failureReason == "TRANSFER_" + TransferReason.ByUser.name) {
+                TransferState(TransferPhase.Cancelled, 0f, cancelled = Cancelled.ByYou)
+            } else null
+            state.phase != TransferPhase.Offered -> state
+            delivery.paused -> state.copy(hold = TransferHold.ByYou)
+            delivery.acceptedFrame != null -> state.copy(hold = TransferHold.Queued)
+            else -> state
+        }
+    }
+
+    /** What the bubble of an own group file says about all its copies together. */
+    private fun together(copies: List<TransferState>): TransferState? {
+        if (copies.isEmpty()) return null
+        fun of(phase: TransferPhase) = copies.filter { it.phase == phase }
+        val active = of(TransferPhase.Active)
+        val offered = of(TransferPhase.Offered)
+        val done = of(TransferPhase.Done)
+        val phase = when {
+            active.isNotEmpty() -> TransferPhase.Active
+            offered.isNotEmpty() -> TransferPhase.Offered
+            done.isNotEmpty() -> TransferPhase.Done
+            of(TransferPhase.Failed).isNotEmpty() -> TransferPhase.Failed
+            else -> TransferPhase.Cancelled
+        }
+        val open = active + offered
+        return TransferState(
+            phase,
+            fraction = if (phase == TransferPhase.Done) 1f else (active + done).map { it.fraction }.ifEmpty { listOf(0f) }.average().toFloat(),
+            hold = when {
+                open.isNotEmpty() && open.all { it.hold == TransferHold.ByYou } -> TransferHold.ByYou
+                active.isNotEmpty() && active.all { it.hold != null } -> active.first().hold
+                else -> null
+            },
+            retryAt = active.firstNotNullOfOrNull { it.retryAt },
+            cancelled = if (phase != TransferPhase.Cancelled) null else
+                copies.firstOrNull { it.cancelled == Cancelled.ByThem }?.cancelled ?: copies.first().cancelled,
+        )
     }
 
     private fun failure(reason: String?): ChatError {
@@ -365,6 +420,9 @@ internal class EngineViews(
 internal fun ContactEntity.acceptsAvatar(): Boolean = features?.split(',')?.contains("avatar1") == true
 
 internal fun ContactEntity.acceptsTransfers(): Boolean = features?.split(',')?.contains("tacr1") == true
+
+internal fun ContactEntity.acceptsGroupFiles(): Boolean =
+    acceptsTransfers() && features?.split(',')?.contains(GROUP_FILE_FEATURE) == true
 
 internal fun ContactEntity.acceptsFiles(): Boolean = features?.split(',')?.contains("file1") == true
 

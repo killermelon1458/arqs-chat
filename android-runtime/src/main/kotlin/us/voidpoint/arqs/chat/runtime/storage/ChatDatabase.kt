@@ -31,7 +31,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LinkFixEntity::class,
         ReactionEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -233,5 +233,15 @@ val MIGRATION_7_8: Migration = object : Migration(7, 8) {
                 "`payload` BLOB, `owed` TEXT, PRIMARY KEY(`conversationId`, `author`, `messageId`, `reactor`))",
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_reaction_reactor` ON `reaction` (`reactor`)")
+    }
+}
+
+/** Additive: files in groups. */
+val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `file_transfer` ADD COLUMN `transferId` TEXT")
+        db.execSQL("ALTER TABLE `group_delivery` ADD COLUMN `transferId` TEXT")
+        db.execSQL("ALTER TABLE `group_delivery` ADD COLUMN `acceptedFrame` INTEGER")
+        db.execSQL("ALTER TABLE `group_delivery` ADD COLUMN `paused` INTEGER NOT NULL DEFAULT 0")
     }
 }

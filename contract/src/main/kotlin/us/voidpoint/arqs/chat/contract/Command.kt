@@ -50,16 +50,24 @@ sealed interface Command<T> {
     data class React(val conversation: ConversationId, val message: MessageId, val order: Long, val emoji: String?) :
         Command<Unit>
     data class RetryMessage(val conversation: ConversationId, val message: MessageId) : Command<OperationId>
-    /** Stops sending a file. A packet already on the server cannot be recalled. */
-    data class CancelFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
+    /**
+     * Stops sending a file. A packet already on the server cannot be recalled. In a group, [member]
+     * limits this, and a pause, to the copy for one person.
+     */
+    data class CancelFile(val conversation: ConversationId, val message: MessageId, val member: String? = null) : Command<Unit>
     /** Stops a transfer for now, keeping what arrived. */
-    data class PauseFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
+    data class PauseFile(val conversation: ConversationId, val message: MessageId, val member: String? = null) : Command<Unit>
     /** Continues a paused transfer. */
-    data class ResumeFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
+    data class ResumeFile(val conversation: ConversationId, val message: MessageId, val member: String? = null) : Command<Unit>
     /** Asks the sender of an offered file for its content. */
     data class DownloadFile(val conversation: ConversationId, val message: MessageId) : Command<Unit>
-    /** Without a [conversation] the global limits; null [limits] puts a chat back on the global ones. */
-    data class SetDownloadLimits(val conversation: ConversationId?, val limits: DownloadLimits?) : Command<Unit>
+    /**
+     * Without a [conversation] the limits of all direct chats, or with [groups] those of all groups;
+     * null [limits] puts one chat back on them.
+     */
+    data class SetDownloadLimits(
+        val conversation: ConversationId?, val limits: DownloadLimits?, val groups: Boolean = false,
+    ) : Command<Unit>
     /** Lets a download that waits for Wi-Fi go on over mobile data. */
     data class UseMobileData(val conversation: ConversationId, val message: MessageId) : Command<Unit>
     /** Leaves a download that was not started until a network other than mobile data is there. */

@@ -10,6 +10,7 @@ import us.voidpoint.arqs.chat.contract.MessageId
 import us.voidpoint.arqs.chat.contract.NextAction
 import us.voidpoint.arqs.chat.contract.OperationId
 import us.voidpoint.arqs.chat.contract.SendText
+import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
 import us.voidpoint.arqs.chat.core.outbound.OutboundEngine
 import us.voidpoint.arqs.chat.core.outbound.TEXT_CONTENT
 import us.voidpoint.arqs.chat.core.ports.ChatCodec
@@ -19,9 +20,13 @@ import us.voidpoint.arqs.chat.core.ports.CodecError
 import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
 import us.voidpoint.arqs.chat.core.ports.GroupReply
+import us.voidpoint.arqs.chat.files.FileNames
+import us.voidpoint.arqs.chat.runtime.engine.acceptsGroupFiles
+import us.voidpoint.arqs.chat.runtime.files.ChunkedTransfers
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.FileTransferEntity
 import us.voidpoint.arqs.chat.runtime.storage.GroupDeliveryEntity
 import us.voidpoint.arqs.chat.runtime.storage.GroupEntity
 import us.voidpoint.arqs.chat.runtime.storage.GroupEventEntity
@@ -62,7 +67,12 @@ class GroupMessaging internal constructor(
     private val nowMs: () -> Long,
     private val codec: ChatCodec,
     private val trust: GroupTrust,
+    /** The transfers of files; null in a build without files in groups. */
+    private val files: ChunkedTransfers? = null,
 ) {
+    /** This build has files in groups. */
+    val sendsFiles: Boolean get() = files != null
+
     private val dao get() = chat.groupDao()
     private val messages get() = chat.messageDao()
 
@@ -126,6 +136,54 @@ class GroupMessaging internal constructor(
         dao.update(group.copy(lastMessageAtMs = now, updatedAtMs = now))
         Admission.Accepted(MessageId(id))
     }
+
+    /**
+     * The history row of a file and a delivery for each other member, or for those in [only], inside
+     * the caller's transaction. The transfers themselves carry it.
+     */
+    internal fun openFile(
+        local: String, conversationId: String, id: UUID, name: String, sha256: String, only: Set<String>?,
+    ): Admission<MessageId> {
+        val group = own(local, conversationId) ?: return rejected(ErrorCode.Invalid)
+        blocker(group)?.let { return rejected(it) }
+        if (messages.message(local, local, id.toString()) != null || messages.tombstone(local, local, id.toString()) != null) {
+            return rejected(ErrorCode.Invalid)
+        }
+        val members = recipients(group).filter { only == null || it in only }
+        if (members.none(::takesFiles)) return rejected(ErrorCode.Unsupported)
+        val now = nowMs()
+        val inserted = chat.insertMessageIfAbsent(
+            local,
+            IncomingMessage(
+                messageId = id.toString(), conversationId = group.conversationId, senderIdentityId = local,
+                direction = Direction.Outgoing, contentType = FILE_CONTENT, content = name, contentDigest = sha256,
+                replyToId = null, senderTimestampMs = now, evidence = Evidence.Queued, sendStatus = SendStatus.Sending,
+                retryable = false, failureReason = null, acceptedAtMs = now, updatedAtMs = now,
+            ),
+        )
+        if (inserted !is MessageInsertion.Inserted) return rejected(ErrorCode.Invalid)
+        dao.save(GroupMessageEntity(local, id.toString(), local, group.groupId, null, null))
+        for (member in members) {
+            val able = takesFiles(member)
+            dao.save(
+                GroupDeliveryEntity(
+                    member, id.toString(), local, group.groupId, Evidence.Queued,
+                    if (able) SendStatus.Sending else SendStatus.Failed, false,
+                    ErrorCode.Unsupported.name.takeUnless { able }, false, now,
+                    transferId = UUID.randomUUID().toString().takeIf { able },
+                ),
+            )
+        }
+        chat.summarize(local, id.toString())
+        dao.update(checkNotNull(dao.group(group.groupId)).copy(lastMessageAtMs = now, updatedAtMs = now))
+        return Admission.Accepted(MessageId(id))
+    }
+
+    private fun takesFiles(member: String) = trust.trusted(member)?.acceptsGroupFiles() == true
+
+    /** True when a file could be sent to this group now. */
+    internal fun canSendFiles(group: GroupEntity) =
+        files != null && blocker(group) == null && recipients(group).any(::takesFiles)
 
     /** Gives one copy its outbox item, or records why it has none. True when it has one. */
     private fun queue(delivery: GroupDeliveryEntity, bytes: ByteArray): Boolean {
@@ -280,18 +338,63 @@ class GroupMessaging internal constructor(
     /** A text of the paired, verified contact [sender], inside its acceptance transaction. */
     internal fun receive(
         local: String, sender: String, event: ChatEvent, text: ChatContent.GroupText, payload: ByteArray,
+    ) = receive(local, sender, event, text.groupId, payload) { deliver(it, sender, event, text, hex(payload)) }
+
+    /** As a text, but nothing is confirmed before all of the file has arrived. */
+    internal fun receive(
+        local: String, sender: String, event: ChatEvent, offer: ChatContent.FileOffer, payload: ByteArray,
     ) {
-        val group = dao.group(text.groupId)
-        if (group != null) {
-            if (group.localIdentity != local || sender !in group.members.split(',')) return
-            when (group.state) {
-                GroupState.Active -> deliver(group, sender, event, text, hex(payload))
-                GroupState.Invited, GroupState.Accepted -> hold(local, sender, event, text.groupId, payload)
-                else -> Unit
-            }
-        } else {
-            hold(local, sender, event, text.groupId, payload)
+        if (files == null) return
+        receive(local, sender, event, offer.group?.groupId ?: return, payload) { offered(it, sender, event, offer, hex(payload)) }
+    }
+
+    private fun receive(
+        local: String, sender: String, event: ChatEvent, groupId: String, payload: ByteArray, show: (GroupEntity) -> Unit,
+    ) {
+        val group = dao.group(groupId) ?: return hold(local, sender, event, groupId, payload)
+        if (group.localIdentity != local || sender !in group.members.split(',')) return
+        when (group.state) {
+            GroupState.Active -> show(group)
+            GroupState.Invited, GroupState.Accepted -> hold(local, sender, event, groupId, payload)
+            else -> Unit
         }
+    }
+
+    /**
+     * The history row of a file that a member offers. It belongs to this group for good: an ID that
+     * this chat, or the direct chat with that person, has used already is not taken again.
+     */
+    private fun offered(
+        group: GroupEntity, sender: String, event: ChatEvent, offer: ChatContent.FileOffer, digest: String,
+    ) {
+        val local = group.localIdentity
+        val id = (offer.group ?: return).messageId.toString()
+        val relationship = trust.trusted(sender)?.relationshipId ?: return
+        if (sender !in recipients(group)) return
+        if (messages.tombstone(local, sender, id) != null || messages.dedup(local, sender, id) != null) return
+        if (files!!.offerSettled(relationship, offer.transferId) || !files.roomForOffer(relationship)) return
+        if (chat.fileDao().sharing(group.conversationId, id) > 0) return
+        val name = FileNames.sanitize(offer.name)
+        val now = nowMs()
+        val inserted = chat.insertMessageIfAbsent(
+            local,
+            IncomingMessage(
+                messageId = id, conversationId = group.conversationId, senderIdentityId = sender,
+                direction = Direction.Incoming, contentType = FILE_CONTENT, content = name, contentDigest = digest,
+                replyToId = null, senderTimestampMs = millis(event.createdAt), evidence = Evidence.PeerAccepted,
+                sendStatus = null, retryable = false, failureReason = null, acceptedAtMs = now, updatedAtMs = now,
+            ),
+        )
+        if (inserted !is MessageInsertion.Inserted) return
+        dao.save(GroupMessageEntity(sender, id, local, group.groupId, null, null))
+        val current = checkNotNull(dao.group(group.groupId))
+        dao.update(current.copy(unreadCount = current.unreadCount + 1, lastMessageAtMs = now, updatedAtMs = now))
+        chat.fileDao().save(
+            FileTransferEntity(
+                local, sender, id, group.conversationId, relationship, name, FileNames.mediaType(offer.mediaType),
+                offer.size, "", null, null, now, offer.transferId.toString(),
+            ),
+        )
     }
 
     private fun deliver(
@@ -365,10 +468,16 @@ class GroupMessaging internal constructor(
             val member = sender in group.members.split(',')
             // Trust in question is waited out, until the text expires.
             if (member && trust.trusted(sender) == null) continue
+            val event = decode(held.payload!!)
+            val offer = event?.content as? ChatContent.FileOffer
+            // A file that finds no room now is shown once there is some.
+            if (member && offer != null && files != null &&
+                trust.trusted(sender)?.relationshipId?.let(files::roomForOffer) == false
+            ) continue
             dao.save(held.copy(payload = null))
             if (!member) continue
-            val event = decode(held.payload!!) ?: continue
-            val text = event.content as? ChatContent.GroupText ?: continue
+            if (offer != null && files != null) offered(group, sender, event, offer, held.digest)
+            val text = event?.content as? ChatContent.GroupText ?: continue
             deliver(group, sender, event, text, held.digest)
         }
     }
@@ -401,6 +510,10 @@ class GroupMessaging internal constructor(
         val delivery = dao.delivery(sender, id) ?: return
         if (delivery.localIdentity != local) return
         val read = receipt.kind == ChatContent.Receipt.Kind.Read
+        // A file is neither delivered nor read before all of it has arrived there.
+        val relationship = trust.trusted(sender)?.relationshipId
+        val transfer = delivery.transferId?.let(UUID::fromString)
+        if (relationship != null && transfer != null && files?.holdReceipt(relationship, transfer, read) == true) return
         if (engine.onDeliveryReceipt(sender, receipt.forMessageId, read) && delivery.gone) {
             // It had arrived after all.
             dao.delivery(sender, id)?.let { chat.saveDelivery(it.copy(gone = false)) }
@@ -443,8 +556,24 @@ class GroupMessaging internal constructor(
             // Nothing is told to a member who left, nor by someone who did.
             if (!send || group.state != GroupState.Active || row.senderIdentityId !in recipients(group)) continue
             val contact = trust.trusted(row.senderIdentityId) ?: continue
+            val file = chat.fileDao().file(local, row.senderIdentityId, row.messageId)
+            if (file != null && file.localName == null) {
+                file.transferId?.let { files?.shownEarly(file.relationshipId, UUID.fromString(it)) }
+                continue
+            }
             chat.recordReceiptIntentIfAbsent(
                 chat.newId(), row.senderIdentityId, ReceiptKind.Read, row.messageId, contact.conversationId, now,
+            )
+            armed = true
+        }
+        // A file seen while it was arriving is receipted when it is seen complete.
+        if (send && files != null && group.state == GroupState.Active) for (id in ids) {
+            val file = chat.fileDao().inConversation(conversationId, id, Direction.Incoming) ?: continue
+            if (file.localName == null || file.senderIdentityId !in recipients(group)) continue
+            val contact = trust.trusted(file.senderIdentityId) ?: continue
+            if (!files.takeShownEarly(file.relationshipId, UUID.fromString(file.transferId ?: continue))) continue
+            chat.recordReceiptIntentIfAbsent(
+                chat.newId(), file.senderIdentityId, ReceiptKind.Read, id, contact.conversationId, nowMs(),
             )
             armed = true
         }
@@ -477,6 +606,8 @@ class GroupMessaging internal constructor(
                     dao.deleteDeliveries(local, row.messageId)
                 }
                 dao.deleteMessage(sender, row.messageId)
+                // Its transfers end with it, and the sweep removes the file itself.
+                chat.fileDao().delete(recipient, sender, row.messageId)
                 chat.reactionDao().delete(conversationId, sender, row.messageId)
                 messages.deleteMessage(recipient, sender, row.messageId)
             }

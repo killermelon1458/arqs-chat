@@ -122,6 +122,10 @@ class ChatCodecImpl : ChatCodec {
             }
             is ChatContent.Features -> writeFeatures(sb, content.features)
             is ChatContent.FileOffer -> {
+                content.group?.let {
+                    writeField(sb, "group_id"); sb.append(':'); writeString(sb, it.groupId); sb.append(',')
+                    writeField(sb, "message_id"); sb.append(':'); writeString(sb, it.messageId.toString()); sb.append(',')
+                }
                 writeField(sb, "transfer_id"); sb.append(':'); writeString(sb, content.transferId.toString()); sb.append(',')
                 writeField(sb, "name"); sb.append(':'); writeString(sb, content.name); sb.append(',')
                 writeField(sb, "media_type"); sb.append(':'); writeString(sb, content.mediaType); sb.append(',')
@@ -210,7 +214,7 @@ class ChatCodecImpl : ChatCodec {
         is ChatContent.Profile -> "profile.v1"
         is ChatContent.Features -> "features.v1"
         is ChatContent.FileCancel -> "file.cancel.v1"
-        is ChatContent.FileOffer -> "file.offer.v1"
+        is ChatContent.FileOffer -> if (content.group == null) "file.offer.v1" else "group.file.offer.v1"
         is ChatContent.FileAccept -> "file.accept.v1"
         is ChatContent.FileFlow -> "file.flow.v1"
         is ChatContent.GroupInvite -> "group.invite.v1"
@@ -318,7 +322,7 @@ class ChatCodecImpl : ChatCodec {
             }
             is ChatContent.Receipt, is ChatContent.FileCancel -> Unit
             is ChatContent.FileOffer -> if (content.size <= 0 || utf8ByteCount(content.name) !in 1..255 ||
-                utf8ByteCount(content.mediaType) !in 1..255
+                utf8ByteCount(content.mediaType) !in 1..255 || content.group?.let { isFingerprint(it.groupId) } == false
             ) throw CodecFailure(CodecError.Invalid)
             is ChatContent.FileAccept -> if (content.maxFrame <= 0) throw CodecFailure(CodecError.Invalid)
             is ChatContent.FileFlow -> if (content.seq <= 0) throw CodecFailure(CodecError.Invalid)
@@ -391,12 +395,15 @@ class ChatCodecImpl : ChatCodec {
                 if (list.isEmpty()) throw CodecFailure(CodecError.Invalid)
                 ChatEvent(id, createdAt, ChatContent.Features(list))
             }
-            "file.offer.v1" -> {
+            "file.offer.v1", "group.file.offer.v1" -> {
+                val group = if (typeName == "file.offer.v1") null else ChatContent.GroupFile(
+                    requiredString(content.entries, "group_id"), uuidMember(content.entries, "message_id") ?: invalid(),
+                )
                 val transfer = uuidMember(content.entries, "transfer_id") ?: throw CodecFailure(CodecError.Invalid)
                 val name = stringMember(content.entries, "name") ?: throw CodecFailure(CodecError.Invalid)
                 val type = stringMember(content.entries, "media_type") ?: throw CodecFailure(CodecError.Invalid)
                 val size = (content.entries["size"] as? Json.Num)?.text?.toLongOrNull() ?: throw CodecFailure(CodecError.Invalid)
-                val offer = ChatContent.FileOffer(transfer, name, type, size)
+                val offer = ChatContent.FileOffer(transfer, name, type, size, group)
                 validateContent(offer)
                 ChatEvent(id, createdAt, offer)
             }

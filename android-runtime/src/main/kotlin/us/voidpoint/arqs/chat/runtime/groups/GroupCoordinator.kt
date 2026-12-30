@@ -37,6 +37,7 @@ import us.voidpoint.arqs.chat.core.ports.GroupDescriptor
 import us.voidpoint.arqs.chat.core.ports.MemberName
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.reactions.acceptsReactions
+import us.voidpoint.arqs.chat.runtime.files.ChunkedTransfers
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
 import us.voidpoint.arqs.chat.runtime.storage.GroupDecision
@@ -109,6 +110,8 @@ class GroupCoordinator(
     private val steadyClock: () -> Boolean = { true },
     /** This build offers reactions. */
     private val reactions: Boolean = false,
+    /** Carries files; null in a build without files in groups. */
+    files: ChunkedTransfers? = null,
 ) {
     private val dao get() = chat.groupDao()
     private val app get() = chat.installationDao()
@@ -121,7 +124,7 @@ class GroupCoordinator(
     }
 
     /** Sending, receiving and reading the messages of groups. */
-    val messages = GroupMessaging(chat, engine, nowMs, codec, trust)
+    val messages = GroupMessaging(chat, engine, nowMs, codec, trust, files)
 
     // User actions
 
@@ -307,6 +310,7 @@ class GroupCoordinator(
         val content = event.content
         if (content is ChatContent.GroupControlAck) return acknowledged(local, sender, content)
         if (content is ChatContent.GroupText) return messages.receive(local, sender, event, content, payload)
+        if (content is ChatContent.FileOffer) return messages.receive(local, sender, event, content, payload)
         if (content is ChatContent.GroupReceipt) return messages.receipt(local, sender, content)
         val groupId = groupIdOf(content) ?: return
         dao.event(sender, eventId)?.let {
@@ -748,6 +752,7 @@ class GroupCoordinator(
                     muted = group.muted,
                     unread = group.unreadCount,
                     canSend = blocker == null,
+                    canSendFiles = messages.canSendFiles(group),
                     canReact = reactions && blocker == null && members.any {
                         !it.isSelf && it.answer == GroupAnswer.Accepted && byIdentity[it.fingerprint]?.acceptsReactions() == true
                     },

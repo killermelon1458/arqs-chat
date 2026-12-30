@@ -160,6 +160,8 @@ data class GroupView(
     val updatedAt: Instant = Instant.EPOCH,
     val draft: Draft? = null,
     val outgoingEvidence: Evidence? = null,
+    /** As [canSend], with a member whose app takes files in groups. */
+    val canSendFiles: Boolean = false,
     /** As [canSend], with a member whose app knows reactions. */
     val canReact: Boolean = false,
 )
@@ -175,6 +177,8 @@ data class RecipientDelivery(
     val evidence: Evidence,
     val sendStatus: SendStatus?,
     val leftBeforeArrival: Boolean,
+    /** For a file, how its copy for this member stands; null before it is offered. */
+    val transfer: TransferState? = null,
 )
 
 data class ContactView(
@@ -265,7 +269,10 @@ enum class TransferHold {
     WaitingForWifi,
     /** The sender waits for Wi-Fi. */
     TheyWaitForWifi,
-    /** Asked for while too many downloads were running; it starts by itself. */
+    /**
+     * Asked for while too many downloads were running, or a group member's copy that waits for its
+     * turn; it starts by itself.
+     */
     Queued,
     /** This user paused it; it waits for [Command.ResumeFile]. */
     ByYou,
@@ -358,6 +365,8 @@ data class DownloadLimits(val wifi: Long = DEFAULT_WIFI, val mobile: Long = DEFA
         const val NO_LIMIT = Long.MAX_VALUE
         const val DEFAULT_WIFI = 1L shl 30
         const val DEFAULT_MOBILE = 25L shl 20
+        /** In groups, on every network. */
+        const val DEFAULT_GROUP = 5L shl 20
     }
 }
 
@@ -396,6 +405,8 @@ data class Diagnostics(
     /** For every chat without its own, and those that have their own, by conversation. */
     val downloads: DownloadLimits = DownloadLimits(),
     val chatDownloads: Map<ConversationId, DownloadLimits> = emptyMap(),
+    /** For every group without its own. */
+    val groupDownloads: DownloadLimits = DownloadLimits(DownloadLimits.DEFAULT_GROUP, DownloadLimits.DEFAULT_GROUP),
     /** Group invitations and early group events refused because a limit was reached. */
     val refusedGroupEvents: Int = 0,
     /** Saved pairings whose protection key is lost, which the user may set aside together. */

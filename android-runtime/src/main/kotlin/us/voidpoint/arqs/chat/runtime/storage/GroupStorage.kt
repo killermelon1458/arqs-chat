@@ -150,6 +150,12 @@ data class GroupDeliveryEntity(
     /** The member left before the message was confirmed; nothing more is sent to them. */
     val gone: Boolean,
     val updatedAtMs: Long,
+    /** For a file, the transfer that carries this member's copy. */
+    val transferId: String? = null,
+    /** A file this member has asked for: the largest frame they take. Sending starts when it is their turn. */
+    val acceptedFrame: Long? = null,
+    /** This user paused the file for this member. */
+    @ColumnInfo(defaultValue = "0") val paused: Boolean = false,
 )
 
 @Dao
@@ -172,12 +178,22 @@ interface GroupDao {
     @Query("SELECT * FROM group_delivery WHERE messageId = :messageId AND localIdentity = :local ORDER BY member")
     fun deliveries(local: String, messageId: String): List<GroupDeliveryEntity>
 
+    @Query("SELECT * FROM group_delivery WHERE transferId = :transferId AND member = :member")
+    fun deliveryByTransfer(member: String, transferId: String): GroupDeliveryEntity?
+
     /** Those that may still have work: not confirmed, and the member is still there. */
     @Query(
         "SELECT * FROM group_delivery WHERE localIdentity = :local AND gone = 0 " +
             "AND evidence IN ('Queued', 'ServerAccepted')",
     )
     fun openDeliveries(local: String): List<GroupDeliveryEntity>
+
+    /** Copies of files that their members asked for and do not have yet, the longest waiting first. */
+    @Query(
+        "SELECT * FROM group_delivery WHERE localIdentity = :local AND gone = 0 AND acceptedFrame IS NOT NULL " +
+            "AND evidence IN ('Queued', 'ServerAccepted') ORDER BY updatedAtMs, member",
+    )
+    fun askedFor(local: String): List<GroupDeliveryEntity>
 
     @Query("SELECT * FROM group_chat WHERE state = 'Invited' AND announced = 0 AND hidden = 0")
     fun invitations(): List<GroupEntity>

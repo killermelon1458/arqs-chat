@@ -491,7 +491,8 @@ data class QuarantineStatsEntity(
 )
 /**
  * The file of a `file.v1` message, keyed like the message. [localName] is a random name in app
- * storage, null when the file was not kept; [refusal] is then why.
+ * storage, null when the file was not kept; [refusal] is then why. One sent to a group has a single
+ * row, with [GROUP_COPIES] as its relationship: each member's copy is a transfer of its own.
  */
 @Entity(
     tableName = "file_transfer",
@@ -511,7 +512,11 @@ data class FileTransferEntity(
     val localName: String?,
     val refusal: String?,
     val createdAtMs: Long,
+    /** Set for a file received in a group, whose transfer has an ID of its own. */
+    val transferId: String? = null,
 )
+
+const val GROUP_COPIES = "group"
 
 /** One chunked transfer, keyed by the relationship it belongs to. */
 @Entity(tableName = "chunk_transfer", primaryKeys = ["context", "transferId"])

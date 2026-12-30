@@ -456,7 +456,9 @@ class TransferCoordinator(
             val frame = engine.poll(context) ?: return null
             val key = TransferKey(context, frame.transferId)
             val record = store.get(key)
-            if (record != null && (record.state.open || record.state == TransferState.Done) && allowed(record, frame)) {
+            if (record != null && (record.state.open || record.state == TransferState.Done) && controls.mayWrite(key) &&
+                allowed(record, frame)
+            ) {
                 if (frame.kind == FrameKind.Request) requested[key]?.sent = true
                 return frame.bytes
             }
@@ -476,7 +478,7 @@ class TransferCoordinator(
     fun mayStillSend(key: TransferKey, kind: FrameKind): Boolean {
         val record = store.get(key) ?: return false
         if (!record.state.open && record.state != TransferState.Done) return false
-        if (!controls.peerAllowed(key.context)) return false
+        if (!controls.peerAllowed(key.context) || !controls.mayWrite(key)) return false
         return when (kind) {
             FrameKind.Chunk -> !record.held && !(record.sending && controls.waiting(key))
             FrameKind.Request -> !record.held

@@ -95,6 +95,7 @@ internal class Node(
     /** A build with group chats on. Applies to runtimes created after it is set. */
     var groups: Boolean = false,
     private val reactions: Boolean = false,
+    private val groupFiles: Boolean = false,
 ) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
@@ -219,7 +220,7 @@ internal class Node(
     private fun newRuntime(credentials: (String) -> String? = { "key" }) = ChatRuntime(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
-            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, groups = groups, reactions = reactions, limitStore = limitStore, downloads = downloads, metered = { metered },
+            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, groups = groups, reactions = reactions, groupFiles = groupFiles, limitStore = limitStore, downloads = downloads, metered = { metered },
             limits = Limits(user = limitStore::load, checks = packetChecks, clock = { now }).also { limits = it },
             transports = { transport }, clock = { now + wallJump }, elapsed = { now }, clockAnchor = clockAnchor, pairingClock = party.clock, io = Dispatchers.Default,
             timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds, resumeQuietRounds = resumeRounds),

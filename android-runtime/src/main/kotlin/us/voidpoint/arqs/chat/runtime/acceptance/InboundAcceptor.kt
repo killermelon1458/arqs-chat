@@ -565,8 +565,11 @@ class InboundAcceptor(
             is ChatContent.Profile -> applyProfile(learnFeatures(contact, content.features), content)
             is ChatContent.Features -> learnFeatures(contact, content.features)
             is ChatContent.FileCancel -> onFileRefused(sender, content.transferId, content.reason)
-            is ChatContent.FileOffer ->
+            is ChatContent.FileOffer -> if (content.group != null) {
+                groups?.receive(local, sender, event, payload, hex(payload))
+            } else {
                 applyOffer(local, contact, message.relationshipId.toHex(), event, content, hex(payload))
+            }
             is ChatContent.FileAccept, is ChatContent.FileFlow -> Unit
             is ChatContent.GroupInvite, is ChatContent.GroupVote, is ChatContent.GroupEnd,
             is ChatContent.GroupControlAck, is ChatContent.GroupText, is ChatContent.GroupReceipt,
@@ -586,7 +589,7 @@ class InboundAcceptor(
         ) return
         if (admit(message.senderIdentityId.toHex(), context, route) !is Admission.Authorized) return
         when (content) {
-            is ChatContent.FileOffer -> transfers.offered(context, content.transferId, content.size)
+            is ChatContent.FileOffer -> transfers.offered(context, content.transferId, content.size, content.group?.groupId)
             is ChatContent.FileAccept -> transfers.accepted(context, content.transferId, content.maxFrame)
             is ChatContent.FileCancel -> transfers.cancelled(context, content.transferId)
             is ChatContent.FileFlow -> transfers.flow(context, content.transferId, content.seq, content.state)
