@@ -202,6 +202,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     },
                     waiting = pending,
                     onRemove = { model.removeAttachment(screen.id, it) },
+                    voice = rememberVoice(model, screen.id),
                 )
             }
         },
@@ -473,6 +474,8 @@ fun ComposerBar(
     replyThumbnail: ImageBitmap? = null,
     /** False where files cannot be sent at all, as in a group. */
     attachments: Boolean = true,
+    /** Records voice messages; null where that is not offered. */
+    voice: VoiceControls? = null,
 ) {
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
         reply?.let {
@@ -485,7 +488,8 @@ fun ComposerBar(
                 IconButton(onClick = onCancelReply, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Cancel reply") }
             }
         }
-        Row(verticalAlignment = Alignment.Bottom) {
+        if (voice?.since != null) RecordingBar(voice.since, voice.onStop, voice.onDiscard)
+        else Row(verticalAlignment = Alignment.Bottom) {
             var choosing by remember { mutableStateOf(false) }
             if (attachments) Box {
                 IconButton(
@@ -526,8 +530,12 @@ fun ComposerBar(
                     )
                 }
             }
-            IconButton(onClick = onSend, Modifier.size(56.dp), enabled = canSend) {
-                Icon(Icons.AutoMirrored.Filled.Send, "Send")
+            if (voice != null && canAttach && text.isEmpty() && waiting.isEmpty()) {
+                IconButton(voice.onStart, Modifier.size(56.dp)) { Icon(Icons.Default.Mic, "Record a voice message") }
+            } else {
+                IconButton(onClick = onSend, Modifier.size(56.dp), enabled = canSend) {
+                    Icon(Icons.AutoMirrored.Filled.Send, "Send")
+                }
             }
         }
     }
@@ -552,10 +560,14 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
                     )
                     !attachment.ready && attachment.error == null ->
                         CircularProgressIndicator(Modifier.size(32.dp))
+                    attachment.voice != null -> VoicePreview(attachment, attachment.voice)
                     else -> Text("${shortName(attachment.name)}, ${formatSize(attachment.size)}", maxLines = 3)
                 }
             }
-            IconButton(onClick = onRemove, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Remove attachment") }
+            IconButton(onClick = onRemove, Modifier.size(48.dp)) { 
+                if (attachment.voice != null) Icon(Icons.Default.Delete, "Delete recording")
+                else Icon(Icons.Default.Close, "Remove attachment")
+             }
         }
         attachment.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

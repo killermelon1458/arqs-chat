@@ -11,6 +11,9 @@ val commit = runCatching {
     }.standardOutput.asText.get().trim()
 }.getOrDefault("").ifEmpty { "unknown" }
 
+val voice = providers.gradleProperty("voice").isPresent
+if (voice) androidComponents.onVariants { it.sources.manifests.addStaticManifestFile("src/voice/AndroidManifest.xml") }
+
 android {
     namespace = "us.voidpoint.arqs.chat"
     compileSdk = 36
@@ -26,6 +29,8 @@ android {
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
         // Reactions are off unless -Preactions is given.
         buildConfigField("boolean", "REACTIONS", providers.gradleProperty("reactions").isPresent.toString())
+        // Voice messages are off unless -Pvoice is given; only then the app asks for the microphone.
+        buildConfigField("boolean", "VOICE", voice.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

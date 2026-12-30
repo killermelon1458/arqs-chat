@@ -76,6 +76,11 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         if (items.isEmpty()) attachments.remove(id) else attachments[id] = items
     }
 
+    /** Finishes what follows the end of a recording, also when its chat was left. */
+    fun keepRecording(work: suspend () -> Unit) {
+        viewModelScope.launch { work() }
+    }
+
     /** What another app shared, until a chat is chosen for it. In memory only. */
     var shared by mutableStateOf<Shared?>(null)
         private set
@@ -157,7 +162,13 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
             }
             when (val result = engine.submit(command)) {
                 is Admission.Accepted -> {
-                    deletes?.let(onDeleted)
+                    deletes?.let { gone ->
+                        // Recordings that wait in the box of a deleted chat go with it.
+                        attachments.toMap().forEach { (id, items) ->
+                            if ("${id.value}/".startsWith(gone)) setAttachments(id, items.filter { it.voice == null })
+                        }
+                        onDeleted(gone)
+                    }
                     onAccepted(result.value)
                 }
                 is Admission.Rejected -> report(result.error)

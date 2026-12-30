@@ -35,6 +35,8 @@ class PendingAttachment(
     val error: String? = null,
     /** A copy of the content in the cache, for one too large to hand over as bytes. */
     val source: File? = null,
+    /** Set for a recording made here. */
+    val voice: Voice? = null,
 ) {
     val ready: Boolean get() = bytes != null || source != null
 }

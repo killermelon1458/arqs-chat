@@ -24,7 +24,10 @@ fun ChatApp(model: AppViewModel) {
     val playback = remember(context) { Playback.of(context) }
     SideEffect {
         playback.showNames = preferences.notificationPreviews
-        model.onDeleted = playback::forget
+        model.onDeleted = {
+            playback.forget(it)
+            VoiceFiles(context).forget(it)
+        }
     }
     ChatTheme(preferences.appearance, preferences.accent) {
         Surface(Modifier.fillMaxSize()) {
