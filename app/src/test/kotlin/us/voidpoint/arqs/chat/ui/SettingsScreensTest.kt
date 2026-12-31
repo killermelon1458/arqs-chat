@@ -6,7 +6,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -401,29 +404,78 @@ class SettingsScreensTest {
         assertEquals(listOf("One two", "List\na\nb"), paragraphs("One\ntwo\n\n----------\n\n----------\nList\n  a\n  b\n"))
     }
 
-    /** Large text, narrow: every page can be drawn and scrolled to its end. Pictures only when asked for. */
-    @Test fun everyPageFitsAndCanBeDrawn() {
+    /** In the app's own frame: Back, then what a rotation or the end of the process leaves. */
+    @Test fun backAndRotationReturnToTheSamePlace() {
+        val restored = StateRestorationTester(compose)
+        restored.setContent { ChatApp(model) }
+        compose.runOnUiThread { model.navigate(Screen.Settings) }
+        for (row in listOf("About", "Diagnostics")) {
+            tap(row); compose.waitForIdle(); back(); at(Screen.Settings)
+            compose.onNode(hasText(row) and hasClickAction()).assertIsDisplayed()
+        }
+        restored.emulateSavedInstanceStateRestore()
+        compose.onNode(hasText("About") and hasClickAction()).assertIsDisplayed()
+        // The contact loads anew each time.
+        compose.runOnUiThread { model.navigate(Screen.ChatSettings(sam)) }
+        tap("Sam"); at(Screen.Contact(sam))
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("Sammy")
+        tap("Remove contact"); compose.onNodeWithText("Cancel").performClick()
+        restored.emulateSavedInstanceStateRestore()
+        compose.onNode(hasText("Remove contact") and hasClickAction()).assertIsDisplayed()
+        compose.onNodeWithText("Sammy").assertExists()
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("Discard what you typed?").assertExists()
+        restored.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Discard").performClick(); at(Screen.ChatSettings(sam))
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }; at(Screen.Settings)
+    }
+
+    private val pages = listOf(
+        Screen.Settings, Screen.Downloads(null, false), Screen.Downloads(chat, false), Screen.ChatSettings(sam), Screen.ChatConnection(sam),
+        Screen.Contact(sam), Screen.GroupDetails(trip), Screen.GroupSettings(trip), Screen.Chat(chat, sam), Screen.Group(trip),
+    ) + Section.entries.map(Screen::SettingsOf)
+
+    /**
+     * Every page can be drawn and scrolled to its end, what can be tapped is large enough, and rows are never wider
+     * than is comfortable to read. Pictures only when asked for.
+     */
+    private fun everyPage(size: String, themes: List<Int?>, fonts: List<Float>) {
         val folder = System.getenv("ARQS_PICTURES")?.let { File(it).apply { mkdirs() } }
+        val density = compose.activity.resources.displayMetrics.density
+        val wrong = mutableSetOf<String>()
         show()
-        for (dark in listOf(true, false)) for (large in listOf(1f, 2f)) for (screen in listOf(
-            Screen.Settings, Screen.Downloads(null, false), Screen.Downloads(chat, false), Screen.ChatSettings(sam), Screen.ChatConnection(sam),
-            Screen.Contact(sam), Screen.GroupDetails(trip), Screen.GroupSettings(trip), Screen.Chat(chat, sam), Screen.Group(trip),
-        ) + Section.entries.map(Screen::SettingsOf)) {
+        for (theme in themes) for (dark in listOf(true, false)) for (large in fonts) for (screen in pages) {
             compose.runOnUiThread {
-                look.value = look.value.copy(appearance = if (dark) Appearance.Dark else Appearance.Light)
+                look.value = look.value.copy(appearance = if (dark) Appearance.Dark else Appearance.Light, accent = theme)
                 font = large
                 model.home(); model.navigate(screen)
             }
             compose.waitForIdle()
             val view = compose.activity.window.decorView
-            if (folder != null) {
+            if (folder != null && theme == DEFAULT_THEME) {
                 val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                 compose.runOnUiThread { view.draw(android.graphics.Canvas(bitmap)) }
-                File(folder, "${if (dark) "dark" else "light"}-$large-${encode(screen).replace('/', '-')}.png").outputStream()
+                File(folder, "$size-${if (dark) "dark" else "light"}-$large-${encode(screen).replace('/', '-')}.png").outputStream()
                     .use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
-            if (screen !is Screen.Chat && screen !is Screen.Group) compose.onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp(durationMillis = 50) }
-            compose.waitForIdle()
+            if (screen is Screen.Chat || screen is Screen.Group) continue
+            repeat(2) {
+                for (node in compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()) {
+                    val name = node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text ?: node.config.getOrNull(SemanticsProperties.ContentDescription)
+                    // Half of a row can be below the screen; its own size still counts.
+                    val height = maxOf(node.size.height.toFloat(), node.touchBoundsInRoot.height) / density
+                    if (height < 47.5f && node.touchBoundsInRoot.height > 0) wrong += "$size $large ${encode(screen)}: $name is $height dp high"
+                    if (node.size.width / density > 640) wrong += "$size $large ${encode(screen)}: $name is ${node.size.width / density} dp wide"
+                }
+                compose.onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp(durationMillis = 50) }
+                compose.waitForIdle()
+            }
         }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
     }
+
+    @Test @Config(qualifiers = "w320dp-h480dp-xhdpi") fun onASmallPhone() = everyPage("small", listOf(DEFAULT_THEME), listOf(1f, 2f))
+    @Test @Config(qualifiers = "w800dp-h1280dp-hdpi") fun onATabletUpright() = everyPage("tablet", listOf(DEFAULT_THEME), listOf(1f))
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-hdpi") fun onATabletOnItsSide() = everyPage("side", listOf(DEFAULT_THEME), listOf(1f, 2f))
+    @Test fun inEveryTheme() = everyPage("phone", themeChoices().map { it.second }, listOf(1f))
 }

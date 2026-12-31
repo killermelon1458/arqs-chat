@@ -25,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -64,6 +66,9 @@ class TileScope {
     fun row(content: @Composable () -> Unit) { rows += content }
 }
 
+/** Whether the row is among what needs the user, which has a ground of its own. */
+private val LocalUrgent = compositionLocalOf { false }
+
 /** Rows that belong together. [urgent] is for what needs the user. */
 @Composable
 fun Tiles(heading: String? = null, note: String? = null, urgent: Boolean = false, content: TileScope.() -> Unit) {
@@ -83,7 +88,7 @@ fun Tiles(heading: String? = null, note: String? = null, urgent: Boolean = false
                     Modifier.fillMaxWidth().clip(shape), shape,
                     color = if (urgent) colors.tertiaryContainer else colors.surfaceContainerHigh,
                     contentColor = if (urgent) colors.onTertiaryContainer else colors.onSurface,
-                ) { row() }
+                ) { CompositionLocalProvider(LocalUrgent provides urgent, content = row) }
             }
         }
         if (note != null) Box(Modifier.padding(horizontal = EDGE)) { Note(note) }
@@ -94,7 +99,7 @@ fun Tiles(heading: String? = null, note: String? = null, urgent: Boolean = false
 @Composable
 fun RowIcon(icon: ImageVector, destroys: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    val tint = if (destroys) colors.error else colors.primary
+    val tint = if (destroys) colors.error else if (LocalUrgent.current) colors.onTertiaryContainer else colors.primary
     Box(
         Modifier.size(40.dp).background(tint.copy(alpha = if (colors.surface.luminance() < .5f) .2f else .14f), CircleShape),
         contentAlignment = Alignment.Center,
@@ -126,7 +131,12 @@ private fun RowFrame(
     }
 }
 
-private fun icon(icon: ImageVector?, destroys: Boolean = false): (@Composable () -> Unit)? = icon?.let { { RowIcon(it, destroys) } }
+/** Left out where large text on a narrow phone needs the room: the words say the same. */
+@Composable
+private fun icon(icon: ImageVector?, destroys: Boolean = false): (@Composable () -> Unit)? {
+    val roomy = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale >= 180
+    return if (icon == null || !roomy) null else { { RowIcon(icon, destroys) } }
+}
 
 /** Opens another page. */
 @Composable

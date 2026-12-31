@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -16,6 +17,8 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -28,6 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.ui.logic.Screen
+import us.voidpoint.arqs.chat.ui.logic.Section
 
 /**
  * Takes pictures of the screens with made-up content, for a person to look at. Only with `-e look Plum,Forest`;
@@ -120,6 +124,11 @@ class LookDeviceTest {
             compose.activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             compose.activity.enableEdgeToEdge()
         }
+        // On its side only when asked for; the test's own window turns, not the device's setting.
+        InstrumentationRegistry.getArguments().getString("side")?.let {
+            compose.activity.requestedOrientation =
+                if (it == "landscape") ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         compose.setContent { ChatApp(model) }
         for (theme in wanted!!.split(',')) for (appearance in listOf(Appearance.Dark, Appearance.Light)) {
             look.value = look.value.copy(appearance = appearance, accent = themeChoices().first { it.first == theme }.second)
@@ -142,13 +151,21 @@ class LookDeviceTest {
             open(Screen.Pairing(session)); shot("5pairing")
             open(Screen.NewChat); shot("6new")
             open(Screen.Contact(sam.id)); shot("7contact")
-            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Remove contact"))
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Remove contact")); shot("7end")
             compose.onAllNodesWithText("Remove contact").onFirst().performClick(); shot("8dialog")
             compose.onAllNodesWithText("Cancel").onFirst().performClick()
-            open(Screen.Settings); shot("9settings")
-            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Color theme")); shot("Atheme")
             open(Screen.FixLink(sam.id)); shot("Bfix")
-            open(Screen.GroupDetails(trip)); shot("Cgroupinfo")
+            for ((name, screen) in listOf(
+                "chat" to Screen.ChatSettings(sam.id), "chatbroken" to Screen.ChatSettings(kim.id), "connection" to Screen.ChatConnection(sam.id),
+                "downloads" to Screen.Downloads(null, false), "ownlimits" to Screen.Downloads(sam.conversation, false),
+                "group" to Screen.GroupDetails(trip), "groupsettings" to Screen.GroupSettings(trip), "0main" to Screen.Settings,
+            ) + Section.entries.map { it.name.lowercase() to Screen.SettingsOf(it) }) {
+                open(screen); shot("S$name")
+                // The rest of a page that is longer than the screen.
+                if (screen !is Screen.SettingsOf || screen.section != Section.License && screen.section != Section.Notices) {
+                    compose.onNode(hasScrollAction()).performTouchInput { swipeUp() }; shot("S$name-end")
+                }
+            }
             setup.value = setup.value.copy(displayName = null); open(null); shot("Dsetup")
             setup.value = scenario.installation.value
         }
