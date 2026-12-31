@@ -2,7 +2,14 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.37.4 (2026-12-30)
+## 0.37.5 (2026-12-30)
+
+The first release candidate for daily use. The app is the same as 0.37.4.
+
+- Release builds are signed by the owner with one script and the central keystore.
+- README and release instructions brought up to date.
+
+## 0.37.4 (2026-12-30, `f98d5d9`)
 
 - Fix link: giving up on one contact while the code of another is still being checked no longer removes the other one's new link (a fault of 0.37.3).
 - A phone is no longer woken often to look for a leftover link while the server cannot be reached (also 0.37.3).

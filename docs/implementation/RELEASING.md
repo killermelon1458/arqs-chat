@@ -23,28 +23,18 @@ A release without this file, or with a kind the app does not know, counts as eve
 
 ## The release key
 
-The key belongs to the owner. No build and no agent creates it, and it never goes into a repository. **Whoever has the key can publish updates that phones accept, and without it nobody can ever update an installed app again.** The old and the new version must be signed with the same key.
+The key belongs to the owner. **Whoever has it can publish updates that phones accept, and without it nobody can ever update an installed app again.** Every version must be signed with the same key.
 
-Create it once, on Gateway. It asks for a new password twice; use at least 16 characters.
+| Item | Value |
+| --- | --- |
+| Keystore | the owner's central keystore, `~/.config/obtuse/signing/voidpoint-release.p12` on Gateway, a copy of the master on Obtuse |
+| Alias | `arqs-chat` |
+| Certificate SHA-256 | in `~/.local/state/android-signing/INVENTORY.md` |
+| Rules and backups | `~/.local/state/android-signing/README.md` |
 
-```sh
-mkdir -p -m 700 ~/.config/arqs-chat/release
-cd ~/.config/arqs-chat/release
-~/.local/share/arqs-chat/jdk-21/bin/keytool -genkeypair -storetype PKCS12 -keystore release.p12 \
-  -alias arqs-chat -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=ARQS Chat"
-(umask 077; read -rsp "The same password again: " p; printf '%s\n' "$p" > password)
-chmod 600 release.p12 password
-```
-
-The build finds `release.p12` and `password` there by itself; `-PchatReleaseDir=<folder>` names another folder. Without them the release APK is unsigned and cannot be installed.
-
-**Back it up before the first release.** Keep `release.p12` in two places away from Gateway, such as an encrypted USB stick and a password manager that takes files, and the password in the password manager. Test the backup by reading it from there:
-
-```sh
-~/.local/share/arqs-chat/jdk-21/bin/keytool -list -keystore <copy of release.p12>
-```
-
-It shows the alias `arqs-chat` and a SHA-256 fingerprint. Write that fingerprint down; `scripts/release-check.py` prints the key of each APK in the same form without colons.
+- Only the owner adds or changes keys, and only on Obtuse.
+- **The password is never stored.** Only the owner types it, at the hidden prompt of `android-signing-run`. No build or agent asks for it or opens the keystore.
+- A build never signs a release: `assembleRelease` makes an unsigned APK. Tests of a release build use a throwaway key from a folder named with `-PchatReleaseDir=<folder>`. An APK signed that way is never given to anyone and is removed from the devices after the test.
 
 ## Test builds are another app
 
@@ -52,30 +42,32 @@ It shows the alias `arqs-chat` and a SHA-256 fingerprint. Write that fingerprint
 | --- | --- | --- |
 | ID | `us.voidpoint.arqs.chat` | `us.voidpoint.arqs.chat.debug` |
 | Name and icon | ARQS Chat, green (`ic_forest`, chosen in `app/build.gradle.kts`) | ARQS Chat Test, orange with "DEV" |
-| Key | the owner's release key | the [development key](build.md#development-signing-key) |
+| Key | the owner's release key, alias `arqs-chat` | the [development key](build.md#development-signing-key) |
 
 Both can be installed side by side and share nothing. Test builds up to 0.31.0 still had the release ID and the development key. **They have to be uninstalled before a release can be installed.**
 
 ## Steps
 
 1. Raise `versionName` and `versionCode` in `app/build.gradle.kts`, write the `CHANGELOG.md` entry, commit, tag that commit `v<version>` and push both.
-2. Build the release APK from the clean checkout of the tag, with the [environment for builds](build.md), and copy it to `arqs-chat-<version>.apk`.
+2. Build the unsigned APK from a clean checkout of the tag, with the [environment for builds](build.md), and copy it to a folder outside the repository.
 
    ```sh
    ./gradlew --offline --no-daemon -Pgroups -Preactions -Pvoice -PgroupFiles -Psvg -ParqsMaven="$CHAT_MAVEN" :app:assembleRelease
-   cp app/build/outputs/apk/release/app-release.apk <folder>/arqs-chat-<version>.apk
+   cp app/build/outputs/apk/release/app-release-unsigned.apk <folder>/arqs-chat-<version>-unsigned.apk
    ```
 
    Leave out the switch of a feature that is not to be in the release: `-Preactions`, `-Pvoice`, `-PgroupFiles` or `-Psvg`. Each works without the others.
 
-3. Write `update.json` beside it, outside the repository.
-4. Run the check. It names the features in the APK and those left out: compare them with the owner's decision. It refuses a release without kinds, with uncommitted changes, with a tag or version that does not match, and a test build or one signed with the development key.
+3. Write `update.json` beside it. Test the build on devices with a throwaway key, including an update of the version before it: chats, contacts, trust and files must stay.
+4. The owner signs it, in a terminal, from the checkout of the tag:
 
    ```sh
-   scripts/release-check.py <folder>/arqs-chat-<version>.apk <folder>/update.json
+   scripts/sign-release.sh <folder>/arqs-chat-<version>-unsigned.apk
    ```
 
-5. After the owner's approval, publish. Only when step 4 said `ready`:
+   Before it asks for the password it runs `scripts/release-check.py`, which refuses a release without kinds, with uncommitted changes, with a tag or version that does not match, and a test build. It names the features in the APK and those left out: compare them with the owner's decision. After signing, it compares the certificate with the inventory, runs the check again and writes `~/arqs-chat-builds/release/arqs-chat-<version>.apk`. It signs each version once.
+
+5. After the owner's approval, publish. Only when step 4 said `SIGNED`:
 
    ```sh
    gh release create v<version> --verify-tag --title "ARQS Chat <version>" --notes-file <notes> \
@@ -90,4 +82,4 @@ Both can be installed side by side and share nothing. Test builds up to 0.31.0 s
 
 7. In an older installed version, tap **Check for updates** in Settings. The new version should be there with the right kinds.
 
-`scripts/release-check-test.py` tests the script.
+`scripts/release-check-test.py` and `scripts/sign-release-test.sh` test the scripts, the second with disposable keys.

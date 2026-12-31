@@ -24,8 +24,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Raise both for every APK given out; see AGENTS.md and CHANGELOG.md.
-        versionCode = 51
-        versionName = "0.37.4"
+        versionCode = 52
+        versionName = "0.37.5"
         buildConfigField("String", "COMMIT", "\"$commit\"")
         // Group chats are off unless -Pgroups is given, until their security review passes.
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
@@ -56,7 +56,7 @@ android {
             manifestPlaceholders["icon"] = "@mipmap/ic_debug"
             manifestPlaceholders["appLabel"] = if (lab) "ARQS Chat Lab" else "ARQS Chat Test"
         }
-        // Signed with the owner's key; see docs/implementation/RELEASING.md. Without that key the APK is unsigned.
+        // Unsigned; the owner signs it, see docs/implementation/RELEASING.md. Only tests use a throwaway key.
         release {
             isDebuggable = false
             // Neither this app nor the encryption library has been tested with code shrinking.

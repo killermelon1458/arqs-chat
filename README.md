@@ -6,11 +6,14 @@ ARQS Chat is an Android app for private, end-to-end encrypted chats with people 
 
 ## What it does
 
-- Messages with replies, delivery and read marks, drafts and search
+- Messages with replies, emoji reactions, delivery and read marks, drafts and search
+- Voice messages
 - Photos, videos, audio and files of any type, never shrunk or compressed. A file of 1 GB has been sent between real phones. Transfers can be paused, go on after an interruption, and follow the limits you set for Wi-Fi and mobile data
 - Video and audio playback inside the app
-- Group chats of 3 to 16 people, for text so far
-- Light and dark themes, mute, block, nicknames and pictures that stay on your phone
+- SVG drawings, shown like pictures
+- Group chats of 3 to 16 people, with everything above
+- Sharing text, pictures and files into a chat from other apps
+- Color themes, light and dark, mute, block, nicknames and pictures that stay on your phone
 - **Fix link**, which reconnects two people who already trust each other, without pairing again
 
 ## Install
@@ -55,7 +58,7 @@ It keeps encrypted data until the other phone fetches it, for up to seven days. 
 
 - One phone per identity. There is no backup, and no way to move an identity or your chats to another phone. If you delete the app, you pair with everyone again.
 - Google's push service is not used. With the app closed, messages can arrive late, unless you turn on instant delivery, which uses more battery.
-- A group's members must all be paired with each other, and nobody can be added later. Groups carry text only.
+- A group's members must all be paired with each other, and nobody can be added later. A file sent to a group goes to each member separately, so it uses that much more data.
 - Deleting a message deletes your copy only.
 - Whoever can unlock your phone can read your chats.
 - The encryption protects what you say, not the fact that you are talking to someone.
