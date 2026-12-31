@@ -5,11 +5,10 @@ import android.graphics.BitmapFactory
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import android.os.Process
 import java.io.File
-import kotlinx.coroutines.CoroutineScope
+import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.ChatEngine
 import us.voidpoint.arqs.chat.svg.*
@@ -48,12 +47,14 @@ suspend fun ChatEngine.storedPhoto(key: PhotoKey): StoredPhoto? {
 class PictureCache(private val read: suspend (PhotoKey) -> StoredPhoto?) {
     private val found = mutableSetOf<PhotoKey>()
     /** One after the other, beside the photos that are still to be shown. */
-    private val writing = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val writing = Executors.newSingleThreadExecutor { work ->
+        Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND); work.run() }, "previews").apply { isDaemon = true }
+    }
     private val photos = LoadCache<PhotoKey, ChatPhoto>(12) { key ->
         val stored = read(key)
         val drawing = stored != null && withContext(Dispatchers.IO) { runCatching { stored.drawing() }.getOrNull() } != null
         if (drawing) null.also { found += key }
-        else stored?.let { withContext(Dispatchers.IO) { runCatching { preview(it) { work -> writing.launch { work() } } }.getOrNull() } } // also when memory runs out
+        else stored?.let { withContext(Dispatchers.IO) { runCatching { preview(it) { work -> writing.execute(work) } }.getOrNull() } } // also when memory runs out
     }
     private val drawings = LoadCache<PhotoKey, ChatPhoto>(12) { key ->
         withContext(Dispatchers.IO) { runCatching { read(key)?.drawing() }.getOrNull() }

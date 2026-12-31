@@ -1224,7 +1224,8 @@ class RoomChatEngineTest {
             await { device.engine.finishingPairing.value != null }
             device.engine.setFinishingPairing(true)
         }
-        alice.engine.submit(Command.RetryPairingRoute(first)).ok()
+        // Refused when the app has finished it by itself meanwhile.
+        alice.engine.submit(Command.RetryPairingRoute(first))
         await { alice.engine.confirmedPairings.value == listOf(first) && bob.engine.confirmedPairings.value == listOf(scanned) }
         await { alice.engine.finishingPairing.value == null && bob.engine.finishingPairing.value == null }
     }

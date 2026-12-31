@@ -85,7 +85,7 @@ Serialize this substantial Gradle run with PAIR builds. Record actual observed r
 
 Off unless `-Pgroups` is given (`BuildConfig.GROUPS`), until their security review passes. A test build with them: `./gradlew -Pgroups -ParqsMaven="$CHAT_MAVEN" :app:assembleDebug`. `GroupDeviceTest` needs that build; it does nothing without `-e groupStep`.
 
-[Reactions](REACTIONS_DESIGN.md) have a switch of their own, `-Preactions`. Voice messages have `-Pvoice`; without it the app does not ask for the microphone. They are ordinary audio files (AAC, mono, 64 kbit/s, `.m4a`), so receiving them needs no switch. [Files in groups](GROUP_FILES_DESIGN.md) have `-PgroupFiles`, which does nothing without `-Pgroups`. [SVG pictures](SVG_DESIGN.md) have `-Psvg`.
+[Reactions](REACTIONS_DESIGN.md) have a switch of their own, `-Preactions`. Voice messages have `-Pvoice`; without it the app does not ask for the microphone. They are ordinary audio files (AAC, mono, 64 kbit/s, `.m4a`), so receiving them needs no switch. [Files in groups](GROUP_FILES_DESIGN.md) have `-PgroupFiles`, which does nothing without `-Pgroups`. [SVG pictures](SVG_DESIGN.md) have `-Psvg`. [Very large pictures](PHOTO_DESIGN.md) have `-PlargePictures`.
 
 `GroupDeviceTest` also runs against a release build: `-PdeviceTests=release -PchatReleaseDir=<folder> :app:assembleReleaseAndroidTest`, and `-e outside 1` so that the host exchanges files through the app's folder on shared storage.
 

@@ -13,7 +13,7 @@ KINDS = ("security", "fixes", "features", "major")
 APPLICATION = "us.voidpoint.arqs.chat"
 # The development key signs test builds. A release signed with it could never be updated with the owner's key.
 DEVELOPMENT_KEY = "61ed81848f389854140e8fcec9fe57687bc60c8b1228831ea371ae937a8008c4"
-FEATURES = ("groups", "reactions", "voice", "groupFiles", "svg")
+FEATURES = ("groups", "reactions", "voice", "groupFiles", "svg", "largePictures")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
