@@ -127,7 +127,10 @@ fun BoxScope.ListButtons(onSearch: () -> Unit, onContact: () -> Unit, onGroup: (
                 choose(onSearch), shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
             ) { Icon(Icons.Default.Search, "Search") }
-            FloatingActionButton({ if (onGroup == null) onContact() else open = !open }, shape = CircleShape) {
+            FloatingActionButton(
+                { if (onGroup == null) onContact() else open = !open }, shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.primary,
+            ) {
                 Icon(
                     Icons.Default.Add,
                     if (onGroup == null) "New contact" else if (open) "Close menu" else "New contact or group",

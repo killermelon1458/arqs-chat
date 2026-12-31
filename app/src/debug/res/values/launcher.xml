@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Test builds look different, so that they are not taken for the release app. -->
-    <color name="launcher_background">#C25700</color>
-</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="start_light">false</bool>
+    <color name="start_plum">@color/start_plum_dark</color>
+    <color name="start_forest">@color/start_forest_dark</color>
+    <color name="start_blue">@color/start_blue_dark</color>
+    <color name="start_amber">@color/start_amber_dark</color>
+    <color name="start_phone">@color/start_phone_dark</color>
+</resources>

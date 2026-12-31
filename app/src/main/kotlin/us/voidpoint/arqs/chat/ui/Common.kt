@@ -77,6 +77,7 @@ fun Page(
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = barColors(),
                 title = { Text(title, Modifier.semantics { heading() }) },
                 navigationIcon = { if (onBack != null) BackButton(onBack) },
                 actions = actions,
@@ -85,6 +86,11 @@ fun Page(
         bottomBar = bottomBar,
     ) { padding -> content(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) }
 }
+
+/** The same whether or not something has scrolled below it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun barColors() = MaterialTheme.colorScheme.surfaceContainerHigh.let { TopAppBarDefaults.topAppBarColors(it, it) }
 
 @Composable
 fun BackButton(onBack: () -> Unit) {

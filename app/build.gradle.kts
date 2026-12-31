@@ -24,8 +24,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Raise both for every APK given out; see AGENTS.md and CHANGELOG.md.
-        versionCode = 46
-        versionName = "0.36.3"
+        versionCode = 47
+        versionName = "0.37.0"
         buildConfigField("String", "COMMIT", "\"$commit\"")
         // Group chats are off unless -Pgroups is given, until their security review passes.
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
@@ -53,6 +53,7 @@ android {
         debug {
             val lab = providers.gradleProperty("lab").isPresent
             applicationIdSuffix = if (lab) ".lab" else ".debug"
+            manifestPlaceholders["icon"] = "@mipmap/ic_debug"
             manifestPlaceholders["appLabel"] = if (lab) "ARQS Chat Lab" else "ARQS Chat Test"
         }
         // Signed with the owner's key; see docs/implementation/RELEASING.md. Without that key the APK is unsigned.
@@ -62,6 +63,8 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = signingConfigs.findByName("release")
+            // The owner chose ic_forest over ic_plum; this is the one place to change it.
+            manifestPlaceholders["icon"] = "@mipmap/ic_forest"
             manifestPlaceholders["appLabel"] = "ARQS Chat"
         }
     }

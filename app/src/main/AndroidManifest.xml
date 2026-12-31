@@ -36,10 +36,10 @@
     <application
         android:name=".ChatApplication"
         android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="${icon}"
         android:label="${appLabel}"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/Start.Forest">
         <meta-data android:name="us.voidpoint.arqs.chat.features" android:value="${features}" />
         <activity
             android:name=".MainActivity"

@@ -153,13 +153,14 @@ fun SettingsScreen(model: AppViewModel) {
             }
 
             HorizontalDivider()
-            Heading("Theme")
+            Heading("Light or dark")
             Choices(Appearance.entries.map { it.name to (preferences.appearance == it) }) {
                 update(preferences.copy(appearance = Appearance.entries[it]))
             }
-            Heading("Accent")
-            Choices(ACCENTS.map { it.first to (preferences.accent == it.second) }) {
-                update(preferences.copy(accent = ACCENTS[it].second))
+            Heading("Color theme")
+            val themes = themeChoices()
+            Choices(themes.map { it.first to (palette(preferences.accent)?.id == it.second) }) {
+                update(preferences.copy(accent = themes[it].second))
             }
 
             HorizontalDivider()

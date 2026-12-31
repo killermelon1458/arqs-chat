@@ -75,8 +75,12 @@ data class Installation(
     val serverKeyLost: Boolean = false,
 )
 
+/** The color theme of a new installation, Forest. */
+const val DEFAULT_THEME: Int = 0xFF123B32.toInt()
+
 data class Preferences(
     val appearance: Appearance,
+    /** The color theme, or null for the phone's own colors. */
     val accent: Int?,
     val sendReadReceipts: Boolean,
     val notificationPreviews: Boolean,

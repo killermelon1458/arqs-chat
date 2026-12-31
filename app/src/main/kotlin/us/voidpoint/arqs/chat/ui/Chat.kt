@@ -115,6 +115,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
         topBar = {
             @OptIn(ExperimentalMaterial3Api::class)
             TopAppBar(
+                colors = barColors(),
                 title = {
                     Row(
                         Modifier.fillMaxWidth().clickable(onClickLabel = "Contact details") {

@@ -12,6 +12,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import us.voidpoint.arqs.chat.ui.LastLook
+import us.voidpoint.arqs.chat.ui.ChatTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
@@ -62,7 +65,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val loaded by engine.loaded.collectAsStateWithLifecycle()
             if (!loaded) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                val look = remember { LastLook(this) }
+                ChatTheme(look.appearance, look.theme, loaded = false) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                }
                 return@setContent
             }
             val screen = model.screen

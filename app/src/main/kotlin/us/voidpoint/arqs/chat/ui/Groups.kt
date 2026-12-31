@@ -105,6 +105,7 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
         topBar = {
             @OptIn(ExperimentalMaterial3Api::class)
             TopAppBar(
+                colors = barColors(),
                 title = {
                     Row(
                         Modifier.fillMaxWidth().clickable(onClickLabel = "Group details") {

@@ -32,7 +32,7 @@ class ScenarioEngine(
     private val requests = mutableMapOf<UUID, SendText>()
     private var sequence = initialMessages.values.flatten().maxOfOrNull { it.order } ?: 0
     private val setup = MutableStateFlow(Installation(IdentityStatus.Available, EnrollmentStatus.Active, "Fixture", null, null, null))
-    private val prefs = MutableStateFlow(Preferences(Appearance.System, null, true, false))
+    private val prefs = MutableStateFlow(Preferences(Appearance.System, DEFAULT_THEME, true, false))
     private val summaries = MutableStateFlow(summaries())
     private val diagnostic = MutableStateFlow(Diagnostics(EnrollmentStatus.Active, null, null))
     override val installation = setup.asStateFlow()

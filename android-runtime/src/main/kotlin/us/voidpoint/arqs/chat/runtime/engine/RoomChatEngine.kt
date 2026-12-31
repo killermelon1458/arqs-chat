@@ -1024,7 +1024,7 @@ class RoomChatEngine(
         chat.installation() ?: InstallationEntity(
             id = 1, identityStatus = StoredIdentity.Uninitialized, enrollmentStatus = StoredEnrollment.Unconfigured,
             displayName = null, avatarRef = null, displayNameRevision = 1, appearance = StoredAppearance.System,
-            accent = null, sendReadReceipts = true, notificationPreviews = true,
+            accent = DEFAULT_THEME, sendReadReceipts = true, notificationPreviews = true,
             activeServerId = chat.transportDao().activeServer()?.id, updatedAtMs = clock(),
         ).also { chat.installationDao().insertInstallation(it) }
     }
@@ -1536,7 +1536,7 @@ class RoomChatEngine(
         )
     }
 
-    private fun defaultPreferences() = Preferences(Appearance.System, null, true, true)
+    private fun defaultPreferences() = Preferences(Appearance.System, DEFAULT_THEME, true, true)
 
     // Results
 

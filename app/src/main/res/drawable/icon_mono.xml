@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The bubbles of design/icons in one color, with the gaps cut out, for themed icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Into the middle 66 dp, which no launcher cuts off. -->
+    <group
+        android:pivotX="51.94"
+        android:pivotY="63.06"
+        android:scaleX="0.7350"
+        android:scaleY="0.7350"
+        android:translateX="2.06"
+        android:translateY="-9.06">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M29,31Q13,31 13,47L13,48Q13,55.63 18,60.36L18,60.36L18,71C18,72.16 18.67,73.22 19.73,73.72C20.13,73.91 20.57,74 21,74C21.69,74 22.37,73.76 22.92,73.3L34.09,64L36.01,64Q36,63.51 36,63L36,62Q36,59.88 36.24,58L33,58C32.3,58 31.62,58.25 31.08,58.7L24,64.59L24,59C24,58.09 23.59,57.23 22.87,56.66Q19,53.56 19,48L19,47Q19,37 29,37L53,37Q63,37 63,47L63,48Q63,58 53,58L48.83,58Q48,59.58 48,62L48,63Q48,63.52 48.04,64L53,64Q69,64 69,48L69,47Q69,31 53,31ZM55,46Q39,46 39,62L39,63Q39,79 55,79L73.91,79L85.08,88.3C85.63,88.76 86.31,89 87,89C87.43,89 87.87,88.91 88.27,88.72C89.33,88.22 90,87.16 90,86L90,75.36L90,75.36Q95,70.63 95,63L95,62Q95,46 79,46L71.99,46Q72,46.49 72,47L72,48Q72,50.12 71.76,52L79,52Q89,52 89,62L89,63Q89,68.56 85.13,71.66C84.41,72.23 84,73.09 84,74L84,79.59L76.92,73.7C76.38,73.25 75.7,73 75,73L55,73Q45,73 45,63L45,62Q45,52 55,52L59.17,52Q60,50.42 60,48L60,47Q60,46.48 59.96,46Z" />
+    </group>
+</vector>
