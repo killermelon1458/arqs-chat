@@ -6,6 +6,27 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 
+data class MessageKeyRow(
+    val recipientIdentityId: String,
+    val senderIdentityId: String,
+    val messageId: String,
+    val direction: Direction,
+    val localOrder: Long,
+    val acceptedAtMs: Long,
+)
+
+data class UnreadRow(
+    val localOrder: Long,
+    val messageId: String,
+    val senderIdentityId: String,
+    val updatedAtMs: Long,
+    val failureReason: String?,
+)
+
+data class OutboxKey(val conversationId: String?, val dedupeKey: String)
+
+data class QueuedText(val id: String, val key: String)
+
 @Dao
 interface AppDao {
     @Query("SELECT * FROM installation WHERE id = 1")
@@ -22,6 +43,12 @@ interface AppDao {
 
     @Query("SELECT * FROM contact WHERE activeIdentityId = :identityId LIMIT 1")
     fun contactByActiveIdentity(identityId: String): ContactEntity?
+
+    @Query("SELECT * FROM contact WHERE relationshipId = :relationshipId LIMIT 1")
+    fun contactByRelationship(relationshipId: String): ContactEntity?
+
+    @Query("SELECT * FROM contact WHERE blocked = 1 OR retiredAtMs IS NOT NULL ORDER BY updatedAtMs DESC, id ASC")
+    fun blockedOrRemoved(): List<ContactEntity>
 
     @Query("SELECT * FROM contact WHERE retiredAtMs IS NULL ORDER BY updatedAtMs DESC, id ASC")
     fun activeContacts(): List<ContactEntity>
@@ -95,6 +122,25 @@ interface MessageDao {
     @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY localOrder ASC")
     fun history(conversationId: String): List<MessageEntity>
 
+    /** Which messages a conversation holds, without their texts. */
+    @Query(
+        "SELECT recipientIdentityId, senderIdentityId, id AS messageId, direction, localOrder, acceptedAtMs " +
+            "FROM message WHERE conversationId = :conversationId ORDER BY localOrder ASC",
+    )
+    fun historyKeys(conversationId: String): List<MessageKeyRow>
+
+    @Query(
+        "SELECT localOrder, id AS messageId, senderIdentityId, updatedAtMs, failureReason FROM message " +
+            "WHERE conversationId = :conversationId AND direction = 'Incoming' AND evidence != 'Read'",
+    )
+    fun unreadIncoming(conversationId: String): List<UnreadRow>
+
+    @Query(
+        "SELECT * FROM message WHERE conversationId = :conversationId AND direction = 'Outgoing' " +
+            "AND evidence NOT IN ('PeerAccepted', 'Read')",
+    )
+    fun unconfirmedOutgoing(conversationId: String): List<MessageEntity>
+
     @Query(
         "SELECT * FROM message WHERE conversationId = :conversationId AND localOrder > :afterOrder " +
             "ORDER BY localOrder ASC LIMIT :limit",
@@ -148,8 +194,50 @@ interface FileDao {
     @Query("SELECT COALESCE(SUM(size), 0) FROM file_transfer WHERE recipientIdentityId = :local AND localName IS NOT NULL")
     fun storedIncoming(local: String): Long
 
+    @Query("SELECT * FROM file_transfer WHERE messageId = :messageId")
+    fun byMessageId(messageId: String): List<FileTransferEntity>
+
+    @Query("SELECT * FROM file_transfer WHERE localName LIKE 'chunked/src/%'")
+    fun chunkedSends(): List<FileTransferEntity>
+
+    /** Files offered in a group whose transfer was not recorded yet, as after a wait for the group itself. */
+    @Query(
+        "SELECT f.* FROM file_transfer f JOIN group_chat g ON g.conversationId = f.conversationId " +
+            "WHERE f.recipientIdentityId = :local AND f.senderIdentityId != :local AND f.localName IS NULL " +
+            "AND f.refusal IS NULL AND NOT EXISTS (SELECT 1 FROM chunk_transfer t " +
+            "WHERE t.context = f.relationshipId AND t.transferId = f.transferId)",
+    )
+    fun unrecordedGroupOffers(local: String): List<FileTransferEntity>
+
+    @Query("SELECT * FROM file_transfer WHERE transferId = :transferId")
+    fun byTransferId(transferId: String): List<FileTransferEntity>
+
+    @Query("SELECT * FROM file_transfer WHERE conversationId = :conversationId AND messageId = :messageId")
+    fun inConversation(conversationId: String, messageId: String): List<FileTransferEntity>
+
+    @Query("SELECT COUNT(*) FROM file_transfer WHERE conversationId = :conversationId AND messageId = :messageId")
+    fun sharing(conversationId: String, messageId: String): Int
+
     @Query("SELECT localName FROM file_transfer WHERE localName IS NOT NULL")
     fun localNames(): List<String>
+}
+
+@Dao
+interface TransferDao {
+    @Query("SELECT * FROM chunk_transfer WHERE context = :context AND transferId = :transferId")
+    fun transfer(context: String, transferId: String): ChunkTransferEntity?
+
+    @Query("SELECT * FROM chunk_transfer")
+    fun all(): List<ChunkTransferEntity>
+
+    @Query("SELECT * FROM chunk_transfer WHERE transferId = :transferId")
+    fun byId(transferId: String): List<ChunkTransferEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun save(entity: ChunkTransferEntity)
+
+    @Query("DELETE FROM chunk_transfer WHERE context = :context AND transferId = :transferId")
+    fun delete(context: String, transferId: String)
 }
 
 @Dao
@@ -202,8 +290,56 @@ interface OutboxDao {
     )
     fun runnable(nowMs: Long, limit: Int): List<OutboxItemEntity>
 
+    /** Texts to [recipient] queued before the item [id] and not sent yet, in order. */
+    @Query(
+        "SELECT id, dedupeKey AS `key` FROM outbox WHERE recipientIdentityId = :recipient AND kind = 'Message' " +
+            "AND state IN ('Pending', 'Waiting', 'Sending') AND (lastError IS NULL OR lastError != 'internal-error') " +
+            "AND payload IS NOT NULL AND substr(payload, 1, 1) != X'00' " +
+            "AND (createdAtMs < :createdAtMs OR " +
+            "(createdAtMs = :createdAtMs AND rowid < (SELECT rowid FROM outbox WHERE id = :id))) " +
+            "ORDER BY createdAtMs ASC, rowid ASC",
+    )
+    fun earlierTexts(recipient: String, id: String, createdAtMs: Long): List<QueuedText>
+
+    /** Sent but unreceipted texts and group events that may still be repeated; no payloads are read. */
+    @Query(
+        "SELECT id FROM outbox WHERE recipientIdentityId = :recipient AND relationshipId = :relationshipId " +
+            "AND state IN ('Sent', 'ConfirmationUnknown') " +
+            "AND (kind = 'Message' OR (kind = 'Control' AND dedupeKey LIKE :eventPrefix || '%')) " +
+            "AND postExpiryCount < :maxRepeats " +
+            "AND (lastPostExpiryAtMs IS NULL OR lastPostExpiryAtMs <= :repeatedBefore) " +
+            "ORDER BY createdAtMs ASC LIMIT :limit",
+    )
+    fun resendable(
+        recipient: String, relationshipId: String, eventPrefix: String, maxRepeats: Int, repeatedBefore: Long,
+        limit: Int,
+    ): List<String>
+
+    /** What disabling a contact stops, without the payloads: scheduled sends and unreceipted files. */
+    @Query(
+        "SELECT conversationId, dedupeKey FROM outbox WHERE recipientIdentityId = :recipient AND kind = 'Message' " +
+            "AND (state IN ('Pending', 'Waiting', 'Sending') OR (substr(payload, 1, 1) = X'00' " +
+            "AND state NOT IN ('Terminal', 'Failed')))",
+    )
+    fun haltable(recipient: String): List<OutboxKey>
+
+    @Query(
+        "UPDATE outbox SET state = 'Failed', nextAttemptAtMs = NULL, lastError = :reason, updatedAtMs = :nowMs " +
+            "WHERE recipientIdentityId = :recipient AND kind = 'Message' " +
+            "AND (state IN ('Pending', 'Waiting', 'Sending') OR (substr(payload, 1, 1) = X'00' " +
+            "AND state NOT IN ('Terminal', 'Failed')))",
+    )
+    fun halt(recipient: String, reason: String, nowMs: Long)
+
     @Query("SELECT * FROM outbox WHERE recipientIdentityId = :recipientIdentityId AND kind = :kind ORDER BY createdAtMs ASC")
     fun outboxFor(recipientIdentityId: String, kind: String): List<OutboxItemEntity>
+
+    /** Makes what waited for a missing link due at once, so that it goes in the order it was written. */
+    @Query(
+        "UPDATE outbox SET nextAttemptAtMs = NULL " +
+            "WHERE recipientIdentityId = :recipientIdentityId AND state = 'Waiting' AND lastError = 'RouteUnavailable'",
+    )
+    fun releaseWaitingForLink(recipientIdentityId: String)
 
     /** Unfinished file sends. */
     @Query(
@@ -230,6 +366,19 @@ interface OutboxDao {
             "ORDER BY COALESCE(nextAttemptAtMs, createdAtMs) ASC LIMIT :limit",
     )
     fun pendingReceipts(nowMs: Long, limit: Int): List<ReceiptIntentEntity>
+
+    @Query(
+        "UPDATE receipt_intent SET state = 'Failed', nextAttemptAtMs = NULL, terminalReason = 'disabled', " +
+            "updatedAtMs = :nowMs WHERE kind = 'Read' AND state IN ('Pending', 'Sending')",
+    )
+    fun dropReadIntents(nowMs: Long)
+
+    @Query(
+        "UPDATE outbox SET state = 'Terminal', nextAttemptAtMs = NULL, terminalReason = 'disabled', " +
+            "updatedAtMs = :nowMs WHERE kind = 'Receipt' AND dedupeKey LIKE 'Read:%' " +
+            "AND state NOT IN ('Sent', 'Terminal')",
+    )
+    fun dropReadItems(nowMs: Long)
 
     @Query("SELECT * FROM receipt_intent WHERE id = :id")
     fun receiptIntent(id: String): ReceiptIntentEntity?
@@ -367,4 +516,18 @@ interface PairingSessionDao {
 
     @Query("DELETE FROM pairing_session WHERE id = :id")
     fun deleteSession(id: String): Int
+}
+@Dao
+interface LinkFixDao {
+    @Query("SELECT * FROM link_fix ORDER BY contactId")
+    fun all(): List<LinkFixEntity>
+
+    @Query("SELECT * FROM link_fix WHERE contactId = :contactId")
+    fun fix(contactId: String): LinkFixEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun save(fix: LinkFixEntity)
+
+    @Query("DELETE FROM link_fix WHERE contactId = :contactId")
+    fun delete(contactId: String)
 }

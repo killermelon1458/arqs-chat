@@ -1,4 +1,7 @@
 # ARQS Chat — Pumping Tracker reuse audit
+
+> **Planning document from before the app existed.** Kept for its reasons and limits. The app has since gained groups, files, photos, video, audio and [Fix link](../implementation/FIX_LINK_DESIGN.md). What it does now is in the [README](../../README.md).
+
 21 December 2026 · Read-only source review · Milestone 1
 
 **Recommendation.** Carry over the two-way pairing experience, small Android helpers and selected ARQS checks. Use the existing E2EE and ARQS libraries directly. Write a small Chat-specific contact and routing layer. Leave the synchronization coordinator in Pumping. Its ability to run with one transport is real, but its decisions depend on records, replication and one active peer.

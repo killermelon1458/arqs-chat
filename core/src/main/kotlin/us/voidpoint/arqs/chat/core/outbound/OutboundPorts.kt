@@ -11,6 +11,15 @@ interface OutboundStore {
 
     fun path(conversationId: UUID): PathResult
 
+    /**
+     * Read at the last step before [item] is prepared for sending: something decided since it was
+     * queued may forbid it.
+     */
+    fun dispatch(item: OutboundItem): Dispatch = Dispatch.Send
+
+    /** False once the user turned read receipts off. */
+    fun sendsReadReceipts(): Boolean = true
+
     /** The outgoing message to [recipient], or null when absent or deleted. */
     fun message(recipient: String, id: UUID): OutboundMessage?
 
@@ -26,8 +35,22 @@ interface OutboundStore {
     fun insertItem(item: OutboundItem)
     fun updateItem(item: OutboundItem)
 
+    /**
+     * IDs of texts and group events to [recipient] under [relationshipId] that were sent, are not
+     * confirmed and have repeats left, oldest first.
+     */
+    fun resendable(
+        recipient: String, relationshipId: String, maxRepeats: Int, repeatedBefore: Long, limit: Int,
+    ): List<String>
+
     /** IDs of Pending, Waiting or Sending items due at [nowMs], oldest due first. */
     fun runnable(nowMs: Long, limit: Int): List<String>
+
+    /**
+     * The first text to the same person in the same direct chat or group that was written before the
+     * message [item] and has not reached the server, or null. Files and unreadable rows never count.
+     */
+    fun earlierText(item: OutboundItem): String?
 
     /**
      * Moves an item still due at [nowMs] to [untilMs] after processing it threw. Must work on a
@@ -49,6 +72,9 @@ interface OutboundStore {
     /** Moves a receipt intent from Sending to [progress]; any other state is left alone. */
     fun settleReceipt(recipient: String, intent: ReplyIntent, targetMessageId: UUID, progress: ReceiptProgress)
 }
+
+/** [Hold] keeps an item for later; [End] takes it out of all further work. */
+enum class Dispatch { Send, Hold, End }
 
 sealed interface SealResult {
     class Sealed(val envelope: ByteArray) : SealResult

@@ -1,5 +1,7 @@
 package us.voidpoint.arqs.chat.core.outbound
 
+import us.voidpoint.arqs.chat.core.limits.SendShare
+import us.voidpoint.arqs.chat.core.limits.ServerLimits
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
@@ -37,7 +39,29 @@ private const val INTERNAL_ERROR = "internal-error"
 private const val REFUSED = "refused:"
 /** Terminal reason of an item whose stored bytes are gone. */
 private const val LOST = "stored-bytes-missing"
+private const val HELD = "held"
+/** Terminal reason of an item that a later decision made unwanted. */
+private const val ENDED = "no-longer-wanted"
+/** The least time between two submissions of the same packet. */
+private const val REPEAT_GAP_MS = 5_000L
+
+/** How many earlier texts one pass sends ahead of a later one. */
+private const val MAX_EARLIER = 32
+
 private val RUNNABLE = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
+
+/** Outbox key prefix of a group control event that waits for the peer's acknowledgement. */
+const val GROUP_EVENT_KEY = "group:"
+
+/** The most that one sign of life from a peer has repeated; the next one takes up the rest. */
+private const val MAX_RESENDS_AT_ONCE = 200
+/** Outbox key prefix of a group control acknowledgement. */
+const val GROUP_ACK_KEY = "groupack:"
+private const val ACK_REPEAT_MS = 60_000L
+/** Failures that end with the contact's situation, so the same event may be tried again. */
+private val PATH_FAILURES = setOf(
+    ErrorCode.Blocked, ErrorCode.RouteUnavailable, ErrorCode.VerificationRequired, ErrorCode.ReplacementRequired,
+).map { it.name }
 
 /**
  * Durable outbound workflow. Admission, evidence merge and triggers are blocking store calls;
@@ -55,19 +79,27 @@ class OutboundEngine(
     private val random: Random = Random.Default,
     /** What the own profile advertises. */
     private val features: List<String> = emptyList(),
-    private val fileSendsPerMinute: Int = 480,
+    private val serverLimits: () -> ServerLimits = { ServerLimits() },
     private val filesInFlight: Int = 4,
 ) {
+    /** Shared with the chunked transfer service. */
+    val fileShare = SendShare(serverLimits, clock)
+
+    fun slowDown() = fileShare.slowDown()
+
+    /** Files that went as one packet and were refused for its size, for the owner to send in pieces. */
+    val refusedForSize = java.util.concurrent.ConcurrentLinkedQueue<UUID>()
+
     private val sending = Mutex()
     private val limits = CodecLimits(policy.maxPayloadBytes, 4)
-    private val fileSends = ArrayDeque<Long>()
 
-    private class Reservation(val packet: CarrierPacket, val number: Int, val manual: Boolean)
+    /** [counted] says that this attempt was charged to the automatic retry budget. */
+    private class Reservation(val packet: CarrierPacket, val number: Int, val manual: Boolean, val counted: Boolean)
 
     private sealed interface Step {
         data object Done : Step
         data object Limited : Step
-        class Seal(val path: OutboundPath) : Step
+        class Seal(val path: OutboundPath, val origin: PacketOrigin = PacketOrigin.Initial) : Step
         class Submit(val reservation: Reservation) : Step
     }
 
@@ -75,7 +107,8 @@ class OutboundEngine(
     fun send(action: SendText): Admission<MessageId> = store.transaction {
         val path = when (val found = store.path(action.conversation.value)) {
             is PathResult.Ready -> found.path
-            is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+            is PathResult.Unavailable ->
+                found.queueOn ?: return@transaction rejected(found.code, NextAction.RestoreRoute)
         }
         if (action.text.isBlank()) return@transaction rejected(ErrorCode.Invalid)
         val id = action.requestId
@@ -139,6 +172,186 @@ class OutboundEngine(
         }
 
     /**
+     * Queues a transfer control event. While one with the same [subject] is unfinished, asking again
+     * adds nothing.
+     */
+    fun control(conversationId: UUID, subject: String, content: ChatContent): Admission<Unit> = store.transaction {
+        val path = when (val found = store.path(conversationId)) {
+            is PathResult.Ready -> found.path
+            is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+        }
+        val queued = store.items(path.recipient, OutboundKind.Control).filter { it.key.substringBeforeLast('#') == subject }
+        if (queued.any { it.state != OutboundState.Terminal && it.state != OutboundState.Failed && pinned(it, path) }) {
+            return@transaction Admission.Accepted(Unit)
+        }
+        val now = clock()
+        val bytes = (codec.encode(ChatEvent(UUID.randomUUID(), Instant.ofEpochMilli(now), content), limits) as? CodecResult.Value)
+            ?.value ?: return@transaction rejected(ErrorCode.Invalid)
+        store.insertItem(
+            newItem(OutboundKind.Control, conversationId, path, "$subject#${queued.size}-$now", bytes, now),
+        )
+        Admission.Accepted(Unit)
+    }
+
+    /**
+     * Gives one group event, whose bytes the caller keeps, to the outbox once. Repeating it changes
+     * nothing unless the contact's binding changed or the send failed for a reason that has passed.
+     * [repeat] sends it again, as an acknowledgement is when the peer asks again.
+     */
+    suspend fun queueEvent(conversationId: UUID, key: String, payload: ByteArray, repeat: Boolean = false): Admission<Unit> =
+        sending.withLock {
+            var resend: Pair<String, OutboundPath>? = null
+            val result: Admission<Unit> = store.transaction {
+                val path = when (val found = store.path(conversationId)) {
+                    is PathResult.Ready -> found.path
+                    is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+                }
+                val now = clock()
+                val current = store.itemByKey(path.recipient, OutboundKind.Control, key)
+                if (current == null) {
+                    store.insertItem(newItem(OutboundKind.Control, conversationId, path, key, payload, now))
+                } else if (current.payload != null) {
+                    val last = store.packets(current.id).lastOrNull()?.lastSubmittedAtMs
+                    val again = repeat && current.state !in RUNNABLE && (last == null || now - last >= ACK_REPEAT_MS)
+                    val recovered = current.state == OutboundState.Failed && current.lastError in PATH_FAILURES
+                    if (!pinned(current, path) || again || recovered) resend = current.id to path
+                }
+                Admission.Accepted(Unit)
+            }
+            resend?.let { (id, path) -> requeue(id, path, PacketOrigin.Rearm) }
+            result
+        }
+
+    /**
+     * Queues change number [seq] of what [subject] names; the one before it, if it still waits, is not
+     * sent any more. Like a text it is held while the link is missing, and it goes over a new link to
+     * the same person. Repeating it adds nothing. Safe inside the caller's transaction.
+     */
+    fun queueLatest(conversationId: UUID, subject: String, seq: Long, payload: ByteArray): Admission<Unit> =
+        store.transaction {
+            val path = when (val found = store.path(conversationId)) {
+                is PathResult.Ready -> found.path
+                is PathResult.Unavailable ->
+                    found.queueOn ?: return@transaction rejected(
+                        found.code, if (found.permanent) NextAction.RestoreRoute else NextAction.Retry,
+                    )
+            }
+            val now = clock()
+            if (store.itemByKey(path.recipient, OutboundKind.Control, "$subject#$seq") == null) {
+                // Each change ends its predecessor, so at most one waits.
+                store.itemByKey(path.recipient, OutboundKind.Control, "$subject#${seq - 1}")?.let {
+                    if (it.state != OutboundState.Terminal) finish(it, "superseded", now)
+                }
+                store.insertItem(newItem(OutboundKind.Control, conversationId, path, "$subject#$seq", payload, now))
+            }
+            Admission.Accepted(Unit)
+        }
+
+    /** Ends the delivery of a group event: it was acknowledged, or nothing waits for it any more. */
+    fun settleEvent(recipient: String, key: String, reason: String) = store.transaction {
+        val item = store.itemByKey(recipient, OutboundKind.Control, key) ?: return@transaction
+        if (item.state != OutboundState.Terminal) finish(item, reason, clock())
+    }
+
+    /**
+     * Gives one recipient's copy of a group message, which the caller has recorded, its outbox item.
+     * While the link is missing it is held for the same link. Repeating it adds nothing. Safe inside
+     * the caller's admission transaction.
+     */
+    fun queueCopy(conversationId: UUID, messageId: UUID, payload: ByteArray): Admission<Unit> = store.transaction {
+        val path = when (val found = store.path(conversationId)) {
+            is PathResult.Ready -> found.path
+            is PathResult.Unavailable ->
+                found.queueOn ?: return@transaction rejected(
+                    found.code, if (found.permanent) NextAction.RestoreRoute else NextAction.Retry,
+                )
+        }
+        val key = messageId.toString()
+        if (store.itemByKey(path.recipient, OutboundKind.Message, key) == null) {
+            store.insertItem(newItem(OutboundKind.Message, conversationId, path, key, payload, clock()))
+        }
+        Admission.Accepted(Unit)
+    }
+
+    /**
+     * Ends automatic work for one copy without saying it failed to arrive: its recipient left, or
+     * this user did. What is already with the server may still arrive.
+     */
+    fun endCopy(recipient: String, messageId: UUID) = store.transaction {
+        val item = store.itemByKey(recipient, OutboundKind.Message, messageId.toString()) ?: return@transaction
+        if (item.state != OutboundState.Terminal) finish(item, "ended", clock())
+    }
+
+    /**
+     * Records the history entry of a file that travels in frames of its own, not through the outbox.
+     * The caller records the file in the same transaction.
+     */
+    fun openTransfer(conversationId: UUID, id: UUID, name: String, sha256: String): Admission<MessageId> = store.transaction {
+        val path = when (val found = store.path(conversationId)) {
+            is PathResult.Ready -> found.path
+            is PathResult.Unavailable -> return@transaction rejected(found.code, NextAction.RestoreRoute)
+        }
+        if (store.message(path.recipient, id) != null || store.isDeleted(path.recipient, id)) {
+            return@transaction rejected(ErrorCode.Invalid)
+        }
+        val now = clock()
+        store.insertMessage(
+            OutboundMessage(
+                id, conversationId, path.recipient, name, null, sha256, Evidence.Queued, SendStatus.Sending,
+                false, null, now, now, FILE_CONTENT,
+            ),
+        )
+        Admission.Accepted(MessageId(id))
+    }
+
+    /** The current path of a conversation, for frames sent outside the outbox. Null when it has none. */
+    fun transferPath(conversationId: UUID): OutboundPath? =
+        store.transaction { (store.path(conversationId) as? PathResult.Ready)?.path }
+
+    /** The carrier packet of one transfer frame: a new packet ID, repeated exactly if the caller retries it. */
+    fun framePacket(path: OutboundPath, envelope: ByteArray, ttlSeconds: Int = 86_400): CarrierPacket =
+        PacketRequest.packet(
+            OutboundPacket(
+                itemId = "", number = 1, packetId = UUID.randomUUID(), envelope = envelope,
+                request = PacketRequest.encode(path.from, path.to, ttlSeconds), origin = PacketOrigin.Initial,
+                requestedTtlSeconds = ttlSeconds, createdAtMs = clock(),
+            ),
+        )
+
+    /** Takes one place in the file share of the send budget; false when it is used up. */
+    fun chargeFileSend(): Boolean = fileShare.take()
+
+    /** As [chargeFileSend] for a device with no pieces to send, so only small packets can follow. */
+    fun chargeFileControl(): Boolean = fileShare.take(serverLimits().sendsPerWindow / 10)
+
+    /** Gives back a place taken for something that turned out not to be sent. */
+    fun refundFileSend() = fileShare.refund()
+
+    /**
+     * The network changed: work waiting out a connection failure is due now. An attempt whose outcome
+     * is unknown keeps a short gap; the server knows the packet by its ID, so repeating it is safe.
+     */
+    fun retryNow() = store.transaction {
+        val now = clock()
+        for (id in store.runnable(Long.MAX_VALUE, 500)) {
+            val item = store.item(id) ?: continue
+            if (item.state == OutboundState.Pending) {
+                // Waited for an earlier text, which is due now as well.
+                if ((item.nextAttemptAtMs ?: 0) > now) store.updateItem(item.copy(nextAttemptAtMs = minOf(now, item.createdAtMs)))
+                continue
+            }
+            val unknown = item.lastError == TransportFailure.Uncertain.name
+            if (item.state != OutboundState.Waiting || !unknown && item.lastError != TransportFailure.Temporary.name) continue
+            // Due as of when it was written, so that it goes ahead of what was written after it.
+            val due = if (unknown) maxOf(now, item.updatedAtMs + REPEAT_GAP_MS) else minOf(now, item.createdAtMs)
+            if ((item.nextAttemptAtMs ?: due) > due) store.updateItem(item.copy(nextAttemptAtMs = due))
+            // The packet keeps its own time, which would otherwise put the item back to waiting.
+            val packet = store.packets(id).lastOrNull() ?: continue
+            if ((packet.nextRetryAtMs ?: due) > due) store.updatePacket(packet.copy(nextRetryAtMs = due))
+        }
+    }
+
+    /**
      * The recipient refused a file. Automatic work stops and the file is kept; only a manual retry
      * sends it again, sealed anew under a new packet ID. Safe inside the acceptance transaction.
      */
@@ -169,7 +382,7 @@ class OutboundEngine(
         val item = store.itemByKey(recipient, OutboundKind.Message, messageId.toString()) ?: return@transaction
         if (item.state == OutboundState.Terminal || item.state == OutboundState.Failed) return@transaction
         val reason = when (val found = store.path(item.conversationId)) {
-            is PathResult.Ready -> ErrorCode.RouteUnavailable.takeIf { !pinned(item, found.path) }
+            is PathResult.Ready -> ErrorCode.RouteUnavailable.takeIf { !sameTrust(item, found.path) }
             is PathResult.Unavailable -> found.code.takeIf { found.permanent }
         } ?: return@transaction
         stop(item, reason.name, clock())
@@ -210,6 +423,7 @@ class OutboundEngine(
                         newItem(OutboundKind.Profile, conversationId, path, revision.toString(), bytes, now),
                     )
                 } else if (!pinned(current, path)) {
+                    moveTo(current, conversationId)
                     resend = current.id to path
                 }
                 Admission.Accepted(Unit)
@@ -242,6 +456,7 @@ class OutboundEngine(
                         newItem(OutboundKind.Avatar, conversationId, path, revision.toString(), bytes, now),
                     )
                 } else if (!pinned(current, path)) {
+                    moveTo(current, conversationId)
                     resend = current.id to path
                 }
                 Admission.Accepted(Unit)
@@ -259,7 +474,7 @@ class OutboundEngine(
         sending.withLock {
             handOffReceipts(limit)
             for (id in store.transaction { store.runnable(clock(), limit) }) {
-                isolated({ clock().let { store.postpone(id, it, it + policy.unavailableDeferMs) } }) { process(id) }
+                isolated({ clock().let { store.postpone(id, it, it + policy.unavailableDeferMs) } }) { if (sendEarlier(id)) process(id) }
             }
         }
     }
@@ -317,10 +532,30 @@ class OutboundEngine(
             val stopped = store.transaction { store.item(itemId)?.state == OutboundState.Failed }
             return@withLock rejected(if (stopped) ErrorCode.TerminalSend else ErrorCode.Temporary, NextAction.Retry)
         }
+        // What was written before it still goes first; it then follows by itself.
+        if (!sendEarlier(itemId)) return@withLock Admission.Accepted(OperationId(UUID.randomUUID()))
         if (process(itemId, manual = exact) == Step.Limited && exact) {
             return@withLock rejected(ErrorCode.RateLimited, NextAction.Retry)
         }
         Admission.Accepted(OperationId(UUID.randomUUID()))
+    }
+
+    /**
+     * True for a message in server custody that was never confirmed and that nothing will deliver any
+     * more: its packet expired, or it was sealed or addressed for a link that has been replaced.
+     */
+    fun unconfirmed(conversationId: UUID, messageId: UUID): Boolean = store.transaction {
+        val path = (store.path(conversationId) as? PathResult.Ready)?.path ?: return@transaction false
+        val message = store.message(path.recipient, messageId) ?: return@transaction false
+        val item = store.itemByKey(path.recipient, OutboundKind.Message, messageId.toString())
+            ?: return@transaction false
+        if (message.conversationId != conversationId || delivered(message) || item.state != OutboundState.Sent ||
+            item.payload == null
+        ) {
+            return@transaction false
+        }
+        val packet = store.packets(item.id).lastOrNull() ?: return@transaction false
+        !pinned(item, path) || expired(packet, clock())
     }
 
     /** User-controlled end of delivery. History stays. */
@@ -369,11 +604,11 @@ class OutboundEngine(
     fun onPeerCommunication(sender: String, relationshipId: String): Int = store.transaction {
         val now = clock()
         var queued = 0
-        for (item in store.items(sender, OutboundKind.Message)) {
-            if (item.state != OutboundState.Sent && item.state != OutboundState.ConfirmationUnknown) continue
-            if (item.relationshipId != relationshipId || item.postExpiryCount >= policy.maxPostExpiry) continue
-            val last = item.lastPostExpiryAtMs
-            if (last != null && now - last < policy.postExpirySpacingMs) continue
+        val candidates = store.resendable(
+            sender, relationshipId, policy.maxPostExpiry, now - policy.postExpirySpacingMs, MAX_RESENDS_AT_ONCE,
+        )
+        for (id in candidates) {
+            val item = store.item(id) ?: continue
             val packets = store.packets(item.id)
             val packet = packets.lastOrNull() ?: continue
             if (packet.envelope.isEmpty()) continue
@@ -386,13 +621,16 @@ class OutboundEngine(
                 if (packets.any { it.origin == PacketOrigin.Early }) continue
                 PacketOrigin.Early
             }
+            if (store.dispatch(item) != Dispatch.Send) continue
             val path = (store.path(item.conversationId) as? PathResult.Ready)?.path ?: continue
-            if (path.recipient != sender || !pinned(item, path)) continue
-            val message = store.message(sender, UUID.fromString(item.key)) ?: continue
-            if (delivered(message)) continue
+            if (path.recipient != sender || !sameTrust(item, path)) continue
+            if (item.kind == OutboundKind.Message) {
+                val message = store.message(sender, UUID.fromString(item.key)) ?: continue
+                if (delivered(message)) continue
+            }
             // The same sealed bytes under a new packet ID: the recipient deduplicates them.
             store.insertPacket(newPacket(item.id, packet.number + 1, path, packet.envelope, origin, now))
-            val updated = item.copy(
+            val updated = pin(item, path).copy(
                 state = OutboundState.Pending, nextAttemptAtMs = now, updatedAtMs = now,
                 postExpiryCount = item.postExpiryCount + 1, lastPostExpiryAtMs = now,
             )
@@ -430,6 +668,11 @@ class OutboundEngine(
         var reseal = false
         store.transaction {
             val now = clock()
+            // A duplicate delivery can arm a read receipt again after the user turned them off.
+            if (request.intent == ReplyIntent.Read && !store.sendsReadReceipts()) {
+                store.setReceipt(request.id, ReceiptProgress.Failed, null, "disabled")
+                return@transaction
+            }
             val path = when (val found = store.path(request.conversationId)) {
                 is PathResult.Ready -> found.path
                 is PathResult.Unavailable -> {
@@ -449,9 +692,18 @@ class OutboundEngine(
             val item = store.itemByKey(request.recipient, OutboundKind.Receipt, key)
             if (item == null) {
                 val target = request.targetMessageId
+                val group = request.groupId
                 val content = when (request.intent) {
-                    ReplyIntent.Delivered -> ChatContent.Receipt(target, ChatContent.Receipt.Kind.Delivered)
-                    ReplyIntent.Read -> ChatContent.Receipt(target, ChatContent.Receipt.Kind.Read)
+                    ReplyIntent.Delivered -> if (group != null) {
+                        ChatContent.GroupReceipt(group, target, ChatContent.Receipt.Kind.Delivered)
+                    } else {
+                        ChatContent.Receipt(target, ChatContent.Receipt.Kind.Delivered)
+                    }
+                    ReplyIntent.Read -> if (group != null) {
+                        ChatContent.GroupReceipt(group, target, ChatContent.Receipt.Kind.Read)
+                    } else {
+                        ChatContent.Receipt(target, ChatContent.Receipt.Kind.Read)
+                    }
                     ReplyIntent.RefusedNoSpace ->
                         ChatContent.FileCancel(target, ChatContent.FileCancel.Reason.NoSpace)
                     ReplyIntent.RefusedQuota -> ChatContent.FileCancel(target, ChatContent.FileCancel.Reason.Quota)
@@ -513,8 +765,10 @@ class OutboundEngine(
     ): Boolean {
         var reuse: ByteArray? = null
         var payload: ByteArray? = null
+        var failed = false
         val count = store.transaction {
             val item = store.item(itemId) ?: return@transaction null
+            failed = item.state == OutboundState.Failed
             val packets = store.packets(itemId)
             if (!reseal && item.relationshipId == path.relationshipId) reuse = packets.lastOrNull()?.envelope?.takeIf { it.isNotEmpty() }
             payload = item.payload
@@ -523,7 +777,11 @@ class OutboundEngine(
         val envelope = reuse ?: when (val sealed = sealer.seal(path.relationshipId, payload ?: return false)) {
             is SealResult.Sealed -> sealed.envelope
             SealResult.Transient, SealResult.Permanent -> {
-                store.transaction { onSealFailure(sealed == SealResult.Permanent) }
+                store.transaction {
+                    // One that Disconnect stopped meanwhile stays stopped.
+                    val stopped = !failed && store.item(itemId)?.state == OutboundState.Failed
+                    if (!stopped || origin == PacketOrigin.Rearm) onSealFailure(sealed == SealResult.Permanent)
+                }
                 return false
             }
         }
@@ -532,6 +790,8 @@ class OutboundEngine(
             val packets = store.packets(itemId)
             // State may have changed while sealing.
             if (packets.size != count || item.payload == null) return@transaction false
+            // Turned off by the user meanwhile: sealing must not bring it back.
+            if (item.terminalReason == "disabled" || item.state == OutboundState.Failed && !failed) return@transaction false
             if ((store.path(item.conversationId) as? PathResult.Ready)?.path != path) return@transaction false
             val now = clock()
             val number = (packets.lastOrNull()?.number ?: 0) + 1
@@ -547,11 +807,55 @@ class OutboundEngine(
         }
     }
 
-    private suspend fun process(itemId: String, manual: Boolean = false): Step {
-        var step = store.transaction { prepare(itemId, manual) }
+    /**
+     * Sends what was written earlier to the same person in the same chat, so that a text never
+     * overtakes one that only waits out a retry. False when one still has not left; [itemId] then waits.
+     */
+    private suspend fun sendEarlier(itemId: String): Boolean {
+        repeat(MAX_EARLIER) {
+            val early = store.transaction {
+                val item = store.item(itemId)?.takeIf { it.kind == OutboundKind.Message && it.state in RUNNABLE }
+                    ?: return@transaction null
+                val first = store.earlierText(item)?.let(store::item) ?: return@transaction null
+                val now = clock()
+                val due = first.nextAttemptAtMs ?: 0
+                val again = (store.packets(first.id).lastOrNull()?.lastSubmittedAtMs ?: 0) + REPEAT_GAP_MS
+                val wait = when {
+                    due <= now -> 0
+                    first.lastError == TransportFailure.RateLimited.name -> due
+                    now < again -> minOf(due, again)
+                    else -> 0
+                }
+                if (wait > 0) {
+                    store.updateItem(item.copy(nextAttemptAtMs = wait, updatedAtMs = now))
+                    mark(item, SendStatus.Waiting, null)
+                    return@transaction first.id to null
+                }
+                first.id to (due > now)
+            } ?: return true
+            process(early.first, early = early.second ?: return false)
+            val stuck = store.transaction {
+                val first = store.item(early.first)
+                if (first == null || first.state !in RUNNABLE) return@transaction false
+                val now = clock()
+                val next = minOf(first.nextAttemptAtMs ?: Long.MAX_VALUE, now + MINUTE_MS)
+                store.item(itemId)?.let {
+                    store.updateItem(it.copy(nextAttemptAtMs = maxOf(next, now + REPEAT_GAP_MS), updatedAtMs = now))
+                    mark(it, SendStatus.Waiting, null)
+                }
+                true
+            }
+            if (stuck) return false
+        }
+        return false
+    }
+
+    /** [early] repeats an item before it is due; like a manual repeat it spends none of the automatic budget. */
+    private suspend fun process(itemId: String, manual: Boolean = false, early: Boolean = false): Step {
+        var step = store.transaction { prepare(itemId, manual, early) }
         if (step is Step.Seal) {
-            if (!requeue(itemId, step.path, PacketOrigin.Initial)) return Step.Done
-            step = store.transaction { prepare(itemId, manual) }
+            if (!requeue(itemId, step.path, step.origin)) return Step.Done
+            step = store.transaction { prepare(itemId, manual, early) }
         }
         if (step is Step.Submit) {
             val reservation = step.reservation
@@ -562,7 +866,7 @@ class OutboundEngine(
     }
 
     /** Checks eligibility and persists the retry accounting before anything is sent. */
-    private fun prepare(itemId: String, manual: Boolean): Step {
+    private fun prepare(itemId: String, manual: Boolean, early: Boolean = false): Step {
         val item = store.item(itemId) ?: return Step.Done
         if (item.state == OutboundState.Terminal || (!manual && item.state !in RUNNABLE)) return Step.Done
         val now = clock()
@@ -582,6 +886,17 @@ class OutboundEngine(
                 return Step.Done
             }
         }
+        when (store.dispatch(item)) {
+            Dispatch.Send -> Unit
+            Dispatch.Hold -> {
+                defer(item, HELD, now)
+                return Step.Done
+            }
+            Dispatch.End -> {
+                finish(item, ENDED, now)
+                return Step.Done
+            }
+        }
         val path = when (val found = store.path(item.conversationId)) {
             is PathResult.Ready -> found.path
             is PathResult.Unavailable -> {
@@ -589,8 +904,8 @@ class OutboundEngine(
                 return Step.Done
             }
         }
-        // Never retarget: automatic work stays on the binding it was admitted or reauthorized on.
-        if (!pinned(item, path)) {
+        // Never retarget: automatic work stays with the identity and trust it was admitted for.
+        if (!sameTrust(item, path)) {
             stop(item, ErrorCode.RouteUnavailable.name, now)
             return Step.Done
         }
@@ -600,6 +915,8 @@ class OutboundEngine(
             return Step.Done
         }
         val isRetry = packet.lastSubmittedAtMs != null
+        // The link was replaced while this waited: the same sealed bytes go over the new one.
+        if (!pinned(item, path)) return Step.Seal(path, if (isRetry) PacketOrigin.Rearm else PacketOrigin.Initial)
         if (!manual) {
             if (packet.accepted) {
                 alreadyAccepted(item, now)
@@ -615,25 +932,23 @@ class OutboundEngine(
                 return Step.Done
             }
             val due = packet.nextRetryAtMs
-            if (due != null && due > now) {
+            if (due != null && due > now && !early) {
                 store.updateItem(item.copy(state = OutboundState.Waiting, nextAttemptAtMs = due, updatedAtMs = now))
                 return Step.Done
             }
         }
         if (item.kind == OutboundKind.Message && isFile(item)) {
-            while (fileSends.isNotEmpty() && fileSends.first() <= now - MINUTE_MS) fileSends.removeFirst()
-            if (fileSends.size >= fileSendsPerMinute) {
+            if (!chargeFileSend()) {
                 if (!manual) {
                     store.updateItem(
                         item.copy(
-                            state = OutboundState.Waiting, nextAttemptAtMs = fileSends.first() + MINUTE_MS,
+                            state = OutboundState.Waiting, nextAttemptAtMs = now + MINUTE_MS,
                             updatedAtMs = now,
                         ),
                     )
                 }
                 return Step.Limited
             }
-            fileSends.addLast(now)
         }
         val counted = isRetry || packet.origin != PacketOrigin.Initial
         if (counted) {
@@ -651,9 +966,10 @@ class OutboundEngine(
             }
         }
         // A manual repeat spends none of the automatic budget and keeps its schedule.
-        val retries = if (isRetry && !manual) packet.retryCount + 1 else packet.retryCount
+        val extra = manual || early
+        val retries = if (isRetry && !extra) packet.retryCount + 1 else packet.retryCount
         val fallback = now + delay(retries)
-        val next = if (manual) packet.nextRetryAtMs else fallback
+        val next = if (extra) packet.nextRetryAtMs else fallback
         store.updatePacket(
             packet.copy(
                 lastSubmittedAtMs = now,
@@ -670,7 +986,7 @@ class OutboundEngine(
         )
         store.updateItem(updated)
         mark(updated, SendStatus.Sending, null)
-        return Step.Submit(Reservation(PacketRequest.packet(packet), packet.number, manual))
+        return Step.Submit(Reservation(PacketRequest.packet(packet), packet.number, extra, isRetry && !extra))
     }
 
     private fun record(itemId: String, reservation: Reservation, result: TransportResult<SubmissionReceipt>) {
@@ -707,6 +1023,7 @@ class OutboundEngine(
             return
         }
         val failure = result as TransportResult.Failed
+        if (failure.kind == TransportFailure.RateLimited) fileShare.slowDown()
         val error = failure.kind.name
         val transient = failure.kind == TransportFailure.Temporary ||
             failure.kind == TransportFailure.Uncertain || failure.kind == TransportFailure.RateLimited
@@ -718,11 +1035,20 @@ class OutboundEngine(
             alreadyAccepted(item, now)
             return
         }
+        // Stopped while this was under way, by Disconnect for example: only Retry sends it again.
+        if (item.state == OutboundState.Failed) return
         if (!transient) {
             stop(item, error, now)
+            if (failure.kind == TransportFailure.Oversize && item.kind == OutboundKind.Message && isFile(item)) {
+                refusedForSize += UUID.fromString(item.key)
+            }
             return
         }
+        // Nothing left the device, so the attempt is given back and repeated at a short steady interval.
+        val unsent = failure.neverSent && !reservation.manual
+        val spent = if (unsent && reservation.counted) packet.retryCount - 1 else packet.retryCount
         val scheduled = when {
+            unsent -> now + policy.retryDelaysMs[minOf(1, policy.retryDelaysMs.lastIndex)]
             packet.retryCount >= policy.retryDelaysMs.size -> null
             reservation.manual -> packet.nextRetryAtMs
             else -> now + delay(packet.retryCount)
@@ -733,7 +1059,7 @@ class OutboundEngine(
             exhaust(item.copy(lastError = error), recorded, now)
             return
         }
-        store.updatePacket(recorded.copy(nextRetryAtMs = next))
+        store.updatePacket(recorded.copy(nextRetryAtMs = next, retryCount = spent))
         val updated = item.copy(
             state = OutboundState.Waiting, nextAttemptAtMs = next, lastError = error, updatedAtMs = now,
         )
@@ -842,6 +1168,18 @@ class OutboundEngine(
 
     private fun expired(packet: OutboundPacket, now: Long) =
         packet.serverExpiresAtMs?.let { now >= it } == true
+
+    /**
+     * Removing a contact and pairing again gives the same person a new conversation; an own name or
+     * picture still held for them goes with it, or it could never be sent.
+     */
+    private fun moveTo(item: OutboundItem, conversationId: UUID) {
+        if (item.conversationId != conversationId) store.updateItem(item.copy(conversationId = conversationId))
+    }
+
+    /** The same identity under the same relationship, whichever link reaches it now. */
+    private fun sameTrust(item: OutboundItem, path: OutboundPath) =
+        item.recipient == path.recipient && item.relationshipId == path.relationshipId
 
     private fun pinned(item: OutboundItem, path: OutboundPath) = item.recipient == path.recipient &&
         item.relationshipId == path.relationshipId && item.routeId == path.routeId &&

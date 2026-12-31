@@ -12,7 +12,13 @@ import java.util.UUID
  * Deferred and held custody, and messages lost from it that were not acknowledged by the user.
  * Counts include unauthenticated input and say nothing about who sent it.
  */
-data class DeferredStatus(val pending: Int = 0, val expired: Int = 0, val refused: Int = 0)
+data class DeferredStatus(val pending: Int = 0, val expired: Int = 0, val refused: Int = 0) {
+    /** Names the losses counted here, for [DeferredLedger.acknowledgeLosses]. Not part of equality. */
+    var mark: Long = 0
+        internal set
+
+    internal fun alsoPending(more: Int) = copy(pending = pending + more).also { it.mark = mark }
+}
 
 private const val ENDPOINT_BYTES = 32
 
@@ -67,6 +73,8 @@ internal class HeldCustody(
         Held(it.envelope.copyOfRange(ENDPOINT_BYTES, it.envelope.size), decodeEndpoints(it.envelope))
     }
 
+    fun holds(digest: String): Boolean = store.transportDao().quarantine(id(digest)) != null
+
     fun isAccepted(digest: String): Boolean =
         store.transportDao().quarantine(id(digest))?.state == QuarantineState.Consumed
 
@@ -108,6 +116,9 @@ internal class HeldCustody(
  * Metadata for the engine's deferred custody, kept in the app's quarantine table. A row holds no
  * ciphertext: its ID is the envelope digest and its blob the packet endpoints, which the engine does
  * not keep. Rows are bounded by the table quota; the oldest settled rows fold into one counter row.
+ *
+ * Every loss is numbered, and for a lost row `processedAtMs` holds that number instead of a time,
+ * so that an acknowledgement covers exactly the losses that were shown, whatever the clock does.
  */
 internal class DeferredLedger(private val store: ChatStore, private val nowMs: () -> Long) {
 
@@ -180,19 +191,26 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
 
     fun status(): DeferredStatus = store.inTransaction {
         val rows = rows()
-        val (expired, refused) = folded()
+        val folded = folded()
+        val losses = rows.filter { it.state in LOSSES }
         DeferredStatus(
             pending = rows.count { it.state == QuarantineState.Pending },
-            expired = expired + rows.count { it.state == QuarantineState.Expired },
-            refused = refused + rows.count { it.state == QuarantineState.Rejected },
-        )
+            expired = folded.expired + losses.count { it.state == QuarantineState.Expired },
+            refused = folded.refused + losses.count { it.state == QuarantineState.Rejected },
+        ).also { status -> status.mark = maxOf(folded.newest, losses.maxOfOrNull { number(it) } ?: 0) }
     }
 
-    /** Rows are kept as settled; [reconcile] drops those whose entry has left custody. */
-    fun acknowledgeLosses() = store.inTransaction {
-        for (row in rows().filter { it.state in LOSSES }) update(row, QuarantineState.Consumed)
-        store.removeReleasedQuarantine(listOfNotNull(store.transportDao().quarantine(OVERFLOW)?.id))
-        Unit
+    /**
+     * Clears the losses counted when [DeferredStatus.mark] was [through]. Later ones stay. Rows are
+     * kept as settled; [reconcile] drops those whose entry has left custody.
+     */
+    fun acknowledgeLosses(through: Long = Long.MAX_VALUE) = store.inTransaction {
+        // Folded losses cannot be told apart, so they stay if any of them came later.
+        val folded = folded()
+        if (folded.newest <= through) save(folded.copy(expired = 0, refused = 0))
+        for (row in rows().filter { it.state in LOSSES && number(it) <= through }) {
+            update(row, QuarantineState.Consumed)
+        }
     }
 
     private fun rows(): List<QuarantineEntity> =
@@ -207,19 +225,21 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
 
     private fun add(id: String, blob: ByteArray, state: QuarantineState, note: String?) {
         val now = nowMs()
+        val lost = if (id != OVERFLOW && state in LOSSES) nextNumber() else null
         store.addQuarantine(
             QuarantineEntity(
                 id = id, envelope = blob, sizeBytes = blob.size, contactId = null, relationshipId = null,
                 receivedAtMs = now, deadlineMs = now + RETENTION_MS, state = state,
-                terminal = state != QuarantineState.Pending, processedAtMs = null, lastError = note,
+                terminal = state != QuarantineState.Pending, processedAtMs = lost, lastError = note,
             ),
             now,
         )
     }
 
     private fun update(row: QuarantineEntity, state: QuarantineState) {
+        val stamp = if (state in LOSSES) nextNumber() else nowMs()
         store.transportDao().updateQuarantine(
-            row.copy(state = state, terminal = state != QuarantineState.Pending, processedAtMs = nowMs()),
+            row.copy(state = state, terminal = state != QuarantineState.Pending, processedAtMs = stamp),
         )
     }
 
@@ -235,9 +255,30 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
         ) { "deferred ledger is full of held custody" }
         store.removeReleasedQuarantine(listOf(victim.id))
         if (victim.state !in LOSSES) return
-        var (expired, refused) = folded()
-        if (victim.state == QuarantineState.Expired) expired++ else refused++
-        val note = "$expired,$refused"
+        val folded = folded()
+        val expired = victim.state == QuarantineState.Expired
+        save(
+            folded.copy(
+                expired = folded.expired + if (expired) 1 else 0,
+                refused = folded.refused + if (expired) 0 else 1,
+                newest = maxOf(folded.newest, number(victim)),
+            ),
+        )
+    }
+
+    /** What the counter row holds: losses whose own row was evicted, and the last number given out. */
+    private data class Folded(val expired: Int, val refused: Int, val newest: Long, val last: Long)
+
+    private fun folded(): Folded {
+        val parts = store.transportDao().quarantine(OVERFLOW)?.lastError?.split(',').orEmpty()
+        return Folded(
+            parts.getOrNull(0)?.toInt() ?: 0, parts.getOrNull(1)?.toInt() ?: 0,
+            parts.getOrNull(2)?.toLong() ?: 0, parts.getOrNull(3)?.toLong() ?: 0,
+        )
+    }
+
+    private fun save(folded: Folded) {
+        val note = with(folded) { "$expired,$refused,$newest,$last" }
         val counter = store.transportDao().quarantine(OVERFLOW)
         if (counter == null) {
             add(OVERFLOW, UNKNOWN, QuarantineState.Expired, note)
@@ -246,9 +287,15 @@ internal class DeferredLedger(private val store: ChatStore, private val nowMs: (
         }
     }
 
-    private fun folded(): Pair<Int, Int> {
-        val note = store.transportDao().quarantine(OVERFLOW)?.lastError ?: return 0 to 0
-        return note.substringBefore(',').toInt() to note.substringAfter(',').toInt()
+    private fun number(row: QuarantineEntity): Long = row.processedAtMs ?: 0
+
+    /** Larger than every number in use, including the times older versions left in lost rows. */
+    private fun nextNumber(): Long {
+        val folded = folded()
+        val used = rows().filter { it.state in LOSSES }.maxOfOrNull { number(it) } ?: 0
+        val next = maxOf(folded.last, used) + 1
+        save(folded.copy(last = next))
+        return next
     }
 
     private fun decode(blob: ByteArray): PacketRoute? =

@@ -7,10 +7,23 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import androidx.compose.foundation.BorderStroke
+import java.io.ByteArrayInputStream
 import android.graphics.ImageDecoder
 import android.os.Build
 import androidx.compose.foundation.Image
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -65,6 +78,7 @@ fun Page(
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = barColors(),
                 title = { Text(title, Modifier.semantics { heading() }) },
                 navigationIcon = { if (onBack != null) BackButton(onBack) },
                 actions = actions,
@@ -73,6 +87,11 @@ fun Page(
         bottomBar = bottomBar,
     ) { padding -> content(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) }
 }
+
+/** The same whether or not something has scrolled below it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun barColors() = MaterialTheme.colorScheme.surfaceContainerHigh.let { TopAppBarDefaults.topAppBarColors(it, it) }
 
 @Composable
 fun BackButton(onBack: () -> Unit) {
@@ -91,12 +110,35 @@ fun Note(text: String) {
 
 @Composable
 fun WideButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Text(text) }
+    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Label(text) }
 }
 
 @Composable
 fun WideOutlinedButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Text(text) }
+    val line = if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant
+    OutlinedButton(
+        onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled, border = BorderStroke(1.dp, line),
+    ) { Label(text) }
+}
+
+/**
+ * For the one box of a screen that is only for typing into it: the cursor is in it and the keyboard
+ * shows when the screen opens, but not again when the user comes back to it.
+ */
+@Composable
+fun rememberFirstFocus(): Modifier {
+    val focus = remember { FocusRequester() }
+    var opened by rememberSaveable { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        if (opened) return@LaunchedEffect
+        // A dialog's window needs a frame before it can take the keyboard.
+        withFrameNanos {}
+        focus.requestFocus()
+        keyboard?.show()
+        opened = true
+    }
+    return Modifier.focusRequester(focus)
 }
 
 /** Decoded pictures shared by every place that shows one. A stored picture never changes under its reference. */
@@ -142,13 +184,14 @@ fun Confirm(
     confirm: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    dismiss: String = "Cancel",
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(text) },
-        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirm) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Label(confirm) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Label(dismiss) } },
     )
 }
 
@@ -185,12 +228,12 @@ fun InputStream.readBounded(limit: Int): ByteArray? {
 }
 
 /** Sampled decode so that a large picture cannot exhaust memory in the preview. */
-fun previewBitmap(bytes: ByteArray): Bitmap? {
+fun previewBitmap(bytes: ByteArray, maxSide: Int = 512): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
     // ImageDecoder applies the camera's rotation, which BitmapFactory ignores.
     if (Build.VERSION.SDK_INT >= 28) {
         return runCatching {
@@ -200,7 +243,29 @@ fun previewBitmap(bytes: ByteArray): Bitmap? {
             }
         }.getOrNull()
     }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    val bitmap = BitmapFactory.decodeByteArray(
+        bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
+    ) ?: return null
+    return upright(bitmap, bytes)
+}
+
+/** Android 8 has only BitmapFactory, so the camera's rotation is applied here. */
+private fun upright(bitmap: Bitmap, bytes: ByteArray): Bitmap {
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
+    }.getOrDefault(1)
+    val matrix = Matrix()
+    when (orientation) {
+        2 -> matrix.postScale(-1f, 1f)
+        3 -> matrix.postRotate(180f)
+        4 -> matrix.postScale(1f, -1f)
+        5 -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+        6 -> matrix.postRotate(90f)
+        7 -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+        8 -> matrix.postRotate(270f)
+        else -> return bitmap
+    }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
 /** Opens the system photo picker and returns a bounded, decodable image. Nothing is sent anywhere. */

@@ -1,5 +1,9 @@
 package us.voidpoint.arqs.chat.runtime.pairing
 
+import java.util.UUID
+import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
+import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
+import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import kotlinx.coroutines.runBlocking
 import us.voidpoint.arqs.chat.contract.APPLICATION_CONTEXT
 import us.voidpoint.arqs.chat.contract.Admission
@@ -107,14 +111,14 @@ internal class InMemorySessionKeys : SessionKeySource() {
 
 /** One installation: its own database, pinned E2EE engine, protector and coordinator. */
 internal class TestParty(
-    val origin: String = TEST_ORIGIN,
+    var origin: String = TEST_ORIGIN,
     relay: FakeRelay? = null,
-    private val routeOnly: Boolean = false,
     /** Protects session rows with the KEY-R1 protector over these keys, instead of [protector]. */
     val sessionKeys: InMemorySessionKeys? = null,
+    private val e2eeClock: E2eeClock = E2eeClock.system(),
 ) : AutoCloseable {
     val transport = relay?.Client()
-    private val routes = transport?.let { PairingRouteCoordinator(it, it.endpoint, origin) }
+    private val routes get() = transport?.let { PairingRouteCoordinator(it, it.endpoint, origin) }
     val fixture = StorageTestFixture()
     var chatStore: ChatStore = fixture.open()
     val protector = GcmTestProtector()
@@ -123,17 +127,22 @@ internal class TestParty(
     val identity = e2ee.initializeIdentity()
     var coordinator = newCoordinator()
 
+    init {
+        // A party with a relay has enrolled, as the application records before it offers any route.
+        if (transport != null) useAccount()
+    }
+
     private fun newE2ee() = ChatE2ee(
         store = ChatE2eeSecurityStore(chatStore), protector = protector,
         context = ApplicationContext.of(APPLICATION_CONTEXT), config = E2eeConfig.defaults(),
-        clock = E2eeClock.system(),
+        clock = e2eeClock,
     )
 
     fun sessionProtector(): KeyProtector =
         sessionKeys?.let { PairingSessionKeyProtector(chatStore, it, protector::unwrap) } ?: protector
 
     fun newCoordinator() =
-        PairingCoordinator(chatStore, e2ee, sessionProtector(), clock, origin, routes, routeOnly)
+        PairingCoordinator(chatStore, e2ee, sessionProtector(), clock, origin, routes)
 
     /** Process restart: reopened database, new engine and coordinator over the same durable state. */
     fun restart() {
@@ -142,7 +151,7 @@ internal class TestParty(
         coordinator = newCoordinator()
     }
 
-    fun start(mode: PairingMode): PairingSession = coordinator.startPairing(mode, null).ok()
+    fun start(mode: PairingMode): PairingSession = coordinator.startPairing(mode).ok()
 
     /** Start and, when this party is enrolled, issue the link offer. */
     fun startRouted(mode: PairingMode = PairingMode.Combined): PairingSession =
@@ -167,6 +176,26 @@ internal class TestParty(
 
     fun approve(session: PairingSession, peer: TestParty): PairingSession = approveResult(session, peer).ok()
 
+    /** Records the server account the application enrolled, replacing any earlier one. */
+    fun useAccount(origin: String = this.origin, client: UUID = requireNotNull(transport).endpoint) {
+        retireAccount()
+        val endpoint = client.toString()
+        chatStore.transportDao().insertServer(
+            ServerEntity(
+                origin = origin, enrollmentMode = ServerEnrollmentMode.Public, enrollmentState = ServerState.Active,
+                credentialRef = "server-" + java.util.UUID.randomUUID(), nodeEndpoint = endpoint,
+                defaultEndpoint = endpoint, activeKey = "active", createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
+            ),
+        )
+    }
+
+    fun retireAccount() {
+        val dao = chatStore.transportDao()
+        dao.activeServer()?.let {
+            dao.updateServer(it.copy(activeKey = null, enrollmentState = ServerState.Retired, retiredAtMs = 1))
+        }
+    }
+
     override fun close() = fixture.close()
 }
 
@@ -179,3 +208,4 @@ internal fun PairingResult.rejected() = (this as PairingResult.Rejected).error
 
 internal fun pairingText(bytes: PairingBytes): String = String(bytes.copyBytes(), Charsets.UTF_8)
 internal fun pairingBytes(text: String) = PairingBytes(text.toByteArray(Charsets.UTF_8))
+

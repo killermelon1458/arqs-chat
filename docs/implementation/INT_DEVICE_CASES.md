@@ -57,7 +57,7 @@ A plain `am instrument` over the whole test APK skips the phased cases; only the
 | Delivery timing under battery saver or background restriction | Needs the app and the network |
 | Cloud backup and device transfer actually excluding data | Needs a backup transport change or a second device and a person |
 | Lock screen content | Needs a lock screen setting and a person |
-| Route-only repair | PAIR-R5 not implemented |
+| Route-only repair | Removed; see [Fix link](FIX_LINK_DESIGN.md) |
 | Permanent key loss on device | Runtime does not yet load through `AndroidE2ee.load` |
 
 Not written, though possible offline later: inbound acceptance interrupted by process death with a fake delivery, and temporary or lost Keystore key handling with a key of the test package.

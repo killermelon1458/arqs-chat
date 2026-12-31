@@ -11,7 +11,20 @@ class ScenarioEngine(
     private val now: () -> Instant = { Instant.EPOCH },
     contacts: List<ContactView> = emptyList(),
     initialMessages: Map<ConversationId, List<Message>> = emptyMap(),
+    groups: List<GroupView> = emptyList(),
+    override val groupsAvailable: Boolean = groups.isNotEmpty(),
+    private val groupSupport: Map<ContactId, GroupSupport> = emptyMap(),
 ) : ChatEngine {
+    private val groupViews = MutableStateFlow(groups)
+    override val groups = groupViews.asStateFlow()
+
+    /** Group commands as they were submitted; scenarios set the outcome with [showGroups]. */
+    val groupCommands = mutableListOf<Command<*>>()
+
+    fun showGroups(views: List<GroupView>) {
+        groupViews.value = views
+    }
+
     private val contacts = MutableStateFlow(contacts.associateBy { it.id })
     private val messages = MutableStateFlow(initialMessages)
     private val sessions = MutableStateFlow<Map<SessionId, PairingView>>(emptyMap())
@@ -19,7 +32,7 @@ class ScenarioEngine(
     private val requests = mutableMapOf<UUID, SendText>()
     private var sequence = initialMessages.values.flatten().maxOfOrNull { it.order } ?: 0
     private val setup = MutableStateFlow(Installation(IdentityStatus.Available, EnrollmentStatus.Active, "Fixture", null, null, null))
-    private val prefs = MutableStateFlow(Preferences(Appearance.System, null, true, false))
+    private val prefs = MutableStateFlow(Preferences(Appearance.System, DEFAULT_THEME, true, false))
     private val summaries = MutableStateFlow(summaries())
     private val diagnostic = MutableStateFlow(Diagnostics(EnrollmentStatus.Active, null, null))
     override val installation = setup.asStateFlow()
@@ -108,6 +121,19 @@ class ScenarioEngine(
     // Each supported command returns the result required by its Command<T> declaration.
     @Suppress("UNCHECKED_CAST")
     override suspend fun <T> submit(command: Command<T>): Admission<T> = when (command) {
+        is Command.SetLimits -> Admission.Accepted(Unit)
+        is Command.CreateGroup -> {
+            groupCommands += command
+            @Suppress("UNCHECKED_CAST")
+            (Admission.Accepted(ConversationId(command.requestId)) as Admission<T>)
+        }
+        is Command.AcceptGroup, is Command.DeclineGroup, is Command.CancelGroup, is Command.LeaveGroup,
+        is Command.DeleteGroup, is Command.RetryGroup, is Command.SetGroupMute, is Command.RenameGroup,
+        -> {
+            groupCommands += command
+            @Suppress("UNCHECKED_CAST")
+            (Admission.Accepted(Unit) as Admission<T>)
+        }
         is Command.UpdatePreferences -> {
             prefs.value = command.preferences
             Admission.Accepted(Unit)
@@ -153,6 +179,7 @@ class ScenarioEngine(
             contact.conversation, contact.id, contact.nickname ?: contact.peerName.orEmpty(), contact.avatar,
             latest?.text, latest?.timestamp, 0, contact.muted, contact.trust, contact.route,
             drafts[contact.conversation], latest?.evidence,
+            groupSupport = groupSupport[contact.id] ?: GroupSupport.Unknown,
         )
     }.sortedWith(compareByDescending<ConversationSummary> { it.updatedAt }.thenBy { it.id.value })
 

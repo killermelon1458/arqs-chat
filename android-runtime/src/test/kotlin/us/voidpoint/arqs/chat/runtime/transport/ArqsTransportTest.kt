@@ -571,6 +571,23 @@ class ArqsTransportTest {
             "\"body\":\"aGVsbG8=\",\"data\":{},\"meta\":{},\"created_at\":\"2026-12-21T00:00:00Z\"}" +
             "}" +
     "}]"
+
+    /** The pinned server answers so for good when it cannot render a queued packet. */
+    @Test fun aPollTheServerCannotAnswerIsUnreadableNotAnOutage() = runBlocking {
+        val server = TestServer()
+        server.route("/register", 200, registerBody(nodeId, endpointA))
+        server.route("/inbox", 500, "Internal Server Error")
+        val transport = enrollTransport(server)
+        try {
+            assertSame(TransportFailure.Invalid, (transport.poll(0, 1) as TransportResult.Failed).kind)
+            server.route("/inbox", 503, "{\"detail\":\"unavailable\"}")
+            assertSame(TransportFailure.Temporary, (transport.poll(0, 1) as TransportResult.Failed).kind)
+        } finally {
+            transport.close()
+            server.close()
+        }
+    }
+
 }
 
 /** In-process loopback HTTP fixture that speaks the ARQS JSON surface. Closed after tests. */
@@ -653,4 +670,5 @@ class TestServer : AutoCloseable {
         val body: String?,
         val headers: Map<String, String> = emptyMap(),
     )
+
 }

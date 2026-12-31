@@ -45,6 +45,8 @@ import us.voidpoint.arqs.chat.runtime.storage.ServerEnrollmentMode
 import us.voidpoint.arqs.chat.runtime.storage.ServerEntity
 import us.voidpoint.arqs.chat.runtime.storage.ServerState
 import us.voidpoint.arqs.chat.runtime.storage.Trust
+import us.voidpoint.arqs.e2ee.E2eeClock
+import us.voidpoint.arqs.e2ee.MonotonicTime
 import us.voidpoint.arqs.e2ee.store.RelationshipState
 
 /** Contact publication, its recovery after process death, and unpublished trust (PAIR-R3). */
@@ -56,6 +58,78 @@ class ContactPublicationTest {
     private val bob = TestParty(relay = relay)
 
     @After fun tearDown() { alice.close(); bob.close() }
+
+    /** A clock both sides' engines and coordinators can be moved on together. */
+    private class LaterClock : E2eeClock {
+        var laterMs = 0L
+        override fun isWallClockReliable() = true
+        override fun wallMillis() = System.currentTimeMillis() + laterMs
+        override fun monotonic() = MonotonicTime("test", System.nanoTime() + laterMs * 1_000_000)
+    }
+
+    /** Lets the approval record its decision, then fails the save that follows the engine's commit. */
+    private fun dieAfterCommit(party: TestParty, approve: () -> PairingResult) {
+        val database = party.chatStore.supportDatabase()
+        database.execSQL("CREATE TABLE saves (n INTEGER)")
+        database.execSQL("INSERT INTO saves VALUES (0)")
+        database.execSQL(
+            "CREATE TRIGGER die BEFORE INSERT ON pairing_session BEGIN UPDATE saves SET n = n + 1; " +
+                "SELECT CASE WHEN (SELECT n FROM saves) > 1 THEN RAISE(ABORT, 'x') END; END",
+        )
+        assertTrue(approve() is PairingResult.Rejected)
+        database.execSQL("DROP TRIGGER die")
+        database.execSQL("DROP TABLE saves")
+    }
+
+    @Test fun anApprovalCutShortIsFinishedAfterItsInvitationExpired() {
+        for (responder in listOf(true, false)) {
+            val time = LaterClock()
+            TestParty(e2eeClock = time).use { a ->
+                TestParty(e2eeClock = time).use { b ->
+                    val invitation = a.start(PairingMode.IdentityOnly)
+                    val review = b.import(a.export(invitation))
+                    val party: TestParty
+                    if (responder) {
+                        party = b
+                        dieAfterCommit(b) { b.approveResult(review, a) }
+                    } else {
+                        party = a
+                        a.import(b.export(b.approve(review, a)))
+                        dieAfterCommit(a) { a.approveResult(a.session(invitation), b) }
+                    }
+                    assertEquals(1, states(party).size)
+                    assertTrue(contacts(party).isEmpty())
+
+                    time.laterMs = 24L * 3600 * 1000
+                    party.clock.nowMillis += time.laterMs
+                    party.restart()
+                    party.coordinator.publishRecovered()
+
+                    assertEquals("responder=$responder", 1, contacts(party).size)
+                    assertTrue(unpublished(party).isEmpty())
+                }
+            }
+        }
+    }
+
+    @Test fun anApprovalCutShortIsNotOfferedForFinishingAtAnotherServer() {
+        val relay = FakeRelay()
+        TestParty(relay = relay).use { a ->
+            TestParty(relay = relay).use { b ->
+                val invitation = a.startRouted()
+                val review = b.import(a.export(invitation))
+                dieAfterCommit(b) { b.approveResult(review, a) }
+                assertTrue(unpublished(b).single().resumable.isNotEmpty())
+
+                b.origin = "https://other.example"
+                b.restart()
+                b.coordinator.publishRecovered()
+
+                assertTrue(contacts(b).isEmpty())
+                assertTrue(unpublished(b).single().resumable.isEmpty())
+            }
+        }
+    }
 
     private fun contacts(party: TestParty) = party.chatStore.installationDao().activeContacts()
     private fun states(party: TestParty) = party.e2ee.relationships().map { it.state }
@@ -84,11 +158,8 @@ class ContactPublicationTest {
             session.id, session.review!!, relationshipId,
         )
 
-    private fun addServer(party: TestParty) = party.chatStore.transportDao().insertServer(ServerEntity(
-        origin = TEST_ORIGIN, enrollmentMode = ServerEnrollmentMode.Public, enrollmentState = ServerState.Active,
-        credentialRef = "ref", nodeEndpoint = null, defaultEndpoint = null, activeKey = TEST_ORIGIN,
-        createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
-    ))
+    /** What earlier builds could leave: an active session whose route was never recorded. */
+    private fun forgetRoutes(party: TestParty) = party.chatStore.supportDatabase().execSQL("DELETE FROM route")
 
     /** Trust that no session record explains: the row is gone, the relationship remains. */
     private fun orphan(): String {
@@ -124,9 +195,9 @@ class ContactPublicationTest {
         val session = routed()
         assertEquals(Route.Active, bob.routeResult(session).ok().route)
         val contactId = contacts(bob).single().id
+        forgetRoutes(bob)
         lifecycle().disconnect(contactId)
 
-        addServer(bob)
         bob.restart()
         assertEquals(Route.Active, bob.coordinator.publishRecovered().published.single().session.route)
         assertTrue(bob.routeResult(session) is PairingResult.Rejected)
@@ -142,7 +213,6 @@ class ContactPublicationTest {
 
     @Test
     fun pendingRouteIsNotPromotedEvenWhenLifecycleRecoveryNeverRan() {
-        addServer(bob)
         val session = routed()
         publish(bob, session)
         val contactId = contacts(bob).single().id
@@ -157,7 +227,6 @@ class ContactPublicationTest {
 
     @Test
     fun disconnectDuringRedemptionPreventsPromotionWithoutLifecycleRecovery() {
-        addServer(bob)
         val session = routed()
         publish(bob, session)
         val contactId = contacts(bob).single().id
@@ -187,7 +256,6 @@ class ContactPublicationTest {
 
     @Test
     fun packetsOfAContinuedContactWaitForItsNewRoute() {
-        addServer(bob)
         bob.routeResult(routed()).ok()
         val contactId = contacts(bob).single().id
         TestParty(relay = relay).use { reinstalled ->
@@ -198,7 +266,7 @@ class ContactPublicationTest {
             publish(bob, paired)
             val message = envelope(reinstalled, theirs)
             assertNull(activeRoute(contactId))
-            assertEquals(InboundDisposition.Retain(RetainReason.RouteUnavailable), deliver(reinstalled, message))
+            assertEquals(InboundDisposition.Release(AckReason.DeferredCustody), deliver(reinstalled, message))
 
             bob.routeResult(paired).ok()
             assertEquals(InboundDisposition.Release(AckReason.Committed), deliver(reinstalled, message))
@@ -259,13 +327,10 @@ class ContactPublicationTest {
         bob.restart()
         bob.clock.nowMillis += 60 * 60 * 1000
 
-        assertTrue("nothing is published without the record", bob.coordinator.publishRecovered().published.isEmpty())
-        assertTrue(contacts(bob).isEmpty())
-        val recovered = bob.coordinator.recoverPending().sessions.single()
-        assertEquals(session.id, recovered.id)
-        val finished = bob.approve(recovered, alice)
-        assertEquals(relationship, finished.relationshipId)
-        publish(bob, finished)
+        // The recorded decision is completed, so nothing waits for the user.
+        assertEquals(1, bob.coordinator.publishRecovered().published.size)
+        assertTrue(bob.coordinator.recoverPending().sessions.isEmpty())
+        assertEquals(relationship, bob.session(session).relationshipId)
         bob.coordinator.publishRecovered()
 
         assertEquals(relationship.toHex(), contacts(bob).single().relationshipId)
@@ -283,7 +348,6 @@ class ContactPublicationTest {
 
     @Test
     fun routeRetryPublishesFirstAndTheRouteRowBelongsToThatContact() {
-        addServer(bob)
         val session = routed()
         var publishedBeforeRedemption = 0
         bob.transport!!.onRedeem = { publishedBeforeRedemption = contacts(bob).size }
@@ -298,9 +362,9 @@ class ContactPublicationTest {
         val session = routed()
         assertEquals(Route.Active, bob.routeResult(session).ok().route)
         val contactId = contacts(bob).single().id
+        forgetRoutes(bob)
         assertNull(bob.chatStore.transportDao().activeRoute(contactId))
 
-        addServer(bob)
         bob.restart()
         val recovered = bob.coordinator.publishRecovered().published.single()
         assertEquals(Route.Pending, recovered.session.route)
@@ -464,7 +528,6 @@ class ContactPublicationTest {
 
     @Test
     fun explicitContinuityKeepsTheContactAndRetiresTheOldKeysRoute() {
-        addServer(bob)
         bob.routeResult(routed()).ok()
         val before = contacts(bob).single()
         TestParty(relay = relay).use { reinstalled ->
@@ -480,6 +543,11 @@ class ContactPublicationTest {
             assertEquals(replaced.relationshipId!!.toHex(), after.relationshipId)
             assertTrue(after.updatedAtMs > before.updatedAtMs)
             assertNull(bob.chatStore.transportDao().activeRoute(after.id))
+            // The old link is queued for revocation, and still is after the restart.
+            assertEquals(
+                1,
+                bob.chatStore.transportDao().dueCleanup(Long.MAX_VALUE, 100).count { it.targetKind.endsWith("Link") },
+            )
 
             assertEquals(Route.Active, bob.routeResult(replaced).ok().route)
             assertEquals(1L, bob.chatStore.transportDao().activeRoute(after.id)!!.generation)

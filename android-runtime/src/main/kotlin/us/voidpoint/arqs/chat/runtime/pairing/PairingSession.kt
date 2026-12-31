@@ -86,13 +86,13 @@ data class PairingSession(
     val contactUpdatedAtMs: Long?,
     /** Exact arqschat1: offer/response bytes bound at import, retained for rebind at approval. */
     val wrapperText: String? = null,
-    /** Canonical route endpoint UUID offered in the wrapper (route-only/combined). */
+    /** Canonical route endpoint UUID offered in the wrapper (combined). */
     val offeredEndpoint: String? = null,
     /** Route fingerprint offered in the wrapper. Must equal the pinned peer; proves nothing by itself. */
     val offeredFingerprint: String? = null,
     /** Link ID from a redeemed link. */
     val linkId: String?,
-    /** Link offer code (route-only / combined initiation). */
+    /** Link offer code (combined initiation). */
     val linkOfferCode: String?,
     /** Link offer expiry epoch seconds. */
     val linkOfferExpiresAt: Long?,
@@ -120,39 +120,24 @@ data class PairingSession(
     val strayLinkIds: Set<String> = emptySet(),
     /** Links left unrevoked because a quarantined row may own them. */
     val retainedLinkIds: Set<String> = emptySet(),
-    /** Route-only: the existing contact whose route is being repaired. */
-    val contactId: String? = null,
-    /** Route-only: the contact's active route row when the session began, if any. */
-    val contactRouteId: String? = null,
     /** Set at approval of a combined pairing; see [PeerConfirmation]. */
     val peerConfirmation: PeerConfirmation? = null,
     /** Withdrawn, but the local invitation or owned relationship still has to be released. */
     val trustCleanupPending: Boolean = false,
     /** Route given up, but a link this session may have created still has to be revoked. */
     val linkCleanupPending: Boolean = false,
-    /** Route-only: the sealed envelope this side exports (the offer, or the responder's response). */
-    val sealedEnvelope: String? = null,
-    /** Route-only: SHA-256 of the offer payload, which the response must name. */
-    val offerDigest: String? = null,
-    /** Route-only: the offer's authenticated expiry, which bounds the response's. */
-    val offerExpiresAtEpochSeconds: Long? = null,
-    /** Route-only: message ID and content digest of the sealed artifact the user approved. */
-    val approvalMessageId: String? = null,
-    val approvalDigest: String? = null,
-    /** Route-only offerer: the link the authenticated response names. */
-    val expectedLinkId: String? = null,
     /** When the exchange began here; unlike [createdAtMs] it never changes. */
     val startedAtMs: Long = createdAtMs,
-    /**
-     * Route-only: this attempt expired or was superseded, so a link its offer or redemption made
-     * is left for a later repair to adopt. A disconnect, block or removal clears it.
-     */
-    val keepsOrphan: Boolean = false,
     /**
      * The endpoint or server this session used is no longer ours, so a link it may have made could
      * not be listed or revoked. For disclosure to the user.
      */
     val linkMayRemain: Boolean = false,
+    /**
+     * The server account this exchange began under, as its credential reference, which every
+     * server change replaces. Null without an account then, and in sessions from earlier builds.
+     */
+    val accountRef: String? = null,
 ) {
 
     /** Contract-facing view of this session. */

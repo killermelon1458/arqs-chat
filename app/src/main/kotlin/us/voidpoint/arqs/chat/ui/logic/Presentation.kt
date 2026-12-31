@@ -6,6 +6,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import us.voidpoint.arqs.chat.contract.TransferPhase
 import us.voidpoint.arqs.chat.contract.*
 
 enum class DeliveryMark { Pending, Sent, Delivered, Read, Failed, Unconfirmed }
@@ -24,11 +25,17 @@ fun delivery(direction: Direction, evidence: Evidence?, status: SendStatus?): De
     else -> Delivery(DeliveryMark.Pending, "Sending")
 }
 
-fun delivery(message: Message) = delivery(message.direction, message.evidence, message.sendStatus)
+/** A cancelled transfer says so in words; it is not a delivery failure. */
+fun delivery(message: Message) =
+    if (message.attachment?.transfer?.phase == TransferPhase.Cancelled) null
+    else delivery(message.direction, message.evidence, message.sendStatus)
 
-enum class RouteHelp { None, Repair, Unblock, ReviewTrust }
+enum class RouteHelp { None, FixLink, Unblock, ReviewTrust }
 
-data class SendGate(val allowed: Boolean, val reason: String?, val help: RouteHelp = RouteHelp.None)
+/** [allowed] is for texts; [live] also for files and retries, which need the link now. */
+data class SendGate(
+    val allowed: Boolean, val reason: String?, val help: RouteHelp = RouteHelp.None, val live: Boolean = allowed,
+)
 
 /** Temporary server loss does not block sending: an authorized route still queues. */
 fun sendGate(trust: Trust, route: Route, blocked: Boolean): SendGate = when {
@@ -37,10 +44,11 @@ fun sendGate(trust: Trust, route: Route, blocked: Boolean): SendGate = when {
         SendGate(false, "This contact's identity needs review before you can send.", RouteHelp.ReviewTrust)
     trust != Trust.Verified -> SendGate(false, "This contact is not verified. Pair again to send.", RouteHelp.ReviewTrust)
     route == Route.Active -> SendGate(true, null)
-    route == Route.Pending -> SendGate(false, "The link is pending. Messages cannot be sent yet.", RouteHelp.Repair)
-    route == Route.CleanupPending ->
-        SendGate(false, "Disconnected. Server cleanup is still pending.", RouteHelp.Repair)
-    else -> SendGate(false, "Disconnected. Restore the connection to send.", RouteHelp.Repair)
+    route == Route.Pending -> SendGate(false, "The link to this contact is not finished yet.", RouteHelp.FixLink)
+    route == Route.Unavailable -> SendGate(
+        true, "The link to this contact is broken. Messages wait until it is fixed.", RouteHelp.FixLink, live = false,
+    )
+    else -> SendGate(false, "There is no link to this contact.", RouteHelp.FixLink)
 }
 
 fun canSend(gate: SendGate, text: String, inFlight: Boolean) = gate.allowed && !inFlight && text.isNotBlank()
@@ -51,6 +59,7 @@ fun routeContext(trust: Trust, route: Route): String? = when {
     route == Route.Active -> null
     route == Route.Pending -> "Link pending"
     route == Route.CleanupPending -> "Cleanup pending"
+    route == Route.Unavailable -> "Link broken"
     else -> "Disconnected"
 }
 
@@ -61,6 +70,32 @@ fun routeDescription(route: Route) = when (route) {
     Route.Disconnected -> "Disconnected"
     Route.CleanupPending -> "Disconnected locally. Server cleanup pending; remote state unknown"
     Route.Revoked -> "Link revoked"
+    Route.Unavailable -> "Link broken: the server no longer lists it"
+}
+
+fun fixResultText(result: LinkFixResult, name: String) = when (result) {
+    LinkFixResult.Fixed -> "Link fixed"
+    LinkFixResult.WrongCode -> "The server does not know this code. Check it, or ask $name for a new one."
+    LinkFixResult.CodeUsedUp -> "This code ran out or was already used. Ask $name for a new one."
+    LinkFixResult.OwnCode -> "This is your own code. $name has to enter it, on their phone."
+    LinkFixResult.CodeExpired -> "The code ran out before it was used. Get a new one."
+    LinkFixResult.UsedByOther ->
+        "The code was used by somebody else, not by $name. Their link was removed and nothing was sent to them. Get a new code."
+    LinkFixResult.NoAnswer ->
+        "$name's app did not confirm the link. The code may come from someone else, or ARQS Chat was closed there. Try " +
+            "again with a new code. If $name lost their identity, you have to pair again with New contact."
+    LinkFixResult.NoServer -> "The server could not be reached. Try again."
+}
+
+/** How long a code still works, or null once it has run out. */
+fun codeTimeLeft(expiresAt: Instant, now: Instant): String? {
+    val seconds = java.time.Duration.between(now, expiresAt).seconds
+    return when {
+        seconds <= 0 -> null
+        seconds < 60 -> "Less than a minute left"
+        seconds < 120 -> "1 minute left"
+        else -> "${seconds / 60} minutes left"
+    }
 }
 
 fun errorText(error: ChatError): String = when (error.code) {
@@ -70,6 +105,7 @@ fun errorText(error: ChatError): String = when (error.code) {
         else "Your identity key is temporarily unavailable. Try again."
     ErrorCode.IdentityLost -> "Your identity was permanently lost. Only an explicit reset can continue."
     ErrorCode.Invalid -> "That is not valid here."
+    ErrorCode.ClockChanged -> "The phone's clock went backwards. Check the date and time, then try again."
     ErrorCode.Oversize -> "That is too large."
     ErrorCode.Unsupported -> "Not supported by this version."
     ErrorCode.Expired -> "This pairing expired. Start a new one."
@@ -87,6 +123,7 @@ fun errorText(error: ChatError): String = when (error.code) {
     ErrorCode.Uncertain -> "The outcome is unknown. It may or may not have succeeded."
     ErrorCode.TerminalSend -> "The message was rejected and could not be sent."
     ErrorCode.StorageUnavailable -> "Local storage is unavailable."
+    ErrorCode.Unexpected -> "Something unexpected went wrong. Details you can copy:\n${error.details}"
     ErrorCode.Permission -> "A permission is needed."
 }
 

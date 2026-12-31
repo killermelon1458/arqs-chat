@@ -2,8 +2,11 @@ package us.voidpoint.arqs.chat.ui
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,11 +14,14 @@ import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.ui.logic.LoadCache
 import us.voidpoint.arqs.chat.ui.logic.*
 
-class Composer(text: String, replyTo: MessageId?) {
+class Composer(text: String, replyTo: MessageId?, replySender: String? = null) {
     var text by mutableStateOf(text)
     var replyTo by mutableStateOf(replyTo)
+    /** In a group, who wrote [replyTo]. */
+    var replySender by mutableStateOf(replySender)
     var inFlight by mutableStateOf(false)
     /** Kept until the message is admitted, so repeating a send of the same content cannot duplicate it. */
     var pending: SendText? = null
@@ -38,14 +44,74 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     )
         private set
     var message by mutableStateOf<String?>(null)
+    /** What the current message offers to open, only while it is that message. */
+    var opens by mutableStateOf<Pair<String, () -> Unit>?>(null)
     /** Kept in memory only, so rotation preserves it. */
-    var chosenFile by mutableStateOf<ChosenFile?>(null)
+    /** Kept here so that moving between screens does not restart its waits. */
+    val banner = us.voidpoint.arqs.chat.ui.logic.BannerState()
+
+    /** The photos and files waiting in each message box, in the order they are sent. Not kept across process death. */
+    val attachments = mutableStateMapOf<ConversationId, List<PendingAttachment>>()
+
+    fun attach(id: ConversationId, item: PendingAttachment) {
+        attachments[id] = attachments[id].orEmpty() + item
+    }
+
+    fun isAttached(id: ConversationId, item: UUID) = attachments[id].orEmpty().any { it.id == item }
+
+    /** Puts [result] in the place of [item], or takes the item away for null. False when the user already did. */
+    fun prepared(id: ConversationId, item: UUID, result: PendingAttachment?): Boolean {
+        val waiting = attachments[id].orEmpty()
+        if (!isAttached(id, item)) return false
+        setAttachments(id, waiting.mapNotNull { if (it.id == item) result else it })
+        return true
+    }
+
+    fun removeAttachment(id: ConversationId, item: UUID) {
+        attachments[id].orEmpty().find { it.id == item }?.source?.delete()
+        prepared(id, item, null)
+    }
+
+    private fun setAttachments(id: ConversationId, items: List<PendingAttachment>) {
+        if (items.isEmpty()) attachments.remove(id) else attachments[id] = items
+    }
+
+    /** Finishes what follows the end of a recording, also when its chat was left. */
+    fun keepRecording(work: suspend () -> Unit) {
+        viewModelScope.launch { work() }
+    }
+
+    /** What another app shared, until a chat is chosen for it. In memory only. */
+    var shared by mutableStateOf<Shared?>(null)
+        private set
+
+    /** Asks which chat [content] is for. Nothing is sent before the user taps Send there. */
+    fun share(content: Shared) {
+        shared = content
+        update(listOf(Screen.Conversations, Screen.ShareTo))
+    }
+
+    /** Puts what was shared into the message box of [target]. */
+    fun shareInto(target: Screen, id: ConversationId, addText: SharedText, attach: (List<Uri>) -> Unit) {
+        val content = shared ?: return
+        val composer = composer(id)
+        content.text?.let { edit(id, sharedText(composer.text, it, addText), composer.replyTo, composer.replySender) }
+        update(listOf(Screen.Conversations, target))
+        shared = null
+        if (content.files.isNotEmpty()) attach(content.files)
+    }
+
+    /** Decoded pictures of the chat, so that scrolling does not decode them again. */
+    val photos = PictureCache { key -> engine.fileBytes(key.conversation, key.message, key.direction) }
+    val videos = LoadCache<PhotoKey, VideoPreview>(24) { key ->
+        engine.file(key.conversation, key.message, key.direction)?.let { readVideoPreview(it) }
+    }
     val screen get() = stack.last()
 
     private val composers = mutableMapOf<ConversationId, Composer>()
     private val pairings = mutableStateMapOf<SessionId, PairingUiState>()
 
-    /** Unfinished or just finished pairings, offered again from New chat. */
+    /** Unfinished or just finished pairings, offered again under New contact. */
     var openPairings by mutableStateOf(
         saved.get<ArrayList<String>>(OPEN).orEmpty().map { SessionId(UUID.fromString(it)) },
     )
@@ -53,6 +119,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     fun navigate(target: Screen) = update(stack + target)
     fun back() {
+        if (screen == Screen.ShareTo) shared = null
         if (stack.size > 1) update(stack.dropLast(1))
     }
     fun replace(target: Screen) = update(stack.dropLast(1) + target)
@@ -72,14 +139,36 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     private fun forget(session: SessionId) = setOpen(openPairings - session)
 
+    /** The clock went backwards and the user is asked to confirm the time. */
+    var askClock by mutableStateOf(false)
+
     fun report(error: ChatError, invalid: String? = null) {
+        if (error.code == ErrorCode.ClockChanged) {
+            askClock = true
+            return
+        }
         message = invalid.takeIf { error.code == ErrorCode.Invalid } ?: errorText(error)
     }
 
+    /** Told the clips a deletion removed, by the beginning of their keys. */
+    var onDeleted: (String) -> Unit = {}
+
     fun <T> submit(command: Command<T>, onAccepted: (T) -> Unit = {}) {
         viewModelScope.launch {
+            val deletes = deletedClips(command) { contact ->
+                engine.conversations.value.find { it.contact == contact }?.id
+            }
             when (val result = engine.submit(command)) {
-                is Admission.Accepted -> onAccepted(result.value)
+                is Admission.Accepted -> {
+                    deletes?.let { gone ->
+                        // Recordings that wait in the box of a deleted chat go with it.
+                        attachments.toMap().forEach { (id, items) ->
+                            if ("${id.value}/".startsWith(gone)) setAttachments(id, items.filter { it.voice == null })
+                        }
+                        onDeleted(gone)
+                    }
+                    onAccepted(result.value)
+                }
                 is Admission.Rejected -> report(result.error)
             }
         }
@@ -92,30 +181,49 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         }
     }
 
+    /** Calls [finished] once the engine has answered, whatever it said. */
+    fun submitThen(command: Command<Unit>, finished: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                val result = engine.submit(command)
+                if (result is Admission.Rejected) report(result.error)
+            } finally {
+                finished()
+            }
+        }
+    }
+
     /** Read marking is best effort; a refusal is not something the user can act on. */
-    fun markShown(conversation: ConversationId, shown: Set<MessageId>, token: ForegroundToken) {
-        viewModelScope.launch { engine.submit(Command.MarkShown(conversation, shown, token)) }
+    fun markShown(conversation: ConversationId, shown: Set<MessageId>, token: ForegroundToken, orders: Set<Long>) {
+        viewModelScope.launch { engine.submit(Command.MarkShown(conversation, shown, token, orders)) }
     }
 
     fun composer(id: ConversationId): Composer = composers.getOrPut(id) {
         val draft = engine.conversations.value.find { it.id == id }?.draft
-        Composer(draft?.text.orEmpty(), draft?.replyTo)
+            ?: engine.groups.value.find { it.conversation == id }?.draft
+        Composer(draft?.text.orEmpty(), draft?.replyTo, draft?.replySender)
     }
 
-    fun edit(id: ConversationId, text: String, replyTo: MessageId?) {
+    fun edit(id: ConversationId, text: String, replyTo: MessageId?, replySender: String? = null) {
         val composer = composer(id)
         composer.text = text
         composer.replyTo = replyTo
-        val draft = if (text.isEmpty() && replyTo == null) null else Draft(text, replyTo)
+        composer.replySender = replySender.takeIf { replyTo != null }
+        val draft = if (text.isEmpty() && replyTo == null) null else Draft(text, replyTo, composer.replySender)
         viewModelScope.launch { engine.submit(Command.SaveDraft(id, draft)) }
     }
 
-    fun send(id: ConversationId) {
+    /** [mobileData] records that the user agreed to send an attachment over mobile data. */
+    fun send(id: ConversationId, mobileData: Boolean = false) {
         val composer = composer(id)
-        if (composer.inFlight || composer.text.isBlank()) return
+        if (composer.inFlight) return
+        attachments[id]?.let { return sendWithAttachments(id, composer, it, mobileData) }
+        if (composer.text.isBlank()) return
         val action = composer.pending
-            ?.takeIf { it.text == composer.text && it.replyTo == composer.replyTo }
-            ?: SendText(UUID.randomUUID(), id, composer.text, composer.replyTo)
+            ?.takeIf {
+                it.text == composer.text && it.replyTo == composer.replyTo && it.replySender == composer.replySender
+            }
+            ?: SendText(UUID.randomUUID(), id, composer.text, composer.replyTo, composer.replySender)
         composer.pending = action
         composer.inFlight = true
         viewModelScope.launch {
@@ -125,11 +233,58 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                         composer.pending = null
                         // Keep whatever was typed while the send was in flight.
                         val rest = composer.text.removePrefix(action.text)
-                        val reply = composer.replyTo.takeIf { it != action.replyTo }
-                        edit(id, rest, reply)
+                        val reply = composer.replyTo
+                            .takeIf { it != action.replyTo || composer.replySender != action.replySender }
+                        edit(id, rest, reply, composer.replySender)
                     }
                     // The draft stays for correction or a later attempt.
                     is Admission.Rejected -> report(result.error)
+                }
+            } finally {
+                composer.inFlight = false
+            }
+        }
+    }
+
+    /**
+     * The text, if any, is its own message before the first file; the engine queues both or neither.
+     * What could not be queued stays in the message box.
+     */
+    private fun sendWithAttachments(
+        id: ConversationId, composer: Composer, items: List<PendingAttachment>, mobileData: Boolean,
+    ) {
+        if (items.any { !it.ready }) return
+        val text = composer.text
+        val replyTo = composer.replyTo
+        val replySender = composer.replySender
+        if (text.isBlank() && replyTo != null) {
+            message = "A photo or file alone cannot be a reply. Add some text, or cancel the reply."
+            return
+        }
+        var caption = text.takeIf { it.isNotBlank() }?.let { SendText(UUID.randomUUID(), id, it, replyTo, replySender) }
+        composer.inFlight = true
+        viewModelScope.launch {
+            try {
+                for (item in items) {
+                    // Taken out while the ones before it were queued.
+                    if (!isAttached(id, item.id)) continue
+                    val action = SendFile(
+                        item.id, id, item.name, item.mediaType, item.bytes ?: ByteArray(0), caption, item.source, mobileData,
+                    )
+                    when (val result = engine.sendFile(action)) {
+                        is Admission.Accepted -> {
+                            removeAttachment(id, item.id)
+                            if (caption != null) {
+                                edit(
+                                    id, composer.text.removePrefix(text),
+                                    composer.replyTo.takeIf { it != replyTo || composer.replySender != replySender },
+                                    composer.replySender,
+                                )
+                            }
+                            caption = null
+                        }
+                        is Admission.Rejected -> return@launch reportFile(result.error)
+                    }
                 }
             } finally {
                 composer.inFlight = false
@@ -147,40 +302,54 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
             }
         }
 
-    fun sendFile(file: ChosenFile) {
-        chosenFile = null
-        viewModelScope.launch {
-            val result = engine.sendFile(
-                SendFile(UUID.randomUUID(), file.conversation, file.name, file.mediaType, file.bytes),
-            )
-            if (result is Admission.Rejected) reportFile(result.error)
-        }
-    }
-
     private fun reportFile(error: ChatError) {
         message = fileErrorText(error.code) ?: errorText(error)
     }
 
+    fun createGroup(request: UUID, members: List<ContactId>, name: String?, finished: () -> Unit) {
+        viewModelScope.launch {
+            when (val result = engine.submit(Command.CreateGroup(request, members, name))) {
+                is Admission.Accepted -> replace(Screen.Group(result.value))
+                is Admission.Rejected -> message = groupErrorText(result.error)
+            }
+            finished()
+        }
+    }
+
     fun pairingState(id: SessionId) = pairings.getOrPut(id) { PairingUiState() }
 
+    /** True while an invitation is being made, which can take some seconds. */
+    var startingPairing by mutableStateOf(false)
+        private set
+
     fun startPairing(mode: PairingMode) {
+        if (startingPairing) return
+        startingPairing = true
         viewModelScope.launch {
-            // Only one invitation is left outstanding by this UI.
-            (openPairings + engine.pendingPairings.value).distinct().forEach { old ->
-                val view = (engine.pairing(old).first { it !is Load.Loading } as? Load.Data)?.value
-                if (view != null && outstandingInvitation(view) &&
-                    engine.submit(Command.CancelPairing(old)) is Admission.Accepted
-                ) {
-                    forget(old)
-                }
+            try {
+                makeInvitation(mode)
+            } finally {
+                startingPairing = false
             }
-            when (val result = engine.submit(Command.StartPairing(mode, null))) {
-                is Admission.Accepted -> {
-                    remember(result.value)
-                    navigate(Screen.Pairing(result.value))
-                }
-                is Admission.Rejected -> report(result.error)
+        }
+    }
+
+    private suspend fun makeInvitation(mode: PairingMode) {
+        // Only one invitation is left outstanding by this UI.
+        (openPairings + engine.pendingPairings.value).distinct().forEach { old ->
+            val view = (engine.pairing(old).first { it !is Load.Loading } as? Load.Data)?.value
+            if (view != null && outstandingInvitation(view) &&
+                engine.submit(Command.CancelPairing(old)) is Admission.Accepted
+            ) {
+                forget(old)
             }
+        }
+        when (val result = engine.submit(Command.StartPairing(mode))) {
+            is Admission.Accepted -> {
+                remember(result.value)
+                navigate(Screen.Pairing(result.value))
+            }
+            is Admission.Rejected -> report(result.error)
         }
     }
 
@@ -239,7 +408,16 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         }
     }
 
-    fun approve(view: PairingView, replace: ContactId? = null) {
+    /** Says so once, unless the screen that shows it is open. */
+    fun linksFixed(fixes: List<LinkFix>) {
+        for (fix in fixes) {
+            if (fix.result != LinkFixResult.Fixed || screen == Screen.FixLink(fix.contact)) continue
+            message = "Link fixed"
+            submit(Command.AcknowledgeLinkFix(fix.contact))
+        }
+    }
+
+    fun approve(view: PairingView, replace: ContactId? = null, replaceIncomplete: String? = null) {
         val state = pairingState(view.id)
         if (state.busy) return
         state.busy = true
@@ -249,6 +427,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
                     engine, viewModelScope, view, replace,
                     onResponse = { exported(state, it) },
                     onRouteResult = { if (it is Admission.Rejected) report(it.error) },
+                    replaceIncomplete = replaceIncomplete,
                 )
                 state.replacement = null
                 if (result is Admission.Rejected) {
@@ -278,6 +457,19 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         pairings.remove(id)
         forget(id)
         back()
+    }
+
+    /** Takes an ended pairing off the lists. */
+    fun drop(id: SessionId) {
+        pairings.remove(id)
+        forget(id)
+    }
+
+    /** After the time ran out: the side that invited makes a new invitation, the other scans one. */
+    fun startAgain(view: PairingView) {
+        finishPairing(view.id)
+        if (view.role == PairingRole.Initiator) startPairing(view.mode)
+        else if (screen != Screen.NewChat) navigate(Screen.NewChat)
     }
 
     fun closePairing(id: SessionId) {

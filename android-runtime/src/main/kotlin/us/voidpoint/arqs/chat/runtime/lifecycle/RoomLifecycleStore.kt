@@ -9,6 +9,7 @@ import us.voidpoint.arqs.chat.core.lifecycle.LifecycleContact
 import us.voidpoint.arqs.chat.core.lifecycle.LifecycleRoute
 import us.voidpoint.arqs.chat.core.lifecycle.LifecycleStore
 import us.voidpoint.arqs.chat.core.lifecycle.OwnName
+import us.voidpoint.arqs.chat.runtime.storage.RouteEntity
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.CleanupState
 import us.voidpoint.arqs.chat.runtime.storage.CleanupTaskEntity
@@ -28,8 +29,6 @@ private const val TARGET = "life."
 private const val GIVEN_UP = "routes-given-up"
 
 /** States in which the outbound workflow still acts on its own. */
-private val SCHEDULED = setOf(OutboxState.Pending, OutboxState.Waiting, OutboxState.Sending)
-
 /** [LifecycleStore] over the shared Room database. Calls block; keep them off the main thread. */
 class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     private val app get() = chat.installationDao()
@@ -69,7 +68,7 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     }
 
     override fun retireRoutes(contactId: String, nowMs: Long): List<String> {
-        val ids = ids("SELECT id FROM route WHERE contactId = ? AND status != 'Revoked' ORDER BY id", contactId)
+        val ids = ids("SELECT id FROM route WHERE contactId = ? AND status NOT IN ('Revoked', 'Unrevocable') ORDER BY id", contactId)
         for (id in ids) setRoute(id, RouteState.CleanupPending, nowMs)
         return ids
     }
@@ -84,11 +83,39 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         schedule(CleanupJob(CleanupKind.Link, row.contactId, routeId), nowMs)
     }
 
-    override fun routeRevoked(linkId: String, nowMs: Long): String? {
+    /**
+     * Saves a link that was verified but may not be used, as a retired route of the account that
+     * holds it, so that it is revoked with that account's credential. Call inside a transaction,
+     * for a link that has no route row.
+     */
+    fun condemnLink(contactId: String, serverId: Int, linkId: String, local: String, remote: String, nowMs: Long) {
+        val id = chat.newId()
+        transport.insertRoute(
+            RouteEntity(
+                id = id, linkId = linkId, contactId = contactId, serverId = serverId, localEndpoint = local,
+                remoteEndpoint = remote, status = RouteState.CleanupPending,
+                generation = transport.latestRouteGeneration(contactId)?.let { it + 1 } ?: 0L, activeKey = null,
+                createdAtMs = nowMs, updatedAtMs = nowMs, retiredAtMs = nowMs,
+            ),
+        )
+        schedule(CleanupJob(CleanupKind.Link, contactId, id), nowMs)
+    }
+
+    override fun routeMissing(linkId: String, nowMs: Long): String? =
+        moveCurrent(linkId, RouteState.Active, RouteState.Unavailable, nowMs)
+
+    override fun routeReturned(linkId: String, nowMs: Long): String? =
+        moveCurrent(linkId, RouteState.Unavailable, RouteState.Active, nowMs)?.also { contactId ->
+            app.contact(contactId)?.activeIdentityId?.let(outbox::releaseWaitingForLink)
+        }
+
+    /** Changes a route that is still the contact's current one, and nothing else about it. */
+    private fun moveCurrent(linkId: String, from: RouteState, to: RouteState, nowMs: Long): String? {
         val id = ids("SELECT id FROM route WHERE linkId = ? AND activeKey IS NOT NULL", linkId).firstOrNull()
             ?: return null
-        setRoute(id, RouteState.Revoked, nowMs)
-        return transport.route(id)?.contactId
+        val row = transport.route(id)?.takeIf { it.status == from } ?: return null
+        transport.updateRoute(row.copy(status = to, updatedAtMs = nowMs))
+        return row.contactId
     }
 
     override fun route(routeId: String): LifecycleRoute? = transport.route(routeId)?.let {
@@ -100,23 +127,12 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     }
 
     override fun haltMessages(recipient: String, reason: ErrorCode, nowMs: Long) {
-        val local = mutableMapOf<String, String>()
-        for (item in outbox.outboxFor(recipient, "Message")) {
-            // An accepted but unreceipted file is failed too.
-            val unreceiptedFile = item.payload?.firstOrNull() == 0.toByte() &&
-                item.state != OutboxState.Terminal && item.state != OutboxState.Failed
-            if (item.state !in SCHEDULED && !unreceiptedFile) continue
-            outbox.updateOutbox(
-                item.copy(
-                    state = OutboxState.Failed, nextAttemptAtMs = null, lastError = reason.name, updatedAtMs = nowMs,
-                ),
-            )
-            item.conversationId?.let { local[item.dedupeKey] = it }
-        }
+        val local = outbox.haltable(recipient)
+            .mapNotNull { key -> key.conversationId?.let { key.dedupeKey to it } }.toMap()
+        outbox.halt(recipient, reason.name, nowMs)
         for (conversationId in local.values.toSet()) {
-            val halted = messages.history(conversationId).filter {
-                it.direction == Direction.Outgoing && it.recipientIdentityId == recipient && it.messageId in local &&
-                    it.evidence != Evidence.PeerAccepted && it.evidence != Evidence.Read
+            val halted = messages.unconfirmedOutgoing(conversationId).filter {
+                it.recipientIdentityId == recipient && it.messageId in local
             }
             for (row in halted) {
                 messages.updateMessage(
@@ -129,8 +145,10 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         }
     }
 
-    override fun history(conversationId: String): List<HistoryEntry> = messages.history(conversationId).map {
-        HistoryEntry(it.recipientIdentityId, it.senderIdentityId, it.messageId, it.direction == Direction.Outgoing)
+    override fun history(conversationId: String): List<HistoryEntry> = messages.historyKeys(conversationId).map {
+        HistoryEntry(
+            it.recipientIdentityId, it.senderIdentityId, it.messageId, it.direction == Direction.Outgoing, it.localOrder,
+        )
     }
 
     override fun erase(conversationId: String, entry: HistoryEntry, nowMs: Long) {
@@ -144,11 +162,12 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
         messages.deleteMessage(entry.recipient, entry.sender, entry.messageId)
         // Its file is swept once this transaction has committed.
         chat.fileDao().delete(entry.recipient, entry.sender, entry.messageId)
+        chat.reactionDao().delete(conversationId, entry.sender, entry.messageId)
     }
 
     override fun refreshConversation(conversationId: String, clearDraft: Boolean, nowMs: Long) {
         val conversation = app.conversation(conversationId) ?: return
-        val rows = messages.history(conversationId)
+        val rows = messages.historyKeys(conversationId)
         app.updateConversation(
             conversation.copy(
                 draft = if (clearDraft) null else conversation.draft,
@@ -170,6 +189,11 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     }
 
     override fun activeServer(): ActiveServer? = transport.activeServer()?.let { ActiveServer(it.id, it.origin) }
+
+    override fun abandonLinks(serverId: Int, nowMs: Long) {
+        val ids = ids("SELECT id FROM route WHERE serverId = ? AND status != 'Revoked' ORDER BY id", serverId.toString())
+        for (id in ids) setRoute(id, RouteState.Unrevocable, nowMs)
+    }
 
     override fun retireServer(serverId: Int, nowMs: Long) {
         transport.server(serverId)?.let {
@@ -209,7 +233,9 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
 
     override fun jobs(): List<CleanupJob> = transport.dueCleanup(Long.MAX_VALUE, Int.MAX_VALUE).mapNotNull {
         if (!it.targetKind.startsWith(TARGET)) return@mapNotNull null
-        val kind = CleanupKind.valueOf(it.targetKind.removePrefix(TARGET))
+        val name = it.targetKind.removePrefix(TARGET)
+        // A kind of an earlier version has nothing left to do.
+        val kind = CleanupKind.entries.find { kind -> kind.name == name } ?: return@mapNotNull null
         val contactId = it.id.removePrefix(CleanupJob.storageId(kind, "", "").dropLast(1)).substringBefore(':')
         CleanupJob(
             kind, contactId, it.targetId, it.attemptCount, it.nextAttemptAtMs, it.lastError,
@@ -241,7 +267,6 @@ class RoomLifecycleStore(private val chat: ChatStore) : LifecycleStore {
     private fun type(kind: CleanupKind) = when (kind) {
         CleanupKind.Link -> CleanupType.RouteRetire
         CleanupKind.ServerSessions -> CleanupType.ServerRetire
-        CleanupKind.RepairWindow -> CleanupType.Other
         else -> CleanupType.ContactRemove
     }
 

@@ -13,16 +13,18 @@ object StorageLimits {
     const val MAX_QUARANTINE_BYTES: Int = 1024 * 1024
 
     /**
-     * Rows with this ID prefix hold ciphertext from paired but unpublished peers. They are bounded
+     * Rows with this ID prefix hold ciphertext from paired peers that cannot be accepted yet: the
+     * contact is unpublished or unverified, or its route is not usable. They are bounded
      * apart from the other quarantine rows, per relationship and in total, and generic expiry
      * queries skip them.
      */
     const val HELD_PREFIX: String = "held:"
-    const val MAX_HELD_ENTRIES: Int = 256
-    const val MAX_HELD_BYTES: Int = 8 * 1024 * 1024
-    const val MAX_HELD_ENTRIES_PER_RELATIONSHIP: Int = 32
+    const val MAX_HELD_ENTRIES: Int = 1024
+    const val MAX_HELD_BYTES: Int = 32 * 1024 * 1024
+    const val MAX_HELD_ENTRIES_PER_RELATIONSHIP: Int = 256
     /** At least the in-flight cap of files, at the default packet limit. */
-    val MAX_HELD_BYTES_PER_RELATIONSHIP: Int = FileLimits().heldBytesPerRelationship(1024L * 1024).toInt()
+    val MAX_HELD_BYTES_PER_RELATIONSHIP: Int =
+        FileLimits().heldBytesPerRelationship(8L * 1024 * 1024).toInt()
 }
 
 class QuarantineCapacityException(message: String) : IllegalStateException(message)
@@ -53,6 +55,9 @@ sealed interface MessageInsertion {
     data class Tombstoned(val tombstone: MessageTombstoneEntity) : MessageInsertion
 
     data class Conflict(val existing: MessageDedupEntity) : MessageInsertion
+
+    /** A group text waiting to be shown has this ID with other content. */
+    data object Reserved : MessageInsertion
 }
 
 class ChatStore(private val database: ChatDatabase) {
@@ -87,6 +92,10 @@ class ChatStore(private val database: ChatDatabase) {
     fun transportDao(): TransportDao = transport
 
     fun fileDao(): FileDao = database.fileDao()
+    fun transferDao() = database.transferDao()
+    fun groupDao(): GroupDao = database.groupDao()
+    fun linkFixDao(): LinkFixDao = database.linkFixDao()
+    fun reactionDao(): ReactionDao = database.reactionDao()
 
     fun pairingSessionDao(): PairingSessionDao = pairingSessions
 
@@ -100,11 +109,18 @@ class ChatStore(private val database: ChatDatabase) {
      * dedup: a deleted message is never resurrected. Same sender/recipient/ID with the same content
      * digest is a duplicate; a different digest is a conflict and never overwrites the original.
      */
+    /** True when a group text waiting to be shown already has this ID, with other content. */
+    fun heldForAnother(sender: String, messageId: String, digest: String): Boolean =
+        database.groupDao().event(sender, messageId)?.let { it.isText && it.digest != digest } == true
+
     fun insertMessageIfAbsent(
         recipientIdentityId: String,
         message: IncomingMessage,
     ): MessageInsertion {
         check(database.inTransaction()) { "Message admission requires the caller's transaction" }
+        if (message.direction == Direction.Incoming &&
+            heldForAnother(message.senderIdentityId, message.messageId, message.contentDigest)
+        ) return MessageInsertion.Reserved
         val tombstone = messages.tombstone(recipientIdentityId, message.senderIdentityId, message.messageId)
         if (tombstone != null) return MessageInsertion.Tombstoned(tombstone)
 

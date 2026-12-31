@@ -23,7 +23,7 @@ The [development resource allocation assessment](resource-allocation.md) records
 
 ### Route and custody policy
 
-Route-only repair starts from a pinned verified contact. A matched full fingerprint in a wrapper is a comparison, not an authentication result. Approve the exact reviewed offer and verify configured HTTPS origin, both endpoints, direction, matching link ID and current bidirectional status. Keep authenticated relationship unchanged. Use contact/route generations to reject stale asynchronous completion across cancel, block, disconnect or server switch. Persist local disable before network cleanup. Retry uncertain cleanup explicitly and preserve history ownership by original identity. Require independent review of the route-only offer before freeze.
+A lost link of a trusted contact is replaced by [Fix link](FIX_LINK_DESIGN.md), not by pairing. Persist local disable before network cleanup. Retry uncertain cleanup explicitly and preserve history ownership by original identity.
 
 Inbound uses the upstream mapping for uniform finalized ACK, durable bounded ciphertext custody for deferred items, and no ACK on transient without custody. Dispatch across all relevant contact candidates before disposition. Never derive successful peer delivery from ARQS acceptance. Enqueue delivery receipt with the acceptance transaction and keep read monotonic and foreground-driven. Quarantine carries only encrypted bytes and minimal bounded metadata, and reprocesses after pairing with expiry and idempotent cleanup.
 

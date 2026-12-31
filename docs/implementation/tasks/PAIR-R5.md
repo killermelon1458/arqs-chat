@@ -1,5 +1,7 @@
 # PAIR-R5 · Qualify authenticated route repair
 
+> **Historical.** This route repair was never switched on and was removed in 0.29.0. [Fix link](../FIX_LINK_DESIGN.md) replaces it.
+
 **Prerequisite** · PAIR-R12 and PAIR-R3 integrated (R5 needs published contacts, recovery and route generations); route-offer wire shape and shared seams reviewed. The wire-shape design and its review can start before R3 is accepted. Nothing from UI, INT or WIREUP is required.
 
 **Ownership** · PAIR route coordinator, pairing/session/artifact code and tests. Shared contract/schema changes require coordinator approval. Independent security reviewer must not implement the change being reviewed.

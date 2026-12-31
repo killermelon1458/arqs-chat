@@ -11,7 +11,10 @@ dependencyResolutionManagement {
         providers.gradleProperty("arqsMaven").orNull?.let { path ->
             exclusiveContent {
                 forRepository { maven { url = uri(path) } }
-                filter { includeGroup("us.voidpoint.arqs") }
+                filter {
+                    includeGroup("us.voidpoint.arqs")
+                    includeGroup("tacr")
+                }
             }
         }
         google()

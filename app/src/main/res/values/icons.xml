@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The backgrounds of the launcher icons. app/build.gradle.kts chooses the icon. -->
+    <color name="icon_plum">#39234F</color>
+    <color name="icon_forest">#123B32</color>
+</resources>

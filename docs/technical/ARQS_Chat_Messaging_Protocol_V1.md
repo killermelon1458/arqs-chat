@@ -1,5 +1,7 @@
 # ARQS Chat — Messaging Protocol V1
 
+> **Planning document from before the app existed.** Kept for its reasons and limits. The app has since gained groups, files, photos, video, audio and [Fix link](../implementation/FIX_LINK_DESIGN.md). What it does now is in the [README](../../README.md).
+
 **Date:** 2026-12-21  
 **Status:** Proposed interoperable Chat payload baseline; review/freeze before code, no execution authorization. This is an application protocol over the existing E2EE envelope, not a replacement cryptographic protocol. Product requirements are authoritative for behavior.
 

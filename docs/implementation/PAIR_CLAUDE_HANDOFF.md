@@ -1,5 +1,7 @@
 # PAIR implementation handoff
 
+> **Historical.** A working record of the first pairing implementation, kept for its reasons. The current rules are in the [pairing specification](../technical/ARQS_Chat_Pairing_and_Identity_Specification.md) and the open points in the [release blockers](PAIR_RELEASE_BLOCKERS.md).
+
 ## Current coordinator handoff (2026-12-24)
 
 The owner authorized **development acceptance** for `task/PAIR-instant` at `865572aa604af35ba65fc41a791228e71d62c054`, based on the independent Claude review and independently reproduced offline validation (223 tests, zero failures/errors/skips; debug APK built). The immediate PAIR-R12 corrections, shared contract/DAO seams and docs reconciliation were independently reviewed, passed the 226-test offline gate and were integrated into local `main` at `1d7fbd3574375613e43f222e63c3f8dd5f819cd6`. This is not final security acceptance. The complete review is [PAIR_INDEPENDENT_REVIEW_865572.md](PAIR_INDEPENDENT_REVIEW_865572.md); the current release gates are [PAIR_RELEASE_BLOCKERS.md](PAIR_RELEASE_BLOCKERS.md).

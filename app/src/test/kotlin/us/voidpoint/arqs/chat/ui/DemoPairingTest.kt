@@ -19,7 +19,7 @@ class DemoPairingTest {
     private suspend fun exchange(mode: PairingMode, invitationStage: PairingStage, pairedRoute: Route) {
         val inviter = DemoEngine()
         val responder = DemoEngine()
-        val invite = ok(inviter.submit(Command.StartPairing(mode, null)))
+        val invite = ok(inviter.submit(Command.StartPairing(mode)))
         assertEquals(invitationStage, inviter.view(invite).stage)
         val answer = ok(responder.importPairing(ok(inviter.exportPairing(invite)), PairingSource.Camera))
         assertEquals(PairingStage.Review, responder.view(answer).stage)
@@ -46,7 +46,7 @@ class DemoPairingTest {
         val engine = DemoEngine()
         val id = ok(
             engine.importPairing(
-                PairingBytes("FAKE-PAIRING-invitation-Combined-${UUID.randomUUID()}".toByteArray()), PairingSource.Paste,
+                PairingBytes((DemoEngine.PREFIX + DemoEngine.coded("invitation-Combined-${UUID.randomUUID()}")).toByteArray()), PairingSource.Paste,
             ),
         )
         engine.approve(id)

@@ -48,6 +48,104 @@ class PairingLinkLifecycleTest {
     }
 
     @Test
+    fun aRedemptionAnsweredWithAnotherContactsLinkDoesNotRemoveIt() {
+        val carol = TestParty(relay = relay)
+        try {
+            // Alice has a working link with Carol.
+            val first = alice.startRouted()
+            val accepted = carol.approve(carol.import(alice.export(first)), alice)
+            carol.routeResult(accepted).ok()
+            val completed = alice.approve(alice.import(carol.export(accepted)), carol)
+            alice.routeResult(completed).ok()
+            val carols = relay.links.single()
+
+            // Then the relay answers Alice's redemption of Bob's code with that link.
+            val invitation = bob.startRouted()
+            val response = alice.approve(alice.import(bob.export(invitation)), bob)
+            alice.transport!!.redeemOverride = carols
+            alice.routeResult(response).rejected()
+
+            assertEquals(listOf(carols), relay.links)
+            cleanup(response)
+            assertEquals(listOf(carols), relay.links)
+            assertEquals(0, alice.transport.revokeCalls)
+        } finally {
+            carol.close()
+        }
+    }
+
+    /** Bob redeems alice's waiting offer; the relay then answers alice's redemption of carol's code with it. */
+    private fun answeredWithAWaitingLink(carol: TestParty): Triple<PairingSession, PairingSession, PairingSession> {
+        val waiting = alice.startRouted()
+        val accepted = bob.approve(bob.import(alice.export(waiting)), alice)
+        bob.routeResult(accepted).ok()
+        val link = relay.links.single()
+        val invitation = carol.startRouted()
+        val response = alice.approve(alice.import(carol.export(invitation)), carol)
+        alice.transport!!.redeemOverride = link
+        return Triple(waiting, accepted, response)
+    }
+
+    @Test
+    fun aListThatLeavesOutAWaitingPairingsLinkDoesNotRemoveIt() {
+        val carol = TestParty(relay = relay)
+        try {
+            val (waiting, accepted, response) = answeredWithAWaitingLink(carol)
+            val theirs = relay.links.single()
+            alice.transport!!.omitted = setOf(theirs.id)
+
+            alice.routeResult(response).rejected()
+            cleanup(response)
+
+            assertEquals(listOf(theirs), relay.links)
+            assertEquals(0, alice.transport.revokeCalls)
+            assertEquals("left in place and disclosed", setOf(theirs.id.toString()), alice.session(response).retainedLinkIds)
+            // The pairing that was waiting for it still completes.
+            alice.transport.omitted = emptySet()
+            val completed = alice.approve(alice.import(bob.export(accepted)), bob)
+            assertEquals(Route.Active, alice.routeResult(completed).ok().route)
+            assertEquals(waiting.id, completed.id)
+        } finally {
+            carol.close()
+        }
+    }
+
+    @Test
+    fun aListThatShowsAWaitingPairingsLinkDoesNotRemoveIt() {
+        val carol = TestParty(relay = relay)
+        try {
+            val (_, _, response) = answeredWithAWaitingLink(carol)
+            val theirs = relay.links.single()
+            alice.routeResult(response).rejected()
+            cleanup(response)
+            assertEquals(listOf(theirs), relay.links)
+            assertEquals(0, alice.transport!!.revokeCalls)
+        } finally {
+            carol.close()
+        }
+    }
+
+    @Test
+    fun aResponseToOneInvitationCannotBeFiledUnderAnother() {
+        val mode = us.voidpoint.arqs.chat.contract.PairingMode.IdentityOnly
+        val first = alice.start(mode)
+        val second = alice.start(mode)
+        val reply = bob.export(bob.approve(bob.import(alice.export(second)), alice))
+        val exchange = { it: PairingSession -> alice.session(it).exchangeId.toString() }
+        val (prefix, body) = pairingText(reply).split(":", limit = 2)
+        val json = String(java.util.Base64.getUrlDecoder().decode(body))
+        val changed = json.replace(exchange(second), exchange(first))
+        org.junit.Assert.assertNotEquals("the test must change the reference", json, changed)
+        val relabelled = pairingBytes(
+            prefix + ":" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(changed.toByteArray()),
+        )
+
+        val result = alice.coordinator.importPairing(relabelled, us.voidpoint.arqs.chat.contract.PairingSource.Paste)
+
+        assertEquals(ErrorCode.PairingMismatch, result.rejected().code)
+    }
+
+    @Test
     fun cleanupWaitsWhileAnUnansweredOfferCouldOwnTheLink() {
         val first = alice.startRouted()
         val second = alice.startRouted()

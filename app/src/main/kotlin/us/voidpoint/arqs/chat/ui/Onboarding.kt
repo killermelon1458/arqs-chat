@@ -63,9 +63,18 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("ARQS Chat", style = MaterialTheme.typography.headlineMedium)
-        Text("Encrypted one-to-one chat with people you pair with yourself.")
+        Text(
+            "Private chats with people you add yourself: messages, photos, videos and files" +
+                (if (model.engine.groupsAvailable) ", and groups" else "") + ".",
+        )
+        Text(
+            "Everything you send is end-to-end encrypted, so only you and the people in the chat can read it. You need no " +
+                "phone number, e-mail address or password. To add someone, you scan a code on each other's phones.",
+        )
+        Heading("You")
         OutlinedTextField(
-            name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Display name (required)") }, singleLine = true,
+            name, { name = it }, Modifier.fillMaxWidth(), label = { Label("Your name (required)") }, singleLine = true,
+            supportingText = { Text("Your contacts see it. You can change it later.") },
         )
         picture?.let { (_, preview) ->
             val bitmap = remember(preview) { preview.asImageBitmap() }
@@ -73,13 +82,19 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         }
         WideOutlinedButton("Choose a picture (optional)", onClick = pick)
         Note("Your contacts can see this picture. Photo details such as location are removed before it is sent.")
-        OutlinedTextField(
-            server, { server = it }, Modifier.fillMaxWidth(), label = { Text("Server address") }, singleLine = true,
-            isError = origin == null,
-            supportingText = { Text(if (origin == null) "Enter an https:// address." else "Public test server by default.") },
+        Heading("Server")
+        Text(
+            "A server passes your messages on and keeps them until the other phone fetches them. It cannot read them. You " +
+                "and the people you chat with must use the same one.",
         )
+        OutlinedTextField(
+            server, { server = it }, Modifier.fillMaxWidth(), label = { Label("Server address") }, singleLine = true,
+            isError = origin == null,
+            supportingText = { Text(serverHint(origin)) },
+        )
+        ConnectionTest(origin)
         SetupDelivery(instant) { instant = it }
-        ConnectionNotice(model)
+        ConnectionNotice(model, details = true)
         installation.error?.let { Text(errorText(it), color = MaterialTheme.colorScheme.error) }
         if (installation.identity == IdentityStatus.TemporarilyUnavailable) {
             Text("Your existing identity is temporarily unavailable. Try again.", color = MaterialTheme.colorScheme.error)
@@ -90,6 +105,14 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         WideButton("Confirm setup", enabled = !busy && nameProblem(name) == null && origin != null, onClick = ::setUp)
         nameProblem(name)?.let { Note(it) }
     }
+}
+
+internal fun serverHint(origin: String?) = when (origin) {
+    null -> "Enter an address that starts with https://"
+    DEFAULT_SERVER ->
+        "This is the public test server run by the developer of ARQS Chat. Leave it as it is, unless someone gave you " +
+            "another address."
+    else -> "Everyone you want to chat with has to use this server too."
 }
 
 @Composable

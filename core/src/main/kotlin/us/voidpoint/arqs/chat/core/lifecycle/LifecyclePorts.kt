@@ -18,7 +18,10 @@ data class LifecycleContact(
 data class LifecycleRoute(val id: String, val linkId: String, val serverId: Int, val active: Boolean)
 
 /** A history row, keyed as storage keys it. */
-data class HistoryEntry(val recipient: String, val sender: String, val messageId: String, val outgoing: Boolean)
+/** [order] is the row's own key, which no peer can choose. */
+data class HistoryEntry(
+    val recipient: String, val sender: String, val messageId: String, val outgoing: Boolean, val order: Long = 0,
+)
 
 data class OwnName(val name: String?, val revision: Long)
 
@@ -43,12 +46,6 @@ enum class CleanupKind {
 
     /** The relay link of one retired route row. */
     Link,
-
-    /**
-     * Not cleanup: the time during which an offered route repair keeps the peer's early traffic.
-     * Due at its deadline, never shown, retried or counted as outstanding.
-     */
-    RepairWindow,
 }
 
 /** Durable work left after a local disable. Identified by [kind], [contactId] and [target]. */
@@ -121,8 +118,10 @@ interface LifecycleStore {
      */
     fun retireRoutes(contactId: String, nowMs: Long): List<String>
 
-    /** Retires the active route on [linkId] as revoked by the relay. Returns its contact. */
-    fun routeRevoked(linkId: String, nowMs: Long): String?
+    /** Marks the current route on [linkId] unavailable; its contact, or null if there was none. */
+    fun routeMissing(linkId: String, nowMs: Long): String?
+    /** Restores the current route on [linkId] if it was unavailable; its contact, or null. */
+    fun routeReturned(linkId: String, nowMs: Long): String?
 
     fun route(routeId: String): LifecycleRoute?
 
@@ -149,6 +148,9 @@ interface LifecycleStore {
     fun activeServer(): ActiveServer?
 
     /** Retires the server record, keeping it and its credential reference for cleanup. */
+    /** No link of this server's account can be revoked any more; none is tried again. */
+    fun abandonLinks(serverId: Int, nowMs: Long)
+
     fun retireServer(serverId: Int, nowMs: Long)
 
     /** Inserts the job, or makes an existing one due again with nothing given up yet. */

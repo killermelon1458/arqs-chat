@@ -53,6 +53,12 @@ data class PacketRoute(val from: UUID, val to: UUID) {
 fun interface InboundAcceptance {
     fun accept(envelope: ByteArray, route: PacketRoute): InboundDisposition
 
+    /**
+     * Optional work with no durable effect, such as decrypting, done for the next envelope while the
+     * one before it is being accepted. [accept] is then given the same array.
+     */
+    fun prepare(envelope: ByteArray) {}
+
     /** True once identity loss is recorded; nothing may then be polled or acknowledged. */
     fun identityLost(): Boolean = false
 }
@@ -87,6 +93,20 @@ object CarrierEnvelope {
     )
 
     /** The sealed envelope bytes, or null if the packet can never be a valid Chat carrier. */
+    private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+    /** Padded to whole quanta, with the bits the padding leaves unused all zero. Text already decoded. */
+    private fun canonical(body: String): Boolean {
+        if (body.length % 4 != 0) return false
+        val unused = when {
+            body.endsWith("==") -> 0x0F
+            body.endsWith("=") -> 0x03
+            else -> return true
+        }
+        val last = body[body.length - if (unused == 0x0F) 3 else 2]
+        return ALPHABET.indexOf(last) and unused == 0
+    }
+
     fun envelopeOf(packet: CarrierPacket, limits: InboundLimits): ByteArray? {
         if (packet.version != 1) return null
         if (REQUIRED_HEADERS.any { (key, value) -> packet.headers[key] != value }) return null
@@ -99,7 +119,7 @@ object CarrierEnvelope {
         }
         if (bytes.isEmpty() || bytes.size > limits.maxEnvelopeBytes) return null
         // The JDK decoder tolerates missing padding and stray trailing bits; require canonical text.
-        return bytes.takeIf { Base64.getEncoder().encodeToString(it) == body }
+        return bytes.takeIf { canonical(body) }
     }
 }
 

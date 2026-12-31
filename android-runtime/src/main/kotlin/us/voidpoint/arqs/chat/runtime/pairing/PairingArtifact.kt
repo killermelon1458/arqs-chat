@@ -46,11 +46,6 @@ sealed interface PairingArtifact {
     abstract val e2eeArtifact: String?
     abstract val route: RouteSection?
     abstract val displayName: String?
-    /**
-     * Route-only: the unpadded Base64URL E2EE envelope that carries the whole offer or response.
-     * Null for every other mode.
-     */
-    abstract val sealedEnvelope: String?
     data class Invitation(
         override val exchangeId: UUID,
         override val mode: PairingMode,
@@ -58,7 +53,6 @@ sealed interface PairingArtifact {
         /** Null only for route-only offers, which establish no trust. */
         override val e2eeArtifact: String?,
         override val route: RouteSection?,
-        override val sealedEnvelope: String? = null,
     ) : PairingArtifact
 
     data class Response(
@@ -68,7 +62,6 @@ sealed interface PairingArtifact {
         override val displayName: String?,
         override val e2eeArtifact: String?,
         override val route: RouteSection?,
-        override val sealedEnvelope: String? = null,
     ) : PairingArtifact
 }
 
@@ -106,7 +99,6 @@ class PairingArtifactCodec {
                     route.linkCode?.let { put("link_code", JsonPrimitive(it)) }
                 })
             }
-            artifact.sealedEnvelope?.let { put("sealed", JsonPrimitive(it)) }
         }
         val jsonText = obj.toString()
         require(jsonText.byteSize() <= PAIRING_WRAPPER_MAX_BYTES) {
@@ -185,26 +177,14 @@ class PairingArtifactCodec {
                 linkCode = routeObj.stringField("link_code"),
             )
         }
-        val sealedEnvelope = obj.stringField("sealed")
-        if (mode == PairingMode.RouteOnly &&
-            (sealedEnvelope == null || e2eeArtifact != null || route != null || displayName != null ||
-                (kind == "response") != (reference != null))
-        ) {
-            throw PairingArtifactException("Route-only artifacts carry only a sealed envelope")
-        }
-        if (mode != PairingMode.RouteOnly && sealedEnvelope != null) {
-            throw PairingArtifactException("sealed is only valid for route-only artifacts")
-        }
-
         return when (kind) {
             "invitation" -> PairingArtifact.Invitation(
                 exchangeId = exchangeId,
                 mode = mode,
                 displayName = displayName,
-                e2eeArtifact = e2eeArtifact ?: if (mode == PairingMode.RouteOnly) null
-                    else throw PairingArtifactException("Missing e2ee_artifact for invitation"),
+                e2eeArtifact = e2eeArtifact
+                    ?: throw PairingArtifactException("Missing e2ee_artifact for invitation"),
                 route = route,
-                sealedEnvelope = sealedEnvelope,
             )
             "response" -> PairingArtifact.Response(
                 exchangeId = exchangeId,
@@ -213,7 +193,6 @@ class PairingArtifactCodec {
                 displayName = displayName,
                 e2eeArtifact = e2eeArtifact,
                 route = route,
-                sealedEnvelope = sealedEnvelope,
             )
             else -> throw PairingArtifactException("Unknown kind: $kind")
         }
@@ -260,13 +239,11 @@ class PairingArtifactCodec {
     private fun pairingModeToString(mode: PairingMode): String = when (mode) {
         PairingMode.IdentityOnly -> "identity_only"
         PairingMode.Combined -> "combined"
-        PairingMode.RouteOnly -> "route_only"
     }
 
     private fun pairingModeFromString(value: String?): PairingMode = when (value) {
         "identity_only" -> PairingMode.IdentityOnly
         "combined" -> PairingMode.Combined
-        "route_only" -> PairingMode.RouteOnly
         else -> throw PairingArtifactException("Invalid pairing mode: $value")
     }
 

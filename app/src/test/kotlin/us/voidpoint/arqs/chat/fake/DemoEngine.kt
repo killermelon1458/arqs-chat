@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat.fake
 
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,14 +34,14 @@ class DemoEngine private constructor(private val base: ScenarioEngine) : ChatEng
         val responder = view.role == PairingRole.Responder
         if (responder && view.stage != PairingStage.Paired) return rejected(ErrorCode.VerificationRequired)
         val kind = if (responder) "response" else "invitation"
-        return Admission.Accepted(PairingBytes("$PREFIX$kind-${view.mode.name}-${id.value}".toByteArray()))
+        return Admission.Accepted(PairingBytes((PREFIX + coded("$kind-${view.mode.name}-${id.value}")).toByteArray()))
     }
 
     override suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId> {
         val text = input.copyBytes().toString(Charsets.UTF_8)
         if (!text.startsWith(PREFIX)) return rejected(ErrorCode.Invalid)
         imports[text]?.let { if (views[it]?.stage != PairingStage.Cancelled) return Admission.Accepted(it) }
-        val parts = text.removePrefix(PREFIX).split('-')
+        val parts = String(Base64.getUrlDecoder().decode(text.removePrefix(PREFIX))).split('-')
         val mode = PairingMode.entries.find { it.name == parts.getOrNull(1) } ?: return rejected(ErrorCode.Invalid)
         val view = if (parts[0] == "response") {
             val waiting = views.values.lastOrNull { it.mode == mode && outstandingInvitation(it) }
@@ -175,8 +176,10 @@ class DemoEngine private constructor(private val base: ScenarioEngine) : ChatEng
     private fun normalized(value: String?) =
         value.orEmpty().filterNot { it == ' ' || it == ':' || it == '-' }.lowercase()
 
-    private companion object {
-        const val PREFIX = "FAKE-PAIRING-"
+    companion object {
+        /** The form of real pairing data, so that codes can be made of it. */
+        const val PREFIX = "arqschat1:"
+        fun coded(text: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
         const val FINGERPRINT = "0000 1111 2222 3333 4444 5555 6666 7777"
 
         fun seed(): ScenarioEngine {

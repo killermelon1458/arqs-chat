@@ -1,6 +1,7 @@
 package us.voidpoint.arqs.chat.ui.logic
 
 import java.util.Locale
+import us.voidpoint.arqs.chat.contract.Cancelled
 import us.voidpoint.arqs.chat.contract.Attachment
 import us.voidpoint.arqs.chat.contract.Direction
 import us.voidpoint.arqs.chat.contract.ErrorCode
@@ -10,6 +11,10 @@ import us.voidpoint.arqs.chat.contract.FileLimitCause
 import us.voidpoint.arqs.chat.contract.FileRefusal
 import us.voidpoint.arqs.chat.contract.Message
 import us.voidpoint.arqs.chat.contract.SendStatus
+import us.voidpoint.arqs.chat.contract.TransferState
+import us.voidpoint.arqs.chat.contract.RecipientDelivery
+import us.voidpoint.arqs.chat.contract.TransferHold
+import us.voidpoint.arqs.chat.contract.TransferPhase
 
 fun formatSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
@@ -50,11 +55,15 @@ fun fileErrorText(code: ErrorCode): String? = when (code) {
     else -> null
 }
 
-/** PNG, JPEG or WebP, identified from the content and never from the name or declared type. */
+/** PNG, JPEG, WebP, GIF or HEIC, identified from the content and never from the name or declared type. */
 fun looksLikeImage(bytes: ByteArray): Boolean {
     fun matches(offset: Int, vararg values: Int) = bytes.size >= offset + values.size &&
         values.indices.all { bytes[offset + it] == values[it].toByte() }
-    return matches(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) || matches(0, 0xFF, 0xD8, 0xFF) ||
+    // HEIC and HEIF are ISO files told apart by their brand; a device that cannot decode one shows a file.
+    val heif = matches(4, 0x66, 0x74, 0x79, 0x70) && bytes.size >= 12 &&
+        String(bytes, 8, 4, Charsets.US_ASCII) in setOf("heic", "heix", "heim", "heis", "mif1", "msf1", "hevc", "avif")
+    val gif = matches(0, 0x47, 0x49, 0x46, 0x38)
+    return heif || gif || matches(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) || matches(0, 0xFF, 0xD8, 0xFF) ||
         (matches(0, 0x52, 0x49, 0x46, 0x46) && matches(8, 0x57, 0x45, 0x42, 0x50))
 }
 
@@ -64,10 +73,54 @@ const val MAX_IMAGE_PIXELS = 100_000_000L
 fun imageBoundsAllowed(width: Int, height: Int): Boolean =
     width in 1..MAX_IMAGE_SIDE && height in 1..MAX_IMAGE_SIDE && width.toLong() * height <= MAX_IMAGE_PIXELS
 
+/**
+ * Everything has been sent or has arrived, but the transfer is not finished: the receiver still
+ * checks the file, and the sender waits to be told that it did.
+ */
+fun endingText(sending: Boolean): String = if (sending) "Waiting for them to finish" else "Checking file"
+
 /** The line under a file, or null when nothing needs saying. */
 fun attachmentNote(message: Message): String? {
     val attachment: Attachment = message.attachment ?: return null
     val outgoing = message.direction == Direction.Outgoing
+    attachment.transfer?.let { transfer ->
+        if (outgoing && message.deliveries.isNotEmpty()) return groupFileText(transfer)
+        val percent = (transfer.fraction * 100).toInt()
+        return when (transfer.phase) {
+            TransferPhase.Offered -> when {
+                transfer.hold == TransferHold.WaitingForWifi ->
+                    if (outgoing) "Waiting for Wi-Fi: over your mobile data limit."
+                    else "Waiting for Wi-Fi. It downloads by itself."
+                transfer.hold == TransferHold.TheyWaitForWifi -> "The sender is waiting for Wi-Fi."
+                outgoing -> "Waiting for them to download it."
+                transfer.hold == TransferHold.Queued -> "Waiting for other downloads. It starts by itself."
+                else -> "Not downloaded yet."
+            }
+            TransferPhase.Active -> when (transfer.hold) {
+                null -> if (transfer.fraction >= 1f) endingText(outgoing) else
+                    if (outgoing) "Sending, $percent%." else "Receiving, $percent%."
+                TransferHold.Queued -> "Waiting for other downloads."
+                TransferHold.WaitingForWifi -> "Waiting for Wi-Fi: over your mobile data limit, $percent%. It goes on by itself, " +
+                    "though Android may delay it while the app is closed."
+                TransferHold.TheyWaitForWifi -> "The sender is waiting for Wi-Fi, $percent%."
+                TransferHold.ByYou -> "Paused, $percent%."
+                TransferHold.ByBoth -> "Paused by both of you, $percent%. Each of you has to resume."
+                TransferHold.ByThem -> "Paused by the other person, $percent%."
+                TransferHold.Stalled ->
+                    "Paused, $percent%. The other device keeps asking for the same parts." +
+                        transfer.retryAt?.let { " Trying again at ${timeText(it)}." }.orEmpty()
+                TransferHold.TheyStalled -> "Paused by the other device at its resend limit, $percent%. It tries again by itself."
+            }
+            TransferPhase.Done -> null
+            TransferPhase.Failed -> if (outgoing) "Not delivered." else "The download failed."
+            TransferPhase.Cancelled -> when (transfer.cancelled) {
+                Cancelled.ByYou -> if (outgoing) "Cancelled by you." else "You cancelled this download."
+                Cancelled.ByThem -> "Cancelled by the other person."
+                Cancelled.ByYouTooLate -> "You cancelled, but they already had the whole file."
+                null -> "Cancelled."
+            }
+        }
+    }
     return when (attachment.refusal) {
         FileRefusal.NoSpace ->
             if (outgoing) "The other device did not have enough space." else "Not saved: not enough free space."
@@ -92,18 +145,96 @@ fun sendingInProgress(message: Message): Boolean = message.attachment != null &&
     message.direction == Direction.Outgoing &&
     (message.sendStatus == SendStatus.Queued || message.sendStatus == SendStatus.Sending)
 
-/** Sending can be stopped until the file is delivered or has already stopped. */
-fun canCancelFile(message: Message): Boolean = message.attachment != null &&
-    message.direction == Direction.Outgoing && message.sendStatus != SendStatus.Failed &&
-    message.evidence != Evidence.PeerAccepted && message.evidence != Evidence.Read
+/**
+ * Either side can stop a transfer until it has ended. A file sent in one packet can only be stopped
+ * by its sender, until it is delivered.
+ */
+fun canCancelFile(message: Message): Boolean {
+    val attachment = message.attachment ?: return false
+    attachment.transfer?.let { return it.phase == TransferPhase.Offered || it.phase == TransferPhase.Active }
+    return message.direction == Direction.Outgoing && message.sendStatus != SendStatus.Failed &&
+        message.evidence != Evidence.PeerAccepted && message.evidence != Evidence.Read
+}
+
+fun cancelLabel(message: Message): String = when {
+    message.attachment?.transfer == null -> "Cancel sending"
+    message.direction == Direction.Incoming && message.attachment?.transfer?.phase == TransferPhase.Offered &&
+        message.attachment?.transfer?.hold.let { it == null || it == TransferHold.TheyWaitForWifi } -> "Decline"
+    else -> "Cancel"
+}
+
+/**
+ * A send that was cancelled or failed can be offered again, as a new transfer. In a group it goes to
+ * those who did not get it, once nothing of the first is under way any more.
+ */
+fun canSendAgain(message: Message): Boolean = message.direction == Direction.Outgoing &&
+    message.attachment?.transfer?.phase.let {
+        it == TransferPhase.Cancelled || it == TransferPhase.Failed ||
+            it == TransferPhase.Done && message.deliveries.any { one -> one.transfer?.phase == TransferPhase.Failed }
+    }
+
+private fun percent(transfer: TransferState) = (transfer.fraction * 100).toInt()
+
+/** The line in the bubble of an own file in a group; who has it is told below the bubble. */
+fun groupFileText(transfer: TransferState): String? = when (transfer.phase) {
+    TransferPhase.Offered -> if (transfer.hold == TransferHold.ByYou) "Paused." else "Waiting for the others to download it."
+    TransferPhase.Active -> when (transfer.hold) {
+        null, TransferHold.Queued -> "Sending, ${percent(transfer)}%."
+        TransferHold.WaitingForWifi -> "Waiting for Wi-Fi: over your mobile data limit, ${percent(transfer)}%. It goes on by itself."
+        TransferHold.ByYou, TransferHold.ByBoth -> "Paused, ${percent(transfer)}%."
+        else -> "Paused on the other side, ${percent(transfer)}%."
+    }
+    TransferPhase.Done -> null
+    TransferPhase.Failed -> "Not delivered."
+    TransferPhase.Cancelled -> if (transfer.cancelled == Cancelled.ByThem) "Declined." else "Cancelled by you."
+}
+
+/** How one member's copy stands, for Message info; null once it has arrived. */
+fun copyText(transfer: TransferState): String? = when (transfer.phase) {
+    TransferPhase.Offered -> when (transfer.hold) {
+        TransferHold.ByYou -> "Paused by you"
+        TransferHold.Queued -> "Waiting for its turn"
+        else -> "Not downloaded yet"
+    }
+    TransferPhase.Active -> when (transfer.hold) {
+        null, TransferHold.Queued -> "Sending, ${percent(transfer)}%"
+        TransferHold.WaitingForWifi -> "Waiting for Wi-Fi, ${percent(transfer)}%"
+        TransferHold.ByYou -> "Paused by you, ${percent(transfer)}%"
+        TransferHold.ByThem, TransferHold.ByBoth -> "Paused by them, ${percent(transfer)}%"
+        else -> "Paused at the resend limit, ${percent(transfer)}%. It tries again by itself"
+    }
+    TransferPhase.Done -> null
+    TransferPhase.Failed -> "Failed"
+    TransferPhase.Cancelled -> when (transfer.cancelled) {
+        Cancelled.ByThem -> "Declined"
+        Cancelled.ByYouTooLate -> "Cancelled, but they already had the whole file"
+        else -> "Cancelled by you"
+    }
+}
+
+fun canPauseFile(message: Message): Boolean = message.attachment?.transfer
+    ?.let { it.phase == TransferPhase.Active && it.hold != TransferHold.ByYou && it.hold != TransferHold.ByBoth } == true
+
+fun canResumeFile(message: Message): Boolean = message.attachment?.transfer
+    ?.let { it.hold == TransferHold.ByYou || it.hold == TransferHold.ByBoth || it.hold == TransferHold.Stalled } == true
 
 /** Cancelling cannot recall a file the server has already accepted; it may still arrive. */
 fun cancelFileAlreadyAcceptedNotice(message: Message): String? =
-    if (message.attachment != null && message.direction == Direction.Outgoing &&
-        message.evidence == Evidence.ServerAccepted)
+    if (message.attachment != null && message.attachment?.transfer == null &&
+        message.direction == Direction.Outgoing && message.evidence == Evidence.ServerAccepted)
         "The server already has this file, so it may still arrive."
     else null
 
 /** The attach button looks disabled but still handles taps: sending is allowed, but the peer cannot receive files yet. */
 fun attachDisabledButTappable(allowed: Boolean, acceptsFiles: Boolean): Boolean =
     allowed && !acceptsFiles
+
+enum class CopyAction { Pause, Resume, Cancel }
+
+/** What the sender can do about one member's copy, whatever the others do. */
+fun copyActions(one: RecipientDelivery): List<CopyAction> {
+    val transfer = one.transfer ?: return emptyList()
+    if (one.leftBeforeArrival || transfer.phase != TransferPhase.Offered && transfer.phase != TransferPhase.Active) return emptyList()
+    val paused = transfer.hold == TransferHold.ByYou || transfer.hold == TransferHold.ByBoth
+    return listOf(if (paused) CopyAction.Resume else CopyAction.Pause, CopyAction.Cancel)
+}

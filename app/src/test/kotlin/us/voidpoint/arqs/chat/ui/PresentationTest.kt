@@ -1,8 +1,5 @@
 package us.voidpoint.arqs.chat.ui
 
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.ui.graphics.luminance
 
 import java.time.Instant
 import java.time.ZoneOffset
@@ -35,27 +32,18 @@ class PresentationTest {
         assertEquals(2, labels.toSet().size)
     }
 
-    private fun contrast(a: Float, b: Float) = (maxOf(a, b) + .05f) / (minOf(a, b) + .05f)
-
-    @Test fun readBadgeStandsOutFromEveryThemeSurface() {
-        // Dynamic schemes keep light containers at tone 90 or above and dark ones at tone 30 or below.
-        val light = listOf(1f, .763f, lightColorScheme().surface.luminance(),
-            lightColorScheme().primaryContainer.luminance(), lightColorScheme().surfaceVariant.luminance())
-        val dark = listOf(0f, .0625f, darkColorScheme().surface.luminance())
-        for ((isDark, backgrounds) in listOf(false to light, true to dark)) {
-            val colors = readColors(isDark)
-            for (background in backgrounds) {
-                assertTrue(contrast(colors.badge.luminance(), background) >= 3f)
-            }
-            assertTrue(contrast(colors.badge.luminance(), colors.mark.luminance()) >= 4.5f)
-        }
-    }
-
     @Test fun sendGateFollowsRouteAndTrust() {
         assertTrue(sendGate(Trust.Verified, Route.Active, false).allowed)
-        Route.entries.filter { it != Route.Active }.forEach { assertFalse(sendGate(Trust.Verified, it, false).allowed) }
+        Route.entries.filter { it != Route.Active && it != Route.Unavailable }
+            .forEach { assertFalse(sendGate(Trust.Verified, it, false).allowed) }
+        val missing = sendGate(Trust.Verified, Route.Unavailable, false)
+        assertTrue("texts are queued", missing.allowed)
+        assertFalse("files and retries are not", missing.live)
         Trust.entries.filter { it != Trust.Verified }.forEach { assertFalse(sendGate(it, Route.Active, false).allowed) }
         assertEquals(RouteHelp.Unblock, sendGate(Trust.Verified, Route.Active, true).help)
+        Route.entries.filter { it != Route.Active }
+            .forEach { assertEquals(RouteHelp.FixLink, sendGate(Trust.Verified, it, false).help) }
+        assertEquals("without trust only a pairing helps", RouteHelp.ReviewTrust, sendGate(Trust.Revoked, Route.Missing, false).help)
         val open = sendGate(Trust.Verified, Route.Active, false)
         assertFalse(canSend(open, "  ", false))
         assertFalse(canSend(open, "hi", true))

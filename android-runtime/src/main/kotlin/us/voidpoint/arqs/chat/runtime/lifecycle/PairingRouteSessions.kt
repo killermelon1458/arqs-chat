@@ -1,6 +1,5 @@
 package us.voidpoint.arqs.chat.runtime.lifecycle
 
-import us.voidpoint.arqs.chat.contract.PairingMode
 import us.voidpoint.arqs.chat.core.lifecycle.RouteScope
 import us.voidpoint.arqs.chat.core.lifecycle.RouteSessions
 import us.voidpoint.arqs.chat.core.lifecycle.TrustRevoker
@@ -14,8 +13,7 @@ import us.voidpoint.arqs.e2ee.store.RelationshipState
 /**
  * [RouteSessions] over the public pairing API. An unreadable session row may belong to any scope,
  * so it keeps the work outstanding until it can be read or the user quarantines it; a quarantined
- * row cannot publish or route, and links it may own are left in place. Route-only repairs in the
- * scope are cancelled, which also releases any link their offer or redemption may have created.
+ * row cannot publish or route, and links it may own are left in place.
  *
  * [coordinatorFor] returns the coordinator whose relay client belongs to that origin, so that a
  * retired server's links are revoked with its own credential; a null origin means the current one.
@@ -28,8 +26,7 @@ class PairingRouteSessions(
         val recovery = coordinator.recoverPending()
         var done = recovery.unreadable.isEmpty()
         val covered = { it: PairingSession -> it.startedAtMs <= disabledAtMs && matches(it, scope) }
-        if (!coordinator.disableRepairs(covered)) done = false
-        for (session in recovery.routePending.filter { it.mode != PairingMode.RouteOnly && covered(it) }) {
+        for (session in recovery.routePending.filter { covered(it) }) {
             if (coordinator.keepIdentityOnly(session.id) !is PairingResult.Ok) done = false
         }
         return done

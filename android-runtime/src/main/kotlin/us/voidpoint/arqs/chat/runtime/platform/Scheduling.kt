@@ -20,6 +20,9 @@ interface WorkScheduler {
     fun ensurePeriodic()
     fun scheduleIn(delayMs: Long)
     fun cancel()
+
+    /** Asks to be run when a network that is not mobile data is there, or no longer asks. */
+    fun awaitWifi(wanted: Boolean) {}
 }
 
 /**
@@ -45,7 +48,18 @@ class AndroidWorkScheduler(context: Context) : WorkScheduler {
     }
 
     override fun cancel() {
-        for (id in listOf(PERIODIC, DUE, DUE_ALTERNATE)) jobs.cancel(id)
+        for (id in listOf(PERIODIC, DUE, DUE_ALTERNATE, WIFI)) jobs.cancel(id)
+    }
+
+    override fun awaitWifi(wanted: Boolean) {
+        // A running job ends by itself; cancelling it would stop what it is doing.
+        if (WIFI in running) return
+        if (!wanted) return jobs.cancel(WIFI)
+        if (jobs.getPendingJob(WIFI) != null) return
+        jobs.schedule(
+            builder(WIFI).setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                .setBackoffCriteria(WIFI_RETRY_MS, JobInfo.BACKOFF_POLICY_LINEAR).build(),
+        )
     }
 
     private fun builder(id: Int) = JobInfo.Builder(id, ComponentName(context, ChatSyncJobService::class.java))
@@ -56,6 +70,9 @@ class AndroidWorkScheduler(context: Context) : WorkScheduler {
         const val PERIODIC = 0x41520001
         const val DUE = 0x41520002
         const val DUE_ALTERNATE = 0x41520003
+        /** Waits for a download that may not go on over mobile data. */
+        const val WIFI = 0x41520004
+        const val WIFI_RETRY_MS = 60_000L
         const val PERIOD_MS = 15L * 60 * 1000
         internal val running: MutableSet<Int> = ConcurrentHashMap.newKeySet()
     }
@@ -67,6 +84,9 @@ class AndroidWorkScheduler(context: Context) : WorkScheduler {
  */
 interface ChatRuntimeOwner {
     fun chatRuntime(): ChatRuntime
+
+    /** Android cut short a download that had waited for Wi-Fi, while Wi-Fi was still there. */
+    fun downloadDelayed() {}
 }
 
 class ChatSyncJobService : JobService() {
@@ -82,6 +102,10 @@ class ChatSyncJobService : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         active.remove(params.jobId)?.cancel()
         AndroidWorkScheduler.running.remove(params.jobId)
+        if (params.jobId == AndroidWorkScheduler.WIFI) {
+            val owner = application as? ChatRuntimeOwner
+            if (owner != null && owner.chatRuntime().wifiDownloadDelayed()) owner.downloadDelayed()
+        }
         return true
     }
 
@@ -89,8 +113,9 @@ class ChatSyncJobService : JobService() {
         AndroidWorkScheduler.running.add(jobId)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val retry = try {
-                owner.chatRuntime().sync()
-                false
+                val runtime = owner.chatRuntime()
+                runtime.sync()
+                jobId == AndroidWorkScheduler.WIFI && runtime.wantsWifi()
             } catch (e: CancellationException) {
                 throw e // onStopJob has asked for a retry
             } catch (_: Exception) {

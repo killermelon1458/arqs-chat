@@ -47,6 +47,9 @@ import us.voidpoint.arqs.chat.runtime.outbound.RoomOutboundStore
 import us.voidpoint.arqs.chat.runtime.storage.Appearance
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
+import us.voidpoint.arqs.chat.runtime.storage.MessageEntity
+import us.voidpoint.arqs.chat.runtime.storage.Evidence
+import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.ConversationEntity
 import us.voidpoint.arqs.chat.runtime.storage.EnrollmentStatus
 import us.voidpoint.arqs.chat.runtime.storage.IdentityStatus
@@ -241,6 +244,38 @@ class RoomLifecycleTest {
         assertNotNull("other contact untouched", chat.transportDao().activeRoute(other.contact))
     }
 
+    /** Bytes this thread allocates while [block] runs; the measure is the JVM's own. */
+    private fun allocated(block: () -> Unit): Long {
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val read = Class.forName("com.sun.management.ThreadMXBean")
+            .getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType)
+        fun now() = read.invoke(bean, Thread.currentThread().id) as Long
+        val before = now()
+        block()
+        return now() - before
+    }
+
+    @Test fun listingAHistoryForDeletionDoesNotLoadItsTexts() {
+        val text = "x".repeat(100_000)
+        chat.inTransaction {
+            repeat(200) {
+                chat.messageDao().insertMessage(
+                    MessageEntity(
+                        messageId = UUID.randomUUID().toString(), conversationId = peer.conversation.toString(),
+                        recipientIdentityId = LOCAL, senderIdentityId = PEER, direction = Direction.Incoming,
+                        contentType = "text/plain", content = text, contentDigest = "d", replyToId = null,
+                        senderTimestampMs = 1, evidence = Evidence.PeerAccepted, sendStatus = null,
+                        retryable = false, failureReason = null, acceptedAtMs = 1, updatedAtMs = 1,
+                    ),
+                )
+            }
+        }
+        var listed = 0
+        val bytes = allocated { listed = RoomLifecycleStore(chat).history(peer.conversation.toString()).size }
+        assertEquals(200, listed)
+        assertTrue("allocated $bytes bytes", bytes < 8_000_000)
+    }
+
     @Test fun aJobStillCleaningUpNeverGivesUpRoutesStartedLater() = runBlocking {
         transports = { null }
         engine().disconnect(peer.contact).ok()
@@ -363,7 +398,7 @@ class RoomLifecycleTest {
                 message(peer, first)!!.copy(evidence = us.voidpoint.arqs.chat.runtime.storage.Evidence.PeerAccepted),
             )
         }
-        engine().deleteHistory(peer.conversation.toString(), first.toString()).ok()
+        engine().deleteHistory(peer.conversation.toString(), first.toString(), message(peer, first)!!.localOrder).ok()
         assertNull(message(peer, first))
         assertNull(item(peer, first).payload)
         assertNotNull(message(peer, second))
@@ -409,16 +444,32 @@ class RoomLifecycleTest {
         assertEquals(1, relay.submitted.size)
     }
 
-    @Test fun aLinkRevokedByThePeerMakesTheRouteUnavailableWithoutTouchingTrust() = runBlocking {
+    @Test fun aMissingLinkPausesItsRouteWithoutFailingAnythingOrTouchingTrust() = runBlocking {
         val id = send(peer)
-        assertTrue(engine().linkRevoked(peer.link.toString()))
-        assertEquals(RouteState.Revoked, route(peer.route).status)
-        assertNull(chat.transportDao().activeRoute(peer.contact))
+        assertTrue(engine().linkMissing(peer.link.toString()))
+        assertEquals(RouteState.Unavailable, route(peer.route).status)
+        assertNotNull(chat.transportDao().activeRoute(peer.contact))
         assertEquals(Trust.Verified, contact(peer).trust)
-        assertEquals(OutboxState.Failed, item(peer, id).state)
-        assertEquals(false, engine().linkRevoked(peer.link.toString()))
+        assertTrue(item(peer, id).state != OutboxState.Failed)
+        assertEquals(false, engine().linkMissing(peer.link.toString()))
+        outbound().drain()
+        assertTrue(relay.submitted.isEmpty())
         assertEquals(0, engine().runCleanup())
         assertTrue(relay.revoked.isEmpty())
+        assertTrue(engine().linkReturned(peer.link.toString()))
+        assertEquals(RouteState.Active, route(peer.route).status)
+    }
+
+    @Test fun aReturnedLinkRestoresNoRouteTheUserRetired() = runBlocking<Unit> {
+        assertTrue(engine().linkMissing(peer.link.toString()))
+        engine().disconnect(peer.contact).ok()
+        assertEquals(false, engine().linkReturned(peer.link.toString()))
+        assertNull(chat.transportDao().activeRoute(peer.contact))
+
+        assertTrue(engine().linkMissing(other.link.toString()))
+        engine().setBlocked(other.contact, true).ok()
+        assertEquals(false, engine().linkReturned(other.link.toString()))
+        assertNull(chat.transportDao().activeRoute(other.contact))
     }
 
     @Test fun nicknamesAreUniqueAndLocalOnly() {

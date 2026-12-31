@@ -2,26 +2,25 @@ package us.voidpoint.arqs.chat.runtime.transport
 
 import java.net.ConnectException
 import java.net.UnknownHostException
-import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import us.voidpoint.arqs.ARQSConnectionError
+import us.voidpoint.arqs.chat.contract.ConnectionProblem
+import us.voidpoint.arqs.chat.core.connect.causes
+import us.voidpoint.arqs.chat.core.connect.classifyConnectionFailure
+import us.voidpoint.arqs.chat.core.connect.deviceTlsVersions
+import us.voidpoint.arqs.chat.core.connect.failureDetails
 
 /** Why the server could not be talked to. Carries nothing about the request. */
-enum class ConnectionFault {
-    Unreachable,
+data class ConnectionFault(val problem: ConnectionProblem, val details: String? = null)
 
-    /** No secure connection could be made: protocol versions, ciphers or the certificate. */
-    Insecure,
-}
-
-private fun causes(error: Throwable) = generateSequence(error) { it.cause }.take(8)
+private val deviceHasTls13 by lazy { "TLSv1.3" in deviceTlsVersions() }
 
 /** Null when [error] is not a connection failure, so the server answered or nothing was tried. */
-internal fun connectionFault(error: Throwable): ConnectionFault? = when {
-    error !is ARQSConnectionError -> null
-    causes(error).any { it is SSLException } -> ConnectionFault.Insecure
-    else -> ConnectionFault.Unreachable
+internal fun connectionFault(error: Throwable, tls13: Boolean = deviceHasTls13): ConnectionFault? {
+    if (error !is ARQSConnectionError) return null
+    val problem = classifyConnectionFailure(error, tls13)
+    return ConnectionFault(problem, if (problem == ConnectionProblem.Insecure) failureDetails(error) else null)
 }
 
 /** True only for failures that happen before any request byte is sent. */

@@ -1,5 +1,7 @@
 # PAIR integration assignments from independent review
 
+> **Historical.** A working record of the first pairing implementation, kept for its reasons. The current rules are in the [pairing specification](../technical/ARQS_Chat_Pairing_and_Identity_Specification.md) and the open points in the [release blockers](PAIR_RELEASE_BLOCKERS.md).
+
 These are required application and package responsibilities from the independent review of PAIR commit `865572aa604af35ba65fc41a791228e71d62c054`. Update each task's acceptance criteria before that package starts. PAIR development acceptance does not satisfy final security acceptance.
 
 | Review item | Owning package(s) | Required behavior and acceptance |

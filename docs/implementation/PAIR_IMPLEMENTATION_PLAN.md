@@ -1,5 +1,7 @@
 # PAIR implementation plan
 
+> **Historical.** A working record of the first pairing implementation, kept for its reasons. The current rules are in the [pairing specification](../technical/ARQS_Chat_Pairing_and_Identity_Specification.md) and the open points in the [release blockers](PAIR_RELEASE_BLOCKERS.md).
+
 Status: proposed implementation sequence; not implemented or validated.
 Baseline: eba34043b8a02ee88e1857104b02c177f9941630.
 Branch: task/PAIR-instant.

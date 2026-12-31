@@ -14,7 +14,11 @@ import java.util.UUID
 internal class FakeRelay {
     val links = mutableListOf<RouteLink>()
     private val codes = mutableMapOf<String, UUID>()
+    private val made = mutableSetOf<String>()
     private var issued = 0
+
+    /** Every code that was not used runs out. */
+    fun expireCodes() = codes.clear()
 
     /** Lifetime of an issued code, the server's default. */
     var codeExpiresAt: () -> Long? = { System.currentTimeMillis() / 1000 + 600 }
@@ -31,24 +35,27 @@ internal class FakeRelay {
         var redeemOverride: RouteLink? = null
         var onRedeem: () -> Unit = {}
         var onList: () -> Unit = {}
+        /** Links the next listings leave out although they exist. */
+        var omitted: Set<UUID> = emptySet()
 
         override suspend fun requestLink(endpoint: UUID): TransportResult<LinkOffer> {
             requestFailure?.let { return TransportResult.Failed(it) }
             val code = "CODE${++issued}"
             codes[code] = endpoint
+            made += code
             return TransportResult.Ok(LinkOffer(code, codeExpiresAt()))
         }
 
         override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
             redeemCalls++
             onRedeem()
-            redeemOverride?.let { links += it; return TransportResult.Ok(it) }
+            redeemOverride?.let { if (it !in links) links += it; return TransportResult.Ok(it) }
             redeemFailure?.let {
                 if (redeemCommits) link(code, endpoint)
                 return TransportResult.Failed(it)
             }
             return link(code, endpoint)?.let { TransportResult.Ok(it) }
-                ?: TransportResult.Failed(TransportFailure.Conflict)
+                ?: TransportResult.Failed(if (code in made) TransportFailure.Conflict else TransportFailure.NotFound)
         }
 
         private fun link(code: String, endpoint: UUID): RouteLink? {
@@ -62,7 +69,7 @@ internal class FakeRelay {
         override suspend fun listLinks(): TransportResult<List<RouteLink>> {
             onList()
             listFailure?.let { return TransportResult.Failed(it) }
-            return TransportResult.Ok(links.filter { it.from == endpoint || it.to == endpoint })
+            return TransportResult.Ok(links.filter { (it.from == endpoint || it.to == endpoint) && it.id !in omitted })
         }
 
         override suspend fun revokeLink(id: UUID): TransportResult<Unit> {

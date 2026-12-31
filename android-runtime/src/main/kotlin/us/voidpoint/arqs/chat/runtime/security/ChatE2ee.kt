@@ -80,6 +80,11 @@ class ChatE2ee(
 
     fun listInvitations() = engine().listInvitations()
 
+    /** The user says the clock is right again. Invitations still pending are retired. */
+    fun acknowledgeClockCorrection() {
+        engine().acknowledgeClockCorrection()
+    }
+
     /** Read-only strict inspection of an `e2ee1:` artifact; never establishes trust or mutates state. */
     fun inspectArtifact(text: String): us.voidpoint.arqs.e2ee.InspectedArtifact = engine().inspect(text)
 
@@ -108,7 +113,27 @@ class ChatE2ee(
     fun seal(relationshipId: RelationshipId, payload: ByteArray): SealedMessage = engine().seal(relationshipId, payload)
 
     /** Authenticates an envelope; returns VERIFIED or a classified non-acceptance. Never mutates replay. */
-    fun open(envelope: ByteArray): OpenResult = engine().open(envelope)
+    fun open(envelope: ByteArray): OpenResult =
+        synchronized(opened) { opened[envelope] } ?: engine().open(envelope)
+
+    /**
+     * Opens [envelope] once for the callers that follow with the same array, until [forget]. Only a
+     * verified result is kept; [acceptVerified] still re-checks the relationship and replay record.
+     */
+    fun openAhead(envelope: ByteArray) {
+        val result = open(envelope)
+        if (result.status != OpenResult.Status.VERIFIED) return
+        synchronized(opened) {
+            if (opened.size >= OPENED_AHEAD) opened.clear()
+            opened[envelope] = result
+        }
+    }
+
+    fun forget(envelope: ByteArray) {
+        synchronized(opened) { opened.remove(envelope) }
+    }
+
+    private val opened = java.util.IdentityHashMap<ByteArray, OpenResult>()
 
     /**
      * Transactional replay/acceptance: inside one store transaction re-checks the relationship,
@@ -120,4 +145,8 @@ class ChatE2ee(
 
     /** Bounded custody for PAIRING_DEFERRED envelopes bound to this engine's store. */
     fun deferredEnvelopes(): DeferredEnvelopes = engine().deferredEnvelopes()
+
+    private companion object {
+        const val OPENED_AHEAD = 4
+    }
 }

@@ -124,6 +124,7 @@ class PairingQualificationTest {
             val done = unenrolled.approve(unenrolled.import(bob.export(paired)), bob)
             val existing = RouteLink(UUID.randomUUID(), alice.transport!!.endpoint, bob.transport!!.endpoint, true)
             relay.links += existing
+            unenrolled.useAccount(client = alice.transport.endpoint)
             val coordinator = PairingCoordinator(
                 unenrolled.chatStore, unenrolled.e2ee, unenrolled.protector, unenrolled.clock, TEST_ORIGIN,
                 PairingRouteCoordinator(alice.transport, alice.transport.endpoint, TEST_ORIGIN),
@@ -133,14 +134,6 @@ class PairingQualificationTest {
             assertFalse(routed.linkOwned)
             assertNotNull(routed.linkId)
             assertEquals(PairingStage.Paired, routed.stage)
-        }
-    }
-
-    @Test
-    fun unknownContactCannotBeRepaired() {
-        TestParty(relay = relay, routeOnly = true).use { carol ->
-            val result = carol.coordinator.startPairing(PairingMode.RouteOnly, UUID.randomUUID().toString())
-            assertEquals(ErrorCode.Invalid, result.rejected().code)
         }
     }
 }

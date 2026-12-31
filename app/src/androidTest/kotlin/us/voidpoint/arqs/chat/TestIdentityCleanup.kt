@@ -29,7 +29,7 @@ class TestIdentityCleanup {
         val context = instrumentation.targetContext
         val vault = CredentialVault(
             context.getSharedPreferences("arqs-chat-credentials", Context.MODE_PRIVATE),
-            AndroidCredentialKey::obtain,
+            AndroidCredentialKey::find, AndroidCredentialKey::obtain,
         )
         val servers = mutableListOf<Triple<String, String, String?>>()
         SQLiteDatabase.openDatabase(

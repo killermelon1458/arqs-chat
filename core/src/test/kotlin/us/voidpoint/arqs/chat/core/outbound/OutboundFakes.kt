@@ -16,6 +16,7 @@ import us.voidpoint.arqs.chat.core.ports.SubmissionReceipt
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
+import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
 
 internal const val PEER = "peer"
@@ -82,6 +83,18 @@ internal class MemoryStore : OutboundStore {
         inside { items.values.find { it.recipient == recipient && it.kind == kind && it.key == key } }
     override fun items(recipient: String, kind: OutboundKind) =
         inside { items.values.filter { it.recipient == recipient && it.kind == kind } }
+    override fun resendable(
+        recipient: String, relationshipId: String, maxRepeats: Int, repeatedBefore: Long, limit: Int,
+    ): List<String> = inside {
+        items.values.filter {
+            it.recipient == recipient && it.relationshipId == relationshipId &&
+                it.state in setOf(OutboundState.Sent, OutboundState.ConfirmationUnknown) &&
+                (it.kind == OutboundKind.Message ||
+                    it.kind == OutboundKind.Control && it.key.startsWith(GROUP_EVENT_KEY)) &&
+                it.postExpiryCount < maxRepeats &&
+                (it.lastPostExpiryAtMs == null || it.lastPostExpiryAtMs!! <= repeatedBefore)
+        }.sortedBy { it.createdAtMs }.take(limit).map { it.id }
+    }
     override fun insertItem(item: OutboundItem) = inside {
         check(!failItemInsert) { "injected storage failure" }
         check(itemByKey(item.recipient, item.kind, item.key) == null)
@@ -92,6 +105,13 @@ internal class MemoryStore : OutboundStore {
         val states = setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending)
         items.values.filter { it.state in states && (it.nextAttemptAtMs ?: 0) <= nowMs }
             .sortedBy { it.nextAttemptAtMs ?: it.createdAtMs }.take(limit).map { it.id }
+    }
+    override fun earlierText(item: OutboundItem) = inside {
+        items.values.toList().takeWhile { it.id != item.id }.firstOrNull {
+            it.recipient == item.recipient && it.kind == OutboundKind.Message && it.payload?.let(::isFileFrame) == false &&
+                it.state in setOf(OutboundState.Pending, OutboundState.Waiting, OutboundState.Sending) &&
+                it.lastError != "internal-error"
+        }?.id
     }
     override fun postpone(itemId: String, nowMs: Long, untilMs: Long) = inside {
         val row = items[itemId]
@@ -131,13 +151,14 @@ internal class ScriptedTransport(private val now: () -> Long) : TransportPort {
     val submitted = mutableListOf<CarrierPacket>()
     var failure: TransportFailure? = null
     var retryAfter: Long? = null
+    var neverSent = false
     var reportExpiry = true
     var beforeReturn: suspend () -> Unit = {}
 
     override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
         submitted += packet
         beforeReturn()
-        return failure?.let { TransportResult.Failed(it, retryAfter) } ?: TransportResult.Ok(
+        return failure?.let { TransportResult.Failed(it, retryAfter, neverSent) } ?: TransportResult.Ok(
             SubmissionReceipt(
                 Submission.Accepted,
                 if (reportExpiry) Instant.ofEpochMilli(now() + packet.ttlSeconds!! * 1_000L) else null,

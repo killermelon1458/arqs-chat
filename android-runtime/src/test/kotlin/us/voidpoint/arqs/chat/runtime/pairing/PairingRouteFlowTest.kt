@@ -54,11 +54,6 @@ class PairingRouteFlowTest {
             muted = false, pairingState = PairingState.Paired, createdAtMs = 1, updatedAtMs = updatedAt,
             retiredAtMs = null,
         ))
-        party.chatStore.transportDao().insertServer(ServerEntity(
-            origin = TEST_ORIGIN, enrollmentMode = ServerEnrollmentMode.Public, enrollmentState = ServerState.Active,
-            credentialRef = "ref", nodeEndpoint = null, defaultEndpoint = null, activeKey = TEST_ORIGIN,
-            createdAtMs = 1, updatedAtMs = 1, retiredAtMs = null,
-        ))
     }
 
     private fun activeRoute(party: TestParty) = party.chatStore.transportDao().activeRoute("contact")

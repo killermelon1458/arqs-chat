@@ -1,8 +1,10 @@
 package us.voidpoint.arqs.chat.core.outbound
 
+import us.voidpoint.arqs.chat.contract.ErrorCode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -200,6 +202,96 @@ class OutboundEvidenceTest {
         assertNull(h.item(sent).payload)
     }
 
+    @Test fun aChangedNetworkSendsAWaitingTextAtOnce() {
+        h.transport.failure = TransportFailure.Temporary
+        val id = h.send()
+        repeat(3) { drain(); h.now += 40 * SECOND }
+        drain()
+        val before = h.transport.submitted.size
+        h.transport.failure = null
+
+        h.engine.retryNow()
+        drain()
+
+        assertEquals(before + 1, h.transport.submitted.size)
+    }
+
+    /** What the owner saw: the first of several texts written offline came last. */
+    @Test fun afterTheNetworkReturnsAnUncertainTextGoesWithinSecondsAndInOrder() {
+        h.transport.failure = TransportFailure.Uncertain
+        val first = h.send("1")
+        drain()
+        h.now += SECOND
+        h.transport.failure = null
+        val second = h.send("4")
+        h.engine.retryNow()
+        drain()
+        assertEquals("the later one waits for the earlier", 1, h.transport.submitted.size)
+
+        h.now += 5 * SECOND
+        drain()
+        assertEquals(3, h.transport.submitted.size)
+        assertEquals(SendStatus.Settled, h.message(first).status)
+        assertEquals(SendStatus.Settled, h.message(second).status)
+        assertEquals("the same packet again", h.transport.submitted[0].id, h.transport.submitted[1].id)
+        assertNotEquals(h.transport.submitted[1].id, h.transport.submitted[2].id)
+    }
+
+    @Test fun aLaterTextDoesNotOvertakeOneWaitingOutARetry() {
+        h.transport.failure = TransportFailure.Uncertain
+        repeat(2) { if (it == 0) h.send("1"); drain(); h.now += 40 * SECOND }
+        val packet = h.transport.submitted.last().id
+        val waiting = h.transport.submitted.size
+        h.transport.failure = null
+        val second = h.send("2")
+        // No change of network is reported: the later text itself brings the earlier one forward.
+        drain()
+        assertEquals(waiting + 2, h.transport.submitted.size)
+        assertEquals(packet, h.transport.submitted[waiting].id)
+        assertEquals(SendStatus.Settled, h.message(second).status)
+    }
+
+    @Test fun repeatingALaterTextByHandSendsTheEarlierOneFirst() = runBlocking {
+        h.transport.failure = TransportFailure.Temporary
+        val first = h.send("1")
+        val second = h.send("2")
+        drain()
+        assertEquals("shown as waiting", SendStatus.Waiting, h.message(second).status)
+        h.transport.failure = null
+        h.now += 10 * SECOND
+        h.engine.retry(h.conversation, java.util.UUID.fromString(h.item(second).key))
+        val sent = h.transport.submitted.drop(1).map { packet ->
+            h.store.items.getValue(h.store.packets.values.last { it.packetId == packet.id }.itemId).key
+        }
+        assertEquals(listOf(first, second).map { h.item(it).key }, sent)
+    }
+
+    @Test fun waitingBehindAnEarlierTextSpendsNoneOfItsRetries() {
+        h.transport.failure = TransportFailure.Uncertain
+        val first = h.send("1")
+        h.send("2")
+        drain()
+        repeat(20) { h.now += MINUTE; h.send("more $it"); drain() }
+        assertTrue(h.item(first).state != OutboundState.ConfirmationUnknown)
+        h.transport.failure = null
+        h.engine.retryNow()
+        repeat(3) { h.now += 5 * SECOND; drain() }
+        assertEquals(22, h.store.items.values.count { it.state == OutboundState.Sent })
+        val order = h.transport.submitted.map { it.id }.asReversed().distinct().asReversed().takeLast(22)
+        assertEquals(h.store.items.keys.map { id -> h.store.packets.values.last { it.itemId == id }.packetId }, order)
+    }
+
+    @Test fun aReadReceiptTurnedOffWhileBeingSealedIsNotSent() {
+        h.receipt(read = true)
+        h.beforeSeal = {
+            h.store.items.values.toList().forEach {
+                h.store.items = h.store.items + (it.id to it.copy(state = OutboundState.Terminal, terminalReason = "disabled"))
+            }
+        }
+        drain()
+        assertTrue(h.transport.submitted.isEmpty())
+    }
+
     @Test fun abandonmentIsExplicitFinalAndKeepsHistory() {
         h.transport.failure = TransportFailure.Temporary
         val id = h.send()
@@ -322,6 +414,21 @@ class OutboundEvidenceTest {
         h.engine.drain()
         assertEquals(3, h.transport.submitted.size)
         assertNotNull(h.store.items.values.single { it.key == "2" }.payload)
+    }
+
+    /** Found on devices: after removing and pairing again, name and features never arrived. */
+    @Test fun aProfileFollowsItsRecipientToANewConversation() = runBlocking {
+        h.engine.queueProfile(h.conversation, 1, "A")
+        h.engine.drain()
+        val again = java.util.UUID.randomUUID()
+        val path = h.path.copy(relationshipId = "rel-2", routeId = "route-2", generation = 2)
+        h.store.paths[h.conversation] = PathResult.Unavailable(ErrorCode.RouteUnavailable, true)
+        h.store.paths[again] = PathResult.Ready(path)
+
+        assertTrue(h.engine.queueProfile(again, 1, "A") is Admission.Accepted)
+        h.engine.drain()
+
+        assertEquals(2, h.transport.submitted.size)
     }
 
     @Test fun failedProfileIsRearmedOnlyByANewRouteOrRevision() = runBlocking {

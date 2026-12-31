@@ -16,18 +16,10 @@ import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 import java.util.Base64
 import java.util.UUID
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
 
 class InboundDispatcherTest {
 
-    /** The fake transport never suspends, so the coroutine completes on the calling thread. */
-    private fun <T> await(block: suspend () -> T): T {
-        var result: Result<T>? = null
-        block.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
-        return result!!.getOrThrow()
-    }
+    private fun <T> await(block: suspend () -> T): T = kotlinx.coroutines.runBlocking { block() }
 
     private class FakeTransport(var deliveries: List<Delivery> = emptyList()) : TransportPort {
         val acked = mutableListOf<UUID>()
@@ -36,11 +28,18 @@ class InboundDispatcherTest {
         var polls = 0
         var lastLimit = 0
         var largestLimit = Int.MAX_VALUE
+        /** A delivery the client library cannot decode; any response holding it fails whole. */
+        var unreadable: UUID? = null
 
         override suspend fun poll(waitSeconds: Int, limit: Int): TransportResult<List<Delivery>> {
             polls++
             lastLimit = limit
             if (limit > largestLimit) return TransportResult.Failed(TransportFailure.Oversize)
+            unreadable?.let { bad ->
+                val waiting = deliveries.filterNot { it.id in acked }
+                return if (waiting.take(limit).any { it.id == bad }) TransportResult.Failed(TransportFailure.Invalid)
+                else TransportResult.Ok(waiting.take(limit))
+            }
             return pollFailure?.let { TransportResult.Failed(it) } ?: TransportResult.Ok(deliveries)
         }
 
@@ -274,6 +273,31 @@ class InboundDispatcherTest {
         exhausted = false
         assertEquals(listOf(8), limits(dispatcher, transport, 1))
         assertEquals(8, transport.acked.size)
+    }
+
+    @Test
+    fun whatIsBeforeAnUnreadableDeliveryStillArrives() {
+        val transport = FakeTransport(List(16) { delivery() })
+        transport.unreadable = transport.deliveries[5].id
+        val dispatcher = InboundDispatcher(transport, release)
+
+        val reports = List(12) { await { dispatcher.pollOnce(0) } }
+
+        assertEquals(transport.deliveries.take(5).map { it.id }, transport.acked)
+        // The unreadable one is never acknowledged, and is reported as stuck rather than as success.
+        assertEquals(PollReport.PollFailed(TransportFailure.Invalid, null, stuck = true), reports.last())
+    }
+
+    @Test
+    fun onlyARepeatedFailureToReadOneDeliveryIsCalledStuck() {
+        val transport = FakeTransport(listOf(delivery()))
+        val dispatcher = InboundDispatcher(transport, release, InboundLimits(initialBatch = 1))
+        fun stuck() = (await { dispatcher.pollOnce(0) } as PollReport.PollFailed).stuck
+
+        transport.unreadable = transport.deliveries[0].id
+        assertEquals(listOf(false, false, true), List(3) { stuck() })
+        transport.unreadable = null
+        assertTrue(await { dispatcher.pollOnce(0) } is PollReport.Processed)
     }
 
     @Test

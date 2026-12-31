@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android fills the screen with while the app starts: the backgrounds of Theme.kt. -->
+<resources>
+    <bool name="start_light">true</bool>
+    <color name="start_plum_light">#FFF8FF</color>
+    <color name="start_plum_dark">#1A1024</color>
+    <color name="start_plum">@color/start_plum_light</color>
+    <color name="start_forest_light">#F1FFF7</color>
+    <color name="start_forest_dark">#081B17</color>
+    <color name="start_forest">@color/start_forest_light</color>
+    <color name="start_blue_light">#F7FBFF</color>
+    <color name="start_blue_dark">#0A1724</color>
+    <color name="start_blue">@color/start_blue_light</color>
+    <color name="start_amber_light">#FFFAF2</color>
+    <color name="start_amber_dark">#211405</color>
+    <color name="start_amber">@color/start_amber_light</color>
+    <color name="start_phone_light">#F1FFF7</color>
+    <color name="start_phone_dark">#081B17</color>
+    <color name="start_phone">@color/start_phone_light</color>
+
+    <style name="Start" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowLightStatusBar">@bool/start_light</item>
+    </style>
+    <style name="Start.Plum">
+        <item name="android:windowBackground">@color/start_plum</item>
+    </style>
+    <style name="Start.Plum.Light">
+        <item name="android:windowBackground">@color/start_plum_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="Start.Plum.Dark">
+        <item name="android:windowBackground">@color/start_plum_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Start.Forest">
+        <item name="android:windowBackground">@color/start_forest</item>
+    </style>
+    <style name="Start.Forest.Light">
+        <item name="android:windowBackground">@color/start_forest_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="Start.Forest.Dark">
+        <item name="android:windowBackground">@color/start_forest_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Start.Blue">
+        <item name="android:windowBackground">@color/start_blue</item>
+    </style>
+    <style name="Start.Blue.Light">
+        <item name="android:windowBackground">@color/start_blue_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="Start.Blue.Dark">
+        <item name="android:windowBackground">@color/start_blue_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Start.Amber">
+        <item name="android:windowBackground">@color/start_amber</item>
+    </style>
+    <style name="Start.Amber.Light">
+        <item name="android:windowBackground">@color/start_amber_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="Start.Amber.Dark">
+        <item name="android:windowBackground">@color/start_amber_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Start.Phone">
+        <item name="android:windowBackground">@color/start_phone</item>
+    </style>
+    <style name="Start.Phone.Light">
+        <item name="android:windowBackground">@color/start_phone_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="Start.Phone.Dark">
+        <item name="android:windowBackground">@color/start_phone_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

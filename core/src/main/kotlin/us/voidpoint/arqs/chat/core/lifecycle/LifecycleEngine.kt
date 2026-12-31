@@ -13,9 +13,6 @@ import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
 
-/** A window deadline further ahead than its length means the clock was set back. */
-private const val REPAIR_WINDOW_MAX_MS = 7L * 24 * 3600 * 1000
-
 private val CLEANUP_DELAYS_MS = listOf(30_000L, 120_000L, 600_000L, 3_600_000L, 21_600_000L)
 
 /**
@@ -82,20 +79,33 @@ class LifecycleEngine(
     }
 
     /**
-     * Local deletion of one message or, with a null [messageId], the whole history and draft.
+     * Local deletion of one message, named by its ID and row [order], or with a null [messageId] the
+     * whole history and draft.
      * Trust and route are untouched, and pending delivery of deleted messages is abandoned.
      */
-    fun deleteHistory(conversationId: String, messageId: String?): Admission<Unit> = store.transaction {
-        erase(conversationId, messageId)
-        Admission.Accepted(Unit)
+    fun deleteHistory(conversationId: String, messageId: String?, order: Long? = null): Admission<Unit> =
+        store.transaction {
+            if (messageId != null && order == null) return@transaction rejected(ErrorCode.Invalid)
+            erase(conversationId, messageId, order)
+            Admission.Accepted(Unit)
+        }
+
+    /**
+     * The server no longer lists this link. That is not proof anyone revoked it, so the route is
+     * kept and only sending pauses; trust is not affected.
+     */
+    fun linkMissing(linkId: String): Boolean = store.transaction {
+        val now = clock()
+        val contactId = store.routeMissing(linkId, now) ?: return@transaction false
+        store.advanceContact(contactId, now)
+        true
     }
 
-    /** The relay no longer has this link: the route is unavailable; trust is not affected. */
-    fun linkRevoked(linkId: String): Boolean = store.transaction {
+    /** The same link, between the same endpoints, is listed again. A route the user retired stays so. */
+    fun linkReturned(linkId: String): Boolean = store.transaction {
         val now = clock()
-        val contactId = store.routeRevoked(linkId, now) ?: return@transaction false
+        val contactId = store.routeReturned(linkId, now) ?: return@transaction false
         store.advanceContact(contactId, now)
-        store.contact(contactId)?.let { store.haltMessages(it.identity, ErrorCode.RouteUnavailable, now) }
         true
     }
 
@@ -154,21 +164,35 @@ class LifecycleEngine(
      * Retires the configured server before another is enrolled. Identity, contacts and history
      * stay; every route is retired and nothing queued moves to a later route by itself.
      */
-    fun switchServer(newOrigin: String): Admission<OperationId> {
+    fun switchServer(newOrigin: String, credentialLost: Boolean = false): Admission<OperationId> {
         var retired: String? = null
+        val now = clock()
         val result: Admission<OperationId> = store.transaction {
             val server = store.activeServer() ?: return@transaction accepted()
-            if (origin(server.origin) == origin(newOrigin)) return@transaction rejected(ErrorCode.Invalid)
-            val now = clock()
+            // With its credential lost, the same server is enrolled with anew, as a different one.
+            if (!credentialLost && origin(server.origin) == origin(newOrigin)) {
+                return@transaction rejected(ErrorCode.Invalid)
+            }
             for (contact in store.contacts()) {
                 disable(contact, ErrorCode.RouteUnavailable, revokeTrust = false, abandonSessions = false)
             }
-            store.schedule(CleanupJob(CleanupKind.ServerSessions, "", server.origin), now)
+            // Without the credential nothing at the old account can ever be removed. A queued job
+            // for it would stay for good, and hold back new routes at the same address.
+            if (credentialLost) {
+                store.jobs().filter { it.kind == CleanupKind.Link && store.route(it.target)?.serverId == server.id }
+                    .forEach { store.completeJob(it, now) }
+                store.abandonLinks(server.id, now)
+            } else {
+                store.schedule(CleanupJob(CleanupKind.ServerSessions, "", server.origin), now)
+            }
             store.retireServer(server.id, now)
             retired = server.origin
             accepted()
         }
-        if (retired != null) recover()
+        retired?.let {
+            recover()
+            if (credentialLost) sessions.abandonRoutes(RouteScope.Origin(it), now)
+        }
         return result
     }
 
@@ -198,13 +222,6 @@ class LifecycleEngine(
     suspend fun runCleanup(): Int = cleaning.withLock {
         recover()
         val now = clock()
-        store.transaction {
-            for (job in store.jobs()) {
-                if (job.kind == CleanupKind.RepairWindow && (job.nextAttemptAtMs ?: 0) > now + REPAIR_WINDOW_MAX_MS) {
-                    store.updateJob(job.copy(nextAttemptAtMs = now + REPAIR_WINDOW_MAX_MS), now)
-                }
-            }
-        }
         val due = store.transaction { store.jobs() }
             .filter { (it.nextAttemptAtMs ?: 0) <= now }
             .sortedBy { it.kind }
@@ -241,18 +258,18 @@ class LifecycleEngine(
                 }
             }
         }
-        store.transaction { cleanupJobs().size }
+        store.transaction { store.jobs().size }
     }
 
     /** Outstanding remote or engine cleanup for a contact; nothing here is confirmed remotely. */
     fun pendingCleanup(contactId: String): List<CleanupJob> =
-        store.transaction { cleanupJobs().filter { it.contactId == contactId } }
+        store.transaction { store.jobs().filter { it.contactId == contactId } }
 
     /** Explicit user retry, including parked jobs. */
     suspend fun retryCleanup(contactId: String): Admission<OperationId> {
         store.transaction {
             val now = clock()
-            cleanupJobs().filter { it.contactId == contactId }
+            store.jobs().filter { it.contactId == contactId }
                 .forEach { store.updateJob(it.copy(nextAttemptAtMs = null), now) }
         }
         runCleanup()
@@ -288,7 +305,6 @@ class LifecycleEngine(
             Outcome.Done
         }
         CleanupKind.Link -> revokeLink(job)
-        CleanupKind.RepairWindow -> Outcome.Done // due means its deadline passed
     }
 
     private suspend fun revokeLink(job: CleanupJob): Outcome {
@@ -310,9 +326,6 @@ class LifecycleEngine(
         store.transaction { store.markLinkRevoked(route.id, clock()) }
         return Outcome.Done
     }
-
-    /** Call inside a transaction. */
-    private fun cleanupJobs() = store.jobs().filter { it.kind != CleanupKind.RepairWindow }
 
     /** Null for jobs that are not about sessions, or whose block has been lifted. */
     private fun sessionScope(job: CleanupJob): RouteScope? = when (job.kind) {
@@ -347,18 +360,15 @@ class LifecycleEngine(
             if (revokeTrust) store.schedule(CleanupJob(CleanupKind.Relationship, contact.id, it), now)
         }
         if (revokeTrust) store.revokeTrust(contact.id, now)
-        // Later and retained packets then follow the disconnect rules.
-        store.jobs().filter { it.kind == CleanupKind.RepairWindow && it.contactId == contact.id }
-            .forEach { store.completeJob(it, now) }
         store.haltMessages(contact.identity, reason, now)
         store.advanceContact(contact.id, now)
     }
 
     /** Call inside a transaction. */
-    private fun erase(conversationId: String, messageId: String?) {
+    private fun erase(conversationId: String, messageId: String?, order: Long? = null) {
         val now = clock()
         for (entry in store.history(conversationId)) {
-            if (messageId != null && entry.messageId != messageId) continue
+            if (messageId != null && (entry.messageId != messageId || entry.order != order)) continue
             // Erased first, so that abandonment also drops the payload of a delivered message.
             store.erase(conversationId, entry, now)
             if (entry.outgoing) uuid(entry.messageId)?.let { abandon(entry.recipient, it) }

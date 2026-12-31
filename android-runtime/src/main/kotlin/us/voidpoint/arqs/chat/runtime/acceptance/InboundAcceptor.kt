@@ -7,8 +7,6 @@ import us.voidpoint.arqs.chat.core.inbound.PacketRoute
 import us.voidpoint.arqs.chat.core.inbound.ProfileDecision
 import us.voidpoint.arqs.chat.core.inbound.RetainReason
 import us.voidpoint.arqs.chat.core.inbound.decideProfile
-import us.voidpoint.arqs.chat.core.lifecycle.CleanupJob
-import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import us.voidpoint.arqs.chat.core.ports.ChatCodec
 import us.voidpoint.arqs.chat.core.ports.ChatContent
 import us.voidpoint.arqs.chat.core.ports.ChatEvent
@@ -18,8 +16,11 @@ import us.voidpoint.arqs.chat.core.outbound.FILE_CONTENT
 import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import us.voidpoint.arqs.chat.files.AvatarFrame
 import us.voidpoint.arqs.chat.files.FileFrame
+import us.voidpoint.arqs.chat.files.FileNames
+import us.voidpoint.arqs.chat.runtime.files.ChunkedTransfers
 import us.voidpoint.arqs.chat.files.FileLimits
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
+import us.voidpoint.arqs.chat.runtime.groups.GroupCoordinator
 import us.voidpoint.arqs.chat.runtime.files.StorageSpace
 import us.voidpoint.arqs.chat.runtime.files.isNoSpace
 import us.voidpoint.arqs.chat.runtime.lifecycle.LocalPictures
@@ -27,7 +28,9 @@ import us.voidpoint.arqs.chat.runtime.lifecycle.SHARED_AVATAR_MAX_INBOUND_BYTES
 import us.voidpoint.arqs.chat.runtime.lifecycle.prepareSharedAvatar
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.contacts.isRouteDisabled
-import us.voidpoint.arqs.chat.runtime.pairing.isRoutePayload
+import us.voidpoint.arqs.chat.runtime.links.LinkCheck
+import us.voidpoint.arqs.chat.runtime.links.LinkFixer
+import us.voidpoint.arqs.chat.runtime.reactions.Reactions
 import us.voidpoint.arqs.chat.runtime.security.ChatE2ee
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.ContactEntity
@@ -39,7 +42,8 @@ import us.voidpoint.arqs.chat.runtime.storage.IncomingMessage
 import us.voidpoint.arqs.chat.runtime.storage.MessageInsertion
 import us.voidpoint.arqs.chat.runtime.storage.QuarantineState
 import us.voidpoint.arqs.chat.runtime.storage.ReceiptKind
-import us.voidpoint.arqs.chat.runtime.storage.ReceiptState
+import us.voidpoint.arqs.chat.runtime.storage.REPLY_REARM_SUPPRESSION_MS
+import us.voidpoint.arqs.chat.runtime.storage.armReply
 import us.voidpoint.arqs.chat.runtime.storage.RouteState
 import us.voidpoint.arqs.chat.runtime.storage.SendStatus
 import us.voidpoint.arqs.chat.runtime.storage.Trust
@@ -56,8 +60,11 @@ import java.time.Instant
 import java.util.UUID
 
 /** The owner requires deferred ciphertext to outlive the seven-day packet TTL. */
-val CHAT_E2EE_CONFIG: E2eeConfig =
-    E2eeConfig.builder().maxDeferralMillis(7L * 24 * 3600 * 1000).build()
+val CHAT_E2EE_CONFIG: E2eeConfig = chatE2eeConfig(FileLimits.DEFAULT_MEMORY_PAYLOAD.toInt())
+
+/** [maxPayloadBytes] is what this device may hold for one packet. */
+fun chatE2eeConfig(maxPayloadBytes: Int): E2eeConfig = E2eeConfig.builder()
+    .maxDeferralMillis(7L * 24 * 3600 * 1000).maxPayloadBytes(maxPayloadBytes).build()
 
 /** Counts for one pass over deferral and held custody. */
 data class DeferredReport(
@@ -117,6 +124,14 @@ class InboundAcceptor(
     /** A peer refused a file of ours. Called inside the acceptance transaction. */
     private val onFileRefused: (peer: String, messageId: UUID, reason: ChatContent.FileCancel.Reason) -> Unit =
         { _, _, _ -> },
+    /** Events of chunked transfers; without it offers have no app effect. */
+    private val transfers: ChunkedTransfers? = null,
+    /** Group events; without it they have no app effect. */
+    private val groups: GroupCoordinator? = null,
+    /** Reactions; without it they have no app effect. */
+    private val reactions: Reactions? = null,
+    /** Checks of a new server link; without it they are refused. */
+    private val fixes: LinkFixer? = null,
     /** Authenticated traffic of this relationship is durably accepted. Outside any transaction. */
     private val onPeerTraffic: (relationshipId: String) -> Unit = {},
 ) : InboundAcceptance {
@@ -316,14 +331,12 @@ class InboundAcceptor(
             // Expired entries stay counted as pending until a later pass records them.
         }
         val status = ledger.status()
-        return status.copy(pending = status.pending + held.digests().count { !held.isAccepted(it) })
+        return status.alsoPending(held.digests().count { !held.isAccepted(it) })
     }
 
-    /** Clears reported losses, once the user has seen them. */
-    @Synchronized
-    fun acknowledgeDeferredLosses() {
-        ledger.acknowledgeLosses()
-        reconcileQuietly()
+    /** Clears the losses that were shown, named by [DeferredStatus.mark]. Later ones stay reported. */
+    fun acknowledgeDeferredLosses(through: Long = Long.MAX_VALUE) {
+        ledger.acknowledgeLosses(through)
     }
 
     /** Metadata upkeep must not stop a pass or a status query; the next successful one catches up. */
@@ -343,17 +356,41 @@ class InboundAcceptor(
                 val message = opened.verifiedMessage!!
                 acceptVerified(message, route, hex(envelope)) {
                     hold(envelope, route, message.relationshipId.toHex())
-                }
+                }.also { if (it == rejected()) fixes?.packetRefused(route.from, message.senderIdentityId.toHex()) }
             }
             OpenResult.Status.PAIRING_DEFERRED -> takeCustody(envelope, route, opened, reclassify)
             // The engine refuses custody here, before admission is attempted: LIMIT_EXCEEDED for a full
             // quota; UNKNOWN_PEER for an unusable clock, an expired entry or an ended invitation.
             OpenResult.Status.PERMANENT_REJECT -> when (opened.category) {
                 ErrorCategory.LIMIT_EXCEEDED, ErrorCategory.UNKNOWN_PEER -> refuseCustody(envelope)
-                else -> rejected()
+                else -> rejected().also { fixes?.packetRefused(route.from, sender = null) }
             }
             OpenResult.Status.TRANSIENT -> retain()
             OpenResult.Status.IDENTITY_UNAVAILABLE -> lose()
+        }
+    }
+
+    /** A check of a new link is a matter between the two apps: no message, and never held for later. */
+    private fun acceptLinkCheck(message: VerifiedMessage, route: PacketRoute?, digest: String): InboundDisposition {
+        val check = LinkCheck.decode(message.payload())
+        if (fixes == null || check == null || route == null) return rejected()
+        val result = e2ee.acceptVerified(message) { _, verified ->
+            if (!fixes.receive(check, verified.senderIdentityId.toHex(), verified.relationshipId.toHex(), route)) {
+                throw PermanentRejectException()
+            }
+            held.accepted(digest)
+        }
+        return when (result.outcome) {
+            ReceiveOutcome.ACCEPTED, ReceiveOutcome.DUPLICATE -> {
+                settle(digest)
+                InboundDisposition.Release(
+                    if (result.outcome == ReceiveOutcome.ACCEPTED) AckReason.Committed else AckReason.Duplicate,
+                )
+            }
+            ReceiveOutcome.PERMANENT_REJECT -> rejected()
+            ReceiveOutcome.IDENTITY_UNAVAILABLE -> lose()
+            ReceiveOutcome.TRANSIENT, ReceiveOutcome.PAIRING_DEFERRED ->
+                if (result.failureCause is PermanentRejectException) rejected() else retain()
         }
     }
 
@@ -364,12 +401,26 @@ class InboundAcceptor(
         digest: String,
         hold: (() -> InboundDisposition)?,
     ): InboundDisposition {
-        // A route offer or response belongs to pairing. Over the carrier it is refused before the
-        // engine records anything, so the same bytes can still be imported.
-        if (isRoutePayload(message.payload())) return rejected()
+        if (LinkCheck.marks(message.payload())) return acceptLinkCheck(message, route, digest)
+        // A transfer frame is never kept: from a sender that may not send it now, it is dropped and
+        // the receiver asks again for what it lacks.
+        val frame = FileFrame.decodeTransfer(message.payload())
+        if (frame != null && admit(
+                message.senderIdentityId.toHex(), message.relationshipId.toHex(), route,
+            ) !is Admission.Authorized
+        ) return rejected()
         val result = e2ee.acceptVerified(message) { _, verified ->
-            applyMessage(verified, route)
+            if (frame == null) applyMessage(verified, route)
             held.accepted(digest)
+        }
+        if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) {
+            // After the commit and before the acknowledgement, so an interrupted step is repeated by
+            // the redelivery. Every one of these is safe to apply twice.
+            try {
+                applyTransfer(message, frame, route)
+            } catch (_: Exception) {
+                return retain()
+            }
         }
         // Durably accepted now or earlier, so it can no longer be lost, whatever recovery decides.
         if (result.outcome == ReceiveOutcome.ACCEPTED || result.outcome == ReceiveOutcome.DUPLICATE) {
@@ -398,10 +449,11 @@ class InboundAcceptor(
 
     private fun refusal(failure: Throwable?, hold: (() -> InboundDisposition)?): InboundDisposition = when (failure) {
         is PermanentRejectException -> rejected()
-        is UnpublishedPeerException ->
+        // Left on the server these would fill the front of the only queue and hide everyone's new
+        // messages, so they are held here, within bounds, and tried again later.
+        is UnpublishedPeerException, is ContactNotAuthorizedException ->
             hold?.invoke() ?: InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
-        is ContactNotAuthorizedException -> InboundDisposition.Retain(RetainReason.ContactNotAuthorized)
-        is RouteUnavailableException -> InboundDisposition.Retain(RetainReason.RouteUnavailable)
+        is RouteUnavailableException -> hold?.invoke() ?: InboundDisposition.Retain(RetainReason.RouteUnavailable)
         else -> retain()
     }
 
@@ -477,6 +529,8 @@ class InboundAcceptor(
             // Marked again when the engine releases the entry.
         }
         try {
+            // Almost every envelope was never held; two empty transactions are then not worth their cost.
+            if (!held.holds(digest)) return
             // Acceptance marks a held row itself; this covers a duplicate. Marked before removal.
             store.inTransaction { held.accepted(digest) }
             held.release(digest)
@@ -511,7 +565,72 @@ class InboundAcceptor(
             is ChatContent.Profile -> applyProfile(learnFeatures(contact, content.features), content)
             is ChatContent.Features -> learnFeatures(contact, content.features)
             is ChatContent.FileCancel -> onFileRefused(sender, content.transferId, content.reason)
+            is ChatContent.FileOffer -> if (content.group != null) {
+                groups?.receive(local, sender, event, payload, hex(payload))
+            } else {
+                applyOffer(local, contact, message.relationshipId.toHex(), event, content, hex(payload))
+            }
+            is ChatContent.FileAccept, is ChatContent.FileFlow -> Unit
+            is ChatContent.GroupInvite, is ChatContent.GroupVote, is ChatContent.GroupEnd,
+            is ChatContent.GroupControlAck, is ChatContent.GroupText, is ChatContent.GroupReceipt,
+            -> groups?.receive(local, sender, event, payload, hex(payload))
+            is ChatContent.Reaction -> reactions?.receive(local, contact, content)
         }
+    }
+
+    private fun applyTransfer(message: VerifiedMessage, frame: ByteArray?, route: PacketRoute?) {
+        val transfers = transfers ?: return
+        val context = message.relationshipId.toHex()
+        if (frame != null) return transfers.frame(context, frame)
+        if (isFileFrame(message.payload())) return
+        val content = decode(message.payload())?.content ?: return
+        if (content !is ChatContent.FileOffer && content !is ChatContent.FileAccept && content !is ChatContent.FileCancel &&
+            content !is ChatContent.FileFlow
+        ) return
+        if (admit(message.senderIdentityId.toHex(), context, route) !is Admission.Authorized) return
+        when (content) {
+            is ChatContent.FileOffer -> transfers.offered(context, content.transferId, content.size, content.group)
+            is ChatContent.FileAccept -> transfers.accepted(context, content.transferId, content.maxFrame)
+            is ChatContent.FileCancel -> transfers.cancelled(context, content.transferId)
+            is ChatContent.FileFlow -> transfers.flow(context, content.transferId, content.seq, content.state)
+            else -> Unit
+        }
+    }
+
+    /** The history entry of an offered file, committed with the offer's acceptance. */
+    private fun applyOffer(
+        local: String, contact: ContactEntity, relationshipId: String, event: ChatEvent,
+        offer: ChatContent.FileOffer, digest: String,
+    ) {
+        val sender = contact.identityOrThrow()
+        val id = offer.transferId.toString()
+        val messages = store.messageDao()
+        if (messages.tombstone(local, sender, id) != null || messages.dedup(local, sender, id) != null) return
+        // Cancelled before it arrived, or too many to hold: no entry that could never be used.
+        if (transfers != null && (transfers.offerSettled(relationshipId, offer.transferId) ||
+                !transfers.roomForOffer(relationshipId))
+        ) return
+        if (store.heldForAnother(sender, id, digest)) return
+        val name = FileNames.sanitize(offer.name)
+        val now = nowMs()
+        val insertion = store.insertMessageIfAbsent(
+            local,
+            IncomingMessage(
+                messageId = id, conversationId = contact.conversationId, senderIdentityId = sender,
+                direction = Direction.Incoming, contentType = FILE_CONTENT, content = name,
+                contentDigest = digest, replyToId = null, senderTimestampMs = epochMillis(event),
+                evidence = Evidence.PeerAccepted, sendStatus = null, retryable = false, failureReason = null,
+                acceptedAtMs = now, updatedAtMs = now,
+            ),
+        )
+        check(insertion is MessageInsertion.Inserted)
+        countUnread(contact, now)
+        store.fileDao().save(
+            FileTransferEntity(
+                local, sender, id, contact.conversationId, relationshipId, name, FileNames.mediaType(offer.mediaType),
+                offer.size, "", null, null, now,
+            ),
+        )
     }
 
     private fun admit(sender: String, relationshipId: String, route: PacketRoute?): Admission {
@@ -529,23 +648,11 @@ class InboundAcceptor(
             return Admission.Refused(ContactNotAuthorizedException())
         }
         val failure = routeFailure(contact, route) ?: return Admission.Authorized(contact)
-        // The peer may use a repaired route before this side has imported its response. Such a
-        // packet waits on the server while the repair window is open.
-        if (failure is PermanentRejectException && repairWindowOpen(contact, route)) {
+        // The peer may use a new link just before this side has made it active. Such a packet waits on the server.
+        if (failure !is RouteUnavailableException && route != null && fixes?.expects(contact.id, route) == true) {
             return Admission.Refused(RouteUnavailableException())
         }
         return Admission.Refused(failure)
-    }
-
-    /** Only packets addressed to the endpoint of an outstanding repair offer are kept. */
-    private fun repairWindowOpen(contact: ContactEntity, route: PacketRoute?): Boolean {
-        if (route == null) return false
-        val prefix = CleanupJob.storageId(CleanupKind.RepairWindow, contact.id, "")
-        val now = nowMs()
-        return store.transportDao().dueCleanup(Long.MAX_VALUE, Int.MAX_VALUE).any {
-            it.id.startsWith(prefix) && it.targetId.substringAfter('|') == route.to.toString() &&
-                (it.nextAttemptAtMs ?: 0) > now
-        }
     }
 
     /**
@@ -572,8 +679,10 @@ class InboundAcceptor(
             }
         return when (active.status) {
             RouteState.Missing, RouteState.Pending -> RouteUnavailableException()
-            RouteState.Disconnected, RouteState.CleanupPending, RouteState.Revoked -> PermanentRejectException()
-            RouteState.Active -> when {
+            RouteState.Disconnected, RouteState.CleanupPending, RouteState.Revoked, RouteState.Unrevocable ->
+                PermanentRejectException()
+            // What still arrives over an unlisted link was sent by the peer it names; only sending pauses.
+            RouteState.Active, RouteState.Unavailable -> when {
                 route == null -> RouteUnavailableException()
                 active.remoteEndpoint != route.from.toString() ||
                     active.localEndpoint != route.to.toString() ->
@@ -618,7 +727,7 @@ class InboundAcceptor(
             // Same logical message under a new envelope (e.g. resealed after repair).
             MessageInsertion.Duplicate -> armDeliveryReceipt(sender, id, contact.conversationId)
             // A deleted message stays deleted; conflicting content never replaces the original.
-            is MessageInsertion.Tombstoned, is MessageInsertion.Conflict -> Unit
+            is MessageInsertion.Tombstoned, is MessageInsertion.Conflict, MessageInsertion.Reserved -> Unit
         }
     }
 
@@ -648,6 +757,7 @@ class InboundAcceptor(
         val existing = messages.dedup(local, sender, id)
         // Conflicting content never replaces the original.
         if (existing != null && existing.contentDigest != digest) return
+        if (existing == null && store.heldForAnother(sender, id, digest)) return
         if (existing != null && store.fileDao().file(local, sender, id)?.refusal == null) {
             armDeliveryReceipt(sender, id, contact.conversationId)
             return
@@ -738,23 +848,14 @@ class InboundAcceptor(
     }
 
     /**
-     * Features are kept from any authenticated profile, whatever happens to its name. When first
-     * learned, the own revision is bumped: a contact that was on an older build then ignored what
-     * our profile advertised, so it is sent again. Returns the contact as it is now.
+     * Features are kept from any authenticated profile, whatever happens to its name. Returns the
+     * contact as it is now.
      */
     private fun learnFeatures(contact: ContactEntity, features: List<String>): ContactEntity {
         if (features.isEmpty()) return contact
         val joined = features.distinct().sorted().joinToString(",")
         if (contact.features == joined) return contact
-        val dao = store.installationDao()
-        val updated = contact.copy(features = joined)
-        dao.updateContact(updated)
-        if (contact.features == null) {
-            dao.installation()?.let {
-                dao.updateInstallation(it.copy(displayNameRevision = it.displayNameRevision + 1))
-            }
-        }
-        return updated
+        return contact.copy(features = joined).also(store.installationDao()::updateContact)
     }
 
     /**
@@ -765,6 +866,12 @@ class InboundAcceptor(
         val messages = store.messageDao()
         val target = messages.message(contact.identityOrThrow(), local, content.forMessageId.toString()) ?: return
         if (target.direction != Direction.Outgoing || target.conversationId != contact.conversationId) return
+        // A file in several packets is neither delivered nor read before all of it has arrived.
+        val relationship = contact.relationshipId
+        if (relationship != null && transfers?.holdReceipt(
+                relationship, content.forMessageId, content.kind == ChatContent.Receipt.Kind.Read,
+            ) == true
+        ) return
         val evidence = when (content.kind) {
             ChatContent.Receipt.Kind.Delivered -> Evidence.PeerAccepted
             ChatContent.Receipt.Kind.Read -> Evidence.Read
@@ -804,7 +911,8 @@ class InboundAcceptor(
                 val failure = (admission as Admission.Refused).failure
                 // Already accepted, so nothing can be lost: no custody and no loss record. Nothing
                 // may be written from a nested transaction here and then acknowledged.
-                if (failure is UnpublishedPeerException && !inCustody) {
+                // Kept on the server it would block the queue only to repeat a receipt.
+                if (failure !is PermanentRejectException && !inCustody) {
                     InboundDisposition.Release(AckReason.Duplicate)
                 } else {
                     refusal(failure, hold = null)
@@ -827,7 +935,10 @@ class InboundAcceptor(
                             armRefusal(ReceiptKind.valueOf(refused), sender, id, contact.conversationId)
                         }
                     }
-                } else if (event != null && event.content is ChatContent.Text) {
+                } else if (event != null && event.content !is ChatContent.Text) {
+                    // Only group events are remembered there; anything else is unknown to it.
+                    groups?.duplicate(local, sender, event, hex(payload))
+                } else if (event != null) {
                     val id = event.id.toString()
                     val messages = store.messageDao()
                     if (messages.tombstone(local, sender, id) == null &&
@@ -847,19 +958,8 @@ class InboundAcceptor(
     private fun armDeliveryReceipt(peer: String, messageId: String, conversationId: String) =
         armReply(ReceiptKind.Delivered, peer, messageId, conversationId)
 
-    private fun armReply(kind: ReceiptKind, peer: String, messageId: String, conversationId: String) {
-        val now = nowMs()
-        val intent = store.recordReceiptIntentIfAbsent(store.newId(), peer, kind, messageId, conversationId, now)
-        val finished = intent.state == ReceiptState.Sent || intent.state == ReceiptState.Failed
-        if (finished && now - intent.updatedAtMs >= RECEIPT_REARM_SUPPRESSION_MS) {
-            store.outboxDao().updateReceiptIntent(
-                intent.copy(
-                    state = ReceiptState.Pending, attemptCount = 0, nextAttemptAtMs = null, lastError = null,
-                    updatedAtMs = now,
-                ),
-            )
-        }
-    }
+    private fun armReply(kind: ReceiptKind, peer: String, messageId: String, conversationId: String) =
+        store.armReply(kind, peer, messageId, conversationId, nowMs())
 
     private fun decode(payload: ByteArray): ChatEvent? = try {
         (codec.decode(payload, CODEC_LIMITS) as? CodecResult.Value)?.value

@@ -34,3 +34,22 @@ subprojects {
         }
     }
 }
+
+// A release APK is unsigned; the owner signs it with scripts/sign-release.sh. Only tests of a release build name a
+// folder with a throwaway key: `-PchatReleaseDir=<folder>` holds `release.p12` and, in `password`, its password.
+providers.gradleProperty("chatReleaseDir").orNull?.let { folder ->
+    val throwaway = file(folder)
+    subprojects {
+        plugins.withId("com.android.application") {
+            val secret = throwaway.resolve("password").readLines().first()
+            (extensions.getByName("android") as com.android.build.api.dsl.ApplicationExtension)
+                .signingConfigs.create("release").apply {
+                    storeFile = throwaway.resolve("release.p12")
+                    storeType = "PKCS12"
+                    storePassword = secret
+                    keyAlias = "arqs-chat"
+                    keyPassword = secret
+                }
+        }
+    }
+}

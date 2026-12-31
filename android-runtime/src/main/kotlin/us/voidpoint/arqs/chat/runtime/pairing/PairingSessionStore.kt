@@ -125,6 +125,9 @@ private const val QUARANTINE = "quarantine:"
 /** Row identifier prefix of missing-key observation records, which share the session table. */
 private const val MISSING = "missing:"
 
+/** The stored mode of the route repair that Fix link replaced. */
+private const val ENDED_MODE = "route_only"
+
 private fun isSessionRow(id: String) =
     !id.startsWith(QUARANTINE) && !id.startsWith(MISSING) && !id.startsWith(SESSION_KEY_ROW_PREFIX)
 
@@ -548,12 +551,10 @@ class ChatStorePairingSessionStore(
             put("replacing", JsonPrimitive(session.replacing))
             put("created_at_ms", JsonPrimitive(session.createdAtMs))
             put("started_at_ms", JsonPrimitive(session.startedAtMs))
-            put("keeps_orphan", JsonPrimitive(session.keepsOrphan))
             put("link_may_remain", JsonPrimitive(session.linkMayRemain))
+            session.accountRef?.let { put("account_ref", JsonPrimitive(it)) }
             put("route_abandoned", JsonPrimitive(session.routeAbandoned))
             session.localEndpoint?.let { put("local_endpoint", JsonPrimitive(it)) }
-            session.contactId?.let { put("contact_id", JsonPrimitive(it)) }
-            session.contactRouteId?.let { put("contact_route_id", JsonPrimitive(it)) }
             session.peerConfirmation?.let { put("peer_confirmation", JsonPrimitive(it.name)) }
             put("trust_cleanup_pending", JsonPrimitive(session.trustCleanupPending))
             put("link_cleanup_pending", JsonPrimitive(session.linkCleanupPending))
@@ -562,12 +563,6 @@ class ChatStorePairingSessionStore(
             put("link_owned", JsonPrimitive(session.linkOwned))
             put("retained_link_ids", JsonArray(session.retainedLinkIds.map { JsonPrimitive(it) }))
             put("stray_link_ids", JsonArray(session.strayLinkIds.map { JsonPrimitive(it) }))
-            session.sealedEnvelope?.let { put("sealed_envelope", JsonPrimitive(it)) }
-            session.offerDigest?.let { put("offer_digest", JsonPrimitive(it)) }
-            session.offerExpiresAtEpochSeconds?.let { put("offer_expires_at", JsonPrimitive(it)) }
-            session.approvalMessageId?.let { put("approval_message_id", JsonPrimitive(it)) }
-            session.approvalDigest?.let { put("approval_digest", JsonPrimitive(it)) }
-            session.expectedLinkId?.let { put("expected_link_id", JsonPrimitive(it)) }
             session.approval?.let { intent ->
                 put("approval", buildJsonObject {
                     intent.replaceContactId?.let { put("replace_contact", JsonPrimitive(it)) }
@@ -585,7 +580,9 @@ class ChatStorePairingSessionStore(
         val obj = element
 
         val id = SessionId(UUID.fromString(requireNotNull(obj["id"]?.jsonPrimitive?.content) { "missing id" }))
-        val mode = pairingModeFromString(requireNotNull(obj["mode"]?.jsonPrimitive?.content) { "missing mode" })
+        val storedMode = requireNotNull(obj["mode"]?.jsonPrimitive?.content) { "missing mode" }
+        if (storedMode == ENDED_MODE) return endedRepair(id, obj)
+        val mode = pairingModeFromString(storedMode)
         val role = pairingRoleFromString(requireNotNull(obj["role"]?.jsonPrimitive?.content) { "missing role" })
         val stage = pairingStageFromString(requireNotNull(obj["stage"]?.jsonPrimitive?.content) { "missing stage" })
         val expiresAt = obj["expires_at_ms"]?.jsonPrimitive?.content?.toLongOrNull()?.let { Instant.ofEpochMilli(it) }
@@ -640,8 +637,6 @@ class ChatStorePairingSessionStore(
             relationshipOwnership = relationshipOwnership,
             routeAbandoned = obj["route_abandoned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             localEndpoint = obj["local_endpoint"]?.jsonPrimitive?.content,
-            contactId = obj["contact_id"]?.jsonPrimitive?.content,
-            contactRouteId = obj["contact_route_id"]?.jsonPrimitive?.content,
             // "trust_method", saved by earlier builds, is ignored.
             peerConfirmation = obj["peer_confirmation"]?.jsonPrimitive?.content
                 ?.let { name -> PeerConfirmation.entries.firstOrNull { it.name == name } },
@@ -652,15 +647,9 @@ class ChatStorePairingSessionStore(
             linkOwned = obj["link_owned"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             strayLinkIds = obj.strings("stray_link_ids"),
             retainedLinkIds = obj.strings("retained_link_ids"),
-            sealedEnvelope = obj["sealed_envelope"]?.jsonPrimitive?.content,
-            offerDigest = obj["offer_digest"]?.jsonPrimitive?.content,
-            offerExpiresAtEpochSeconds = obj["offer_expires_at"]?.jsonPrimitive?.content?.toLongOrNull(),
-            approvalMessageId = obj["approval_message_id"]?.jsonPrimitive?.content,
-            approvalDigest = obj["approval_digest"]?.jsonPrimitive?.content,
-            expectedLinkId = obj["expected_link_id"]?.jsonPrimitive?.content,
             startedAtMs = obj["started_at_ms"]?.jsonPrimitive?.content?.toLongOrNull() ?: createdAtMs,
-            keepsOrphan = obj["keeps_orphan"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             linkMayRemain = obj["link_may_remain"]?.jsonPrimitive?.content?.toBoolean() ?: false,
+            accountRef = obj["account_ref"]?.jsonPrimitive?.content,
             approval = obj["approval"]?.jsonObject?.let { intent ->
                 ApprovalIntent(
                     replaceContactId = intent["replace_contact"]?.jsonPrimitive?.content,
@@ -672,18 +661,33 @@ class ChatStorePairingSessionStore(
         )
     }
 
+    /**
+     * A row of the route repair that Fix link replaced. It never held trust of its own and has nothing left
+     * to do, so it reads as a cancelled session that owns nothing.
+     */
+    private fun endedRepair(id: SessionId, obj: JsonObject): PairingSession {
+        val at = obj["created_at_ms"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+        return PairingSession(
+            id = id, mode = PairingMode.IdentityOnly, role = PairingRole.Initiator, stage = PairingStage.Cancelled,
+            expiresAt = null, fingerprint = null, source = null, review = null, route = Route.Missing,
+            remoteCompletionKnown = false, displayHint = null, error = null, exchangeId = id.value,
+            invitationId = null, invitationText = null, responseText = null, localIdentityId = null,
+            expectedPeerIdentityId = null, origin = null, routeGeneration = null, contactUpdatedAtMs = null,
+            linkId = null, linkOfferCode = null, linkOfferExpiresAt = null, relationshipId = null, replacing = false,
+            createdAtMs = at,
+        )
+    }
+
     private fun JsonObject.strings(name: String): Set<String> =
         this[name]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet() ?: emptySet()
 
     private fun pairingModeToString(m: PairingMode) = when (m) {
         PairingMode.IdentityOnly -> "identity_only"
         PairingMode.Combined -> "combined"
-        PairingMode.RouteOnly -> "route_only"
     }
     private fun pairingModeFromString(s: String): PairingMode = when (s) {
         "identity_only" -> PairingMode.IdentityOnly
         "combined" -> PairingMode.Combined
-        "route_only" -> PairingMode.RouteOnly
         else -> throw IllegalArgumentException("Invalid mode: $s")
     }
 
@@ -736,6 +740,7 @@ class ChatStorePairingSessionStore(
         Route.Disconnected -> "disconnected"
         Route.CleanupPending -> "cleanup_pending"
         Route.Revoked -> "revoked"
+        Route.Unavailable -> "unavailable"
     }
     private fun routeFromString(s: String): Route = when (s) {
         "missing" -> Route.Missing
@@ -744,6 +749,7 @@ class ChatStorePairingSessionStore(
         "disconnected" -> Route.Disconnected
         "cleanup_pending" -> Route.CleanupPending
         "revoked" -> Route.Revoked
+        "unavailable" -> Route.Unavailable
         else -> throw IllegalArgumentException("Invalid route: $s")
     }
 }

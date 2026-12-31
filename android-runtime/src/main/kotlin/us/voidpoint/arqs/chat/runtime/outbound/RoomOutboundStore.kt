@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.runtime.outbound
 
+import us.voidpoint.arqs.chat.core.outbound.Dispatch
+import us.voidpoint.arqs.chat.core.outbound.GROUP_ACK_KEY
+import us.voidpoint.arqs.chat.core.outbound.GROUP_EVENT_KEY
 import java.util.UUID
 import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.Evidence
@@ -18,6 +21,9 @@ import us.voidpoint.arqs.chat.core.outbound.ReceiptRequest
 import us.voidpoint.arqs.chat.core.outbound.ReplyIntent
 import us.voidpoint.arqs.chat.core.ports.isFileFrame
 import us.voidpoint.arqs.chat.runtime.files.LocalFiles
+import us.voidpoint.arqs.chat.runtime.groups.groupDispatch
+import us.voidpoint.arqs.chat.runtime.groups.saveDelivery
+import us.voidpoint.arqs.chat.runtime.reactions.GROUP_REACTION_KEY
 import us.voidpoint.arqs.chat.runtime.storage.ChatStore
 import us.voidpoint.arqs.chat.runtime.storage.Direction
 import us.voidpoint.arqs.chat.runtime.storage.Evidence as StoredEvidence
@@ -44,11 +50,61 @@ class RoomOutboundStore(
     private val localIdentity: () -> String,
     /** Keeps file payloads and their envelopes out of rows; rows hold references instead. */
     private val files: LocalFiles? = null,
+    /** False while group chats are switched off. */
+    private val groups: () -> Boolean = { true },
 ) : OutboundStore {
     private val app get() = chat.installationDao()
     private val messages get() = chat.messageDao()
     private val outbox get() = chat.outboxDao()
     private val transport get() = chat.transportDao()
+
+    override fun dispatch(item: OutboundItem): Dispatch = when (item.kind) {
+        OutboundKind.Message -> entity(item.recipient, UUID.fromString(item.key))
+            ?.takeIf { it.direction == Direction.Outgoing }?.let { Dispatch.Send }
+            ?: chat.groupDao().delivery(item.recipient, item.key)?.let { delivery ->
+                when {
+                    !groups() -> Dispatch.Hold
+                    delivery.gone -> Dispatch.End
+                    else -> groupDispatch(delivery.groupId, item.recipient)
+                }
+            } ?: Dispatch.Send
+        OutboundKind.Receipt -> groupOf(item.recipient, item.key.substringAfterLast(':'))
+            ?.let { if (!groups()) Dispatch.Hold else groupDispatch(it, item.recipient) }
+            ?: Dispatch.Send
+        OutboundKind.Control -> when {
+            item.key.startsWith(GROUP_EVENT_KEY) || item.key.startsWith(GROUP_ACK_KEY) ->
+                if (groups()) Dispatch.Send else Dispatch.Hold
+            item.key.startsWith(GROUP_REACTION_KEY) -> if (!groups()) Dispatch.Hold else
+                groupDispatch(item.key.removePrefix(GROUP_REACTION_KEY).substringBefore(':'), item.recipient)
+            // An offer or an acceptance still waiting when the transfer ended is not said any more.
+            item.key.startsWith("offer:") || item.key.startsWith("accept:") -> {
+                val id = item.key.substringAfter(':').substringBeforeLast('#')
+                val state = chat.transferDao().transfer(item.relationshipId, id)?.state
+                // In a group the offer goes to a member, and the acceptance to whoever sent the file.
+                val group = chat.groupDao().deliveryByTransfer(item.recipient, id)?.groupId
+                    ?: chat.fileDao().byTransferId(id).firstOrNull { it.senderIdentityId == item.recipient }
+                        ?.let { chat.groupDao().byConversation(it.conversationId)?.groupId }
+                when {
+                    state == "Cancelled" || state == "Failed" -> Dispatch.End
+                    group == null -> Dispatch.Send
+                    !groups() -> Dispatch.Hold
+                    else -> groupDispatch(group, item.recipient)
+                }
+            }
+            else -> Dispatch.Send
+        }
+        else -> Dispatch.Send
+    }
+
+    /** The group of a message from [sender], also once it is deleted here: its deletion record names the chat. */
+    private fun groupOf(sender: String, messageId: String): String? =
+        chat.groupDao().message(sender, messageId)?.groupId
+            ?: messages.tombstone(localIdentity(), sender, messageId)
+                ?.let { chat.groupDao().byConversation(it.conversationId)?.groupId }
+
+    private fun groupDispatch(groupId: String, recipient: String): Dispatch = chat.groupDispatch(groupId, recipient)
+
+    override fun sendsReadReceipts(): Boolean = chat.installation()?.sendReadReceipts != false
 
     override fun <T> transaction(block: () -> T): T = chat.inTransaction(block)
 
@@ -63,7 +119,8 @@ class RoomOutboundStore(
         val relationship = contact.relationshipId ?: return permanent(ErrorCode.VerificationRequired)
         val route = transport.activeRoute(contact.id) ?: return permanent(ErrorCode.RouteUnavailable)
         if (route.status == RouteState.Pending) return PathResult.Unavailable(ErrorCode.RouteUnavailable, false)
-        if (route.status != RouteState.Active) return permanent(ErrorCode.RouteUnavailable)
+        val missing = route.status == RouteState.Unavailable
+        if (route.status != RouteState.Active && !missing) return permanent(ErrorCode.RouteUnavailable)
         val server = transport.server(route.serverId)
         if (server?.activeKey == null) return permanent(ErrorCode.RouteUnavailable)
         if (server.enrollmentState != ServerState.Active) {
@@ -71,7 +128,35 @@ class RoomOutboundStore(
         }
         val from = uuid(route.localEndpoint) ?: return permanent(ErrorCode.RouteUnavailable)
         val to = uuid(route.remoteEndpoint) ?: return permanent(ErrorCode.RouteUnavailable)
-        return PathResult.Ready(OutboundPath(identity, relationship, route.id, route.generation, from, to))
+        val path = OutboundPath(identity, relationship, route.id, route.generation, from, to)
+        return if (missing) PathResult.Unavailable(ErrorCode.RouteUnavailable, false, path) else PathResult.Ready(path)
+    }
+
+    /**
+     * A recipient's copy of a group message is a message of its own here: it has its own evidence
+     * and status, and travels on the member's direct conversation.
+     */
+    private fun groupCopy(recipient: String, id: UUID): OutboundMessage? {
+        val delivery = chat.groupDao().delivery(recipient, id.toString()) ?: return null
+        if (delivery.localIdentity != localIdentity()) return null
+        val row = messages.message(delivery.localIdentity, delivery.localIdentity, delivery.messageId) ?: return null
+        val conversation = outbox.outboxDedupe(recipient, OutboundKind.Message.name, id.toString())?.conversationId
+            ?: app.contactByActiveIdentity(recipient)?.conversationId ?: return null
+        return OutboundMessage(
+            id = id,
+            conversationId = UUID.fromString(conversation),
+            recipient = recipient,
+            text = row.content,
+            replyTo = row.replyToId?.let(UUID::fromString),
+            digest = row.contentDigest,
+            evidence = Evidence.valueOf(delivery.evidence.name),
+            status = delivery.sendStatus?.let { SendStatus.valueOf(it.name) },
+            retryable = delivery.retryable,
+            failure = delivery.failureReason,
+            createdAtMs = row.acceptedAtMs,
+            updatedAtMs = delivery.updatedAtMs,
+            contentType = row.contentType,
+        )
     }
 
     override fun message(recipient: String, id: UUID): OutboundMessage? =
@@ -91,7 +176,7 @@ class RoomOutboundStore(
                 updatedAtMs = it.updatedAtMs,
                 contentType = it.contentType,
             )
-        }
+        } ?: groupCopy(recipient, id)
 
     override fun isDeleted(recipient: String, id: UUID): Boolean =
         messages.tombstone(recipient, localIdentity(), id.toString()) != null
@@ -125,7 +210,19 @@ class RoomOutboundStore(
 
     /** Writes attempt state only; identity, content and ordering are immutable. */
     override fun updateMessage(message: OutboundMessage) {
-        val current = entity(message.recipient, message.id) ?: return
+        val current = entity(message.recipient, message.id) ?: run {
+            val delivery = chat.groupDao().delivery(message.recipient, message.id.toString()) ?: return
+            chat.saveDelivery(
+                delivery.copy(
+                    evidence = StoredEvidence.valueOf(message.evidence.name),
+                    sendStatus = message.status?.let { StoredStatus.valueOf(it.name) },
+                    retryable = message.retryable && !delivery.gone,
+                    failureReason = message.failure,
+                    updatedAtMs = message.updatedAtMs,
+                ),
+            )
+            return
+        }
         messages.updateMessage(
             current.copy(
                 evidence = StoredEvidence.valueOf(message.evidence.name),
@@ -164,8 +261,20 @@ class RoomOutboundStore(
         check(outbox.updateOutbox(if (row.payload == null) row else row.copy(payload = stored)) == 1)
     }
 
+    override fun resendable(
+        recipient: String, relationshipId: String, maxRepeats: Int, repeatedBefore: Long, limit: Int,
+    ): List<String> =
+        outbox.resendable(recipient, relationshipId, GROUP_EVENT_KEY, maxRepeats, repeatedBefore, limit)
+
     override fun runnable(nowMs: Long, limit: Int): List<String> =
         outbox.runnable(nowMs, limit).map { it.id }
+
+    override fun earlierText(item: OutboundItem): String? {
+        val earlier = outbox.earlierTexts(item.recipient, item.id, item.createdAtMs).ifEmpty { return null }
+        fun group(key: String) = chat.groupDao().delivery(item.recipient, key)?.groupId
+        val group = group(item.key)
+        return earlier.firstOrNull { group(it.key) == group }?.id
+    }
 
     /** Works on the raw row, so a row that cannot be mapped still leaves the due window. */
     override fun postpone(itemId: String, nowMs: Long, untilMs: Long) {
@@ -225,7 +334,10 @@ class RoomOutboundStore(
                 setReceipt(it.id, ReceiptProgress.Failed, null, ErrorCode.Invalid.name)
                 return@mapNotNull null
             }
+            // A receipt for a group message says which group it was in.
+            val group = groupOf(it.recipientIdentityId, it.targetMessageId)
             ReceiptRequest(
+                groupId = group,
                 id = it.id,
                 recipient = it.recipientIdentityId,
                 conversationId = conversationId,

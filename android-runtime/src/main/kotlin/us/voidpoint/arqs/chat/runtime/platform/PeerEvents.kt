@@ -20,9 +20,12 @@ internal class PeerEvents(
 ) : InboundAcceptance {
     override fun identityLost(): Boolean = inner.identityLost()
 
-    override fun accept(envelope: ByteArray, route: PacketRoute): InboundDisposition {
+    override fun prepare(envelope: ByteArray) = e2ee.openAhead(envelope)
+
+    override fun accept(envelope: ByteArray, route: PacketRoute): InboundDisposition = try {
         // Opening authenticates without recording replay, so it does not disturb acceptance.
         val sender = try {
+            e2ee.openAhead(envelope)
             e2ee.open(envelope).takeIf { it.status == OpenResult.Status.VERIFIED }?.verifiedMessage
                 ?.let { it.senderIdentityId.toHex() to it.relationshipId.toHex() }
         } catch (_: Exception) {
@@ -36,6 +39,8 @@ internal class PeerEvents(
                 // The event is already committed; it must still be acknowledged.
             }
         }
-        return disposition
+        disposition
+    } finally {
+        e2ee.forget(envelope)
     }
 }

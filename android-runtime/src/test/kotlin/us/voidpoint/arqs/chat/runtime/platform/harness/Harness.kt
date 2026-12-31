@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.runtime.platform.harness
 
+import us.voidpoint.arqs.chat.core.limits.Limits
+import us.voidpoint.arqs.chat.files.FileLimits
+import us.voidpoint.arqs.chat.runtime.platform.MemoryLimitStore
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
@@ -45,6 +48,8 @@ internal class FakeScheduler : WorkScheduler {
     override fun ensurePeriodic() { periodic++ }
     override fun scheduleIn(delayMs: Long) { delays += delayMs }
     override fun cancel() { cancels++ }
+    var awaitingWifi = false
+    override fun awaitWifi(wanted: Boolean) { awaitingWifi = wanted }
 }
 
 internal class FakeSink : NotificationSink {
@@ -56,12 +61,25 @@ internal class FakeSink : NotificationSink {
     }
     override fun cancel(conversationId: String) { active -= conversationId }
     override fun shown(): Set<String> = active.toSet()
+
+    val reactions = mutableListOf<ConversationNotice>()
+    private val activeReactions = mutableSetOf<String>()
+    override fun postReaction(notice: ConversationNotice) {
+        reactions += notice
+        activeReactions += notice.conversationId
+    }
+    override fun cancelReaction(conversationId: String) { activeReactions -= conversationId }
+    override fun shownReactions(): Set<String> = activeReactions.toSet()
 }
 
 /** Endpoint inboxes of a relay whose links come from [FakeRelay]. Packets wait until acknowledged. */
 internal class Network {
     val links = FakeRelay()
+    /** The server's packet limit; larger submissions are refused as the real server does. */
+    var maxPacketBytes = Long.MAX_VALUE
     val inboxes = HashMap<UUID, MutableList<Delivery>>()
+    /** Packets need a link between the two ends, as on the real server. */
+    var needsLink = false
 }
 
 /** One installation with a real database and E2EE engine, running the composed runtime. */
@@ -69,6 +87,15 @@ internal class Node(
     private val network: Network,
     /** None by default, so that tests of other behavior count only the traffic they cause. */
     private val features: List<String> = emptyList(),
+    /** The app heap the runtime sizes itself for, as on a device; null for the defaults. */
+    private val heap: Long? = null,
+    /** Zero, so that a background pass ends as soon as a transfer has to wait. */
+    private val quietRounds: Int = 0,
+    private val resumeRounds: Int = quietRounds,
+    /** A build with group chats on. Applies to runtimes created after it is set. */
+    var groups: Boolean = false,
+    private val reactions: Boolean = false,
+    private val groupFiles: Boolean = false,
 ) : AutoCloseable {
     val party = TestParty()
     val identity get() = party.identity
@@ -76,6 +103,9 @@ internal class Node(
     private val client = network.links.Client()
     val endpoint = client.endpoint
     var now = System.currentTimeMillis()
+    private val clockAnchor = us.voidpoint.arqs.chat.runtime.groups.MemoryClockAnchorStore()
+    /** How far the wall clock was moved without any time passing. */
+    var wallJump = 0L
     val scheduler = FakeScheduler()
     val sink = FakeSink()
     private val marks = object : NotificationMarks { override var lastOrder = 0L }
@@ -90,23 +120,40 @@ internal class Node(
 
     val submitted = mutableListOf<CarrierPacket>()
     var submitFailure: TransportFailure? = null
+    /** Acknowledgements are lost, as when the process dies between storing and acknowledging. */
+    var loseAcks = false
     /** Runs while a submission is in flight, after the relay took the packet. */
     var whileSubmitting: (() -> Unit)? = null
     /** Bytes this installation still has for files. */
     var space = Long.MAX_VALUE
+    /** Small packets, so that small test files need several. */
+    val limitStore = MemoryLimitStore().apply { save(us.voidpoint.arqs.chat.core.limits.LimitValues(262_144, 600)) }
+    /** Large packets are taken as known to be accepted, unless a test says otherwise. */
+    val packetChecks = us.voidpoint.arqs.chat.core.limits.MemoryPacketCheckStore()
+        .apply { check = us.voidpoint.arqs.chat.core.limits.PacketCheck(takenBytes = Long.MAX_VALUE) }
+    val downloads = us.voidpoint.arqs.chat.runtime.platform.MemoryDownloadStore()
+    var metered = false
     var listFailure: TransportFailure? = null
     var redeemFailure: TransportFailure? = null
     var redeemRetryAfter: Long? = null
+    /** The next failure hides a redemption that worked. */
+    var redeemCommits = false
     var redeems = 0
     var polls = 0
     var concurrentPolls = 0
     var maxConcurrentPolls = 0
     var pollGate: CompletableDeferred<Unit>? = null
+    /** Holds link listings, which only upkeep asks for. */
+    var listGate: CompletableDeferred<Unit>? = null
 
     val transport: TransportPort = object : TransportPort by client {
         override suspend fun submit(packet: CarrierPacket): TransportResult<SubmissionReceipt> {
             submitted += packet
             submitFailure?.let { return TransportResult.Failed(it) }
+            if (packet.base64Body.length > network.maxPacketBytes) return TransportResult.Failed(TransportFailure.Oversize)
+            if (network.needsLink && network.links.links.none { setOf(it.from, it.to) == setOf(packet.from, packet.to) }) {
+                return TransportResult.Failed(TransportFailure.Unauthorized)
+            }
             val inbox = synchronized(network) { network.inboxes.getOrPut(packet.to) { mutableListOf() } }
             synchronized(network) { inbox += Delivery(UUID.randomUUID(), packet) }
             whileSubmitting?.invoke()
@@ -115,12 +162,18 @@ internal class Node(
             )
         }
 
-        override suspend fun listLinks(): TransportResult<List<RouteLink>> =
-            listFailure?.let { TransportResult.Failed(it) } ?: client.listLinks()
+        override suspend fun listLinks(): TransportResult<List<RouteLink>> {
+            listGate?.await()
+            return listFailure?.let { TransportResult.Failed(it) } ?: client.listLinks()
+        }
 
         override suspend fun redeemLink(code: String, endpoint: UUID): TransportResult<RouteLink> {
             redeems++
-            redeemFailure?.let { return TransportResult.Failed(it, redeemRetryAfter) }
+            redeemFailure?.let {
+                if (redeemCommits) client.redeemLink(code, endpoint)
+                redeemFailure = it.takeUnless { redeemCommits }
+                return TransportResult.Failed(it, redeemRetryAfter)
+            }
             return client.redeemLink(code, endpoint)
         }
 
@@ -136,15 +189,13 @@ internal class Node(
         }
 
         override suspend fun ackReceived(deliveryId: UUID): TransportResult<Unit> {
+            if (loseAcks) return TransportResult.Failed(TransportFailure.Temporary)
             synchronized(network) { network.inboxes[endpoint]?.removeAll { it.id == deliveryId } }
             return TransportResult.Ok(Unit)
         }
     }
 
     var runtime: ChatRuntime
-
-    /** Applies to runtimes created after it is set. */
-    var routeOnlyEnabled = false
 
     init {
         chat.inTransaction {
@@ -169,11 +220,23 @@ internal class Node(
     private fun newRuntime(credentials: (String) -> String? = { "key" }) = ChatRuntime(
         RuntimeDependencies(
             chat = chat, e2ee = party.e2ee, keyProtector = party.protector, sessionKeyProtector = party.protector, credentials = credentials,
-            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features,
-            transports = { transport }, clock = { now }, pairingClock = party.clock, io = Dispatchers.Default,
-            timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10),
-        ).also { it.routeOnlyEnabled = routeOnlyEnabled },
+            notifications = sink, notificationMarks = marks, retries = retries, scheduler = scheduler, picturesDirectory = pictures, storageSpace = { space }, features = features, groups = groups, reactions = reactions, groupFiles = groupFiles, limitStore = limitStore, downloads = downloads, metered = { metered },
+            limits = Limits(user = limitStore::load, checks = packetChecks, clock = { now }).also { limits = it },
+            transports = { transport }, clock = { now + wallJump }, elapsed = { now }, clockAnchor = clockAnchor, pairingClock = party.clock, io = Dispatchers.Default,
+            timing = RuntimeTiming(pollFloorMs = 10, pollBackoffMaxMs = 50, drainFloorMs = 10, backgroundQuietRounds = quietRounds, resumeQuietRounds = resumeRounds),
+            fileLimits = FileLimits(
+                { limits.current().packetBytes },
+                heap?.let(FileLimits::memoryPayload) ?: FileLimits.DEFAULT_MEMORY_PAYLOAD,
+            ),
+            sendLimits = FileLimits(
+                { limits.sendingBytes() },
+                heap?.let(FileLimits::memoryPayload) ?: FileLimits.DEFAULT_MEMORY_PAYLOAD,
+            ),
+            responseCapBytes = heap?.let(FileLimits::responseCap) ?: FileLimits.DEFAULT_RESPONSE_CAP,
+        ),
     )
+
+    lateinit var limits: Limits
 
     /** Process death: reopened database, new engine and runtime over the same durable state. */
     fun restart() {
@@ -181,7 +244,7 @@ internal class Node(
         runtime = newRuntime()
     }
 
-    fun contactId(peer: Node) = "contact-${peer.identity}"
+    fun contactId(peer: Node) = UUID.nameUUIDFromBytes("contact-${peer.identity}".toByteArray()).toString()
     fun conversationId(peer: Node): UUID = UUID.nameUUIDFromBytes((identity + peer.identity).toByteArray())
     fun history(peer: Node) = chat.messageDao().history(conversationId(peer).toString())
     fun outbox(peer: Node) = chat.outboxDao().outboxFor(peer.identity, "Message")

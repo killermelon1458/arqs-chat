@@ -114,6 +114,8 @@ class InstantDeliveryService : Service() {
 class InstantDeliveryRestarter : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        // Making the engine resumes an unfinished transfer while the system still allows a start.
+        (context.applicationContext as ChatApplication).engine
         if (InstantDelivery.enabled(context)) InstantDelivery.start(context)
     }
 }

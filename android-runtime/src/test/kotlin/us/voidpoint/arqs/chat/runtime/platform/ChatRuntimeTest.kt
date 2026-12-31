@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.runtime.platform
 
+import java.util.UUID
 import us.voidpoint.arqs.chat.contract.SessionId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,26 @@ class ChatRuntimeTest {
     }
 
     @Test
+    fun aNotificationCannotPassForSomeoneYouNicknamed() = runBlocking {
+        val alice = node()
+        val bob = node()
+        val carol = node()
+        connect(alice, bob)
+        connect(alice, carol)
+        // Alice calls Bob by the name that Carol shares for herself.
+        val dao = alice.chat.installationDao()
+        val named = dao.contact(alice.contactId(bob))!!
+        dao.updateContact(named.copy(nickname = dao.contact(alice.contactId(carol))!!.peerName))
+
+        carol.send(alice, "it is me")
+        carol.runtime.sync()
+        alice.runtime.sync()
+
+        val title = alice.sink.posted.single { it.text == "it is me" }.title!!
+        assertTrue(title, title != named.peerName && carol.identity.take(8) in title)
+    }
+
+    @Test
     fun backgroundSyncDeliversNotifiesAndSettlesTheReceipt() = runBlocking {
         val (alice, bob) = connected()
         alice.send(bob, "hello")
@@ -112,11 +133,15 @@ class ChatRuntimeTest {
     @Test
     fun retryBudgetAndDeadlinesSurviveProcessDeathWithoutBurst() = runBlocking {
         val (alice, bob) = connected()
+        // Two chats, because a later text of one chat waits for the earlier one.
+        val carol = node()
+        connect(alice, carol)
+        fun attempts() = alice.attempts(bob) + alice.attempts(carol)
         alice.submitFailure = TransportFailure.Temporary
         alice.send(bob, "one")
-        alice.send(bob, "two")
+        alice.send(carol, "two")
         alice.runtime.drain()
-        val before = alice.attempts(bob)
+        val before = attempts()
         assertEquals(2, alice.submitted.size)
 
         repeat(3) {
@@ -124,7 +149,7 @@ class ChatRuntimeTest {
             alice.runtime.sync()
         }
         assertEquals("nothing is due yet", 2, alice.submitted.size)
-        val restarted = alice.attempts(bob)
+        val restarted = attempts()
         assertEquals(before.map { it.packetId }, restarted.map { it.packetId })
         assertEquals(before.map { it.retryDeadlineMs }, restarted.map { it.retryDeadlineMs })
         assertEquals(before.map { it.nextRetryAtMs }, restarted.map { it.nextRetryAtMs })
@@ -136,7 +161,7 @@ class ChatRuntimeTest {
         alice.runtime.drain()
         alice.runtime.drain()
         assertEquals(4, alice.submitted.size)
-        val after = alice.attempts(bob)
+        val after = attempts()
         assertEquals(listOf(1, 1), after.map { it.retryCount })
         assertEquals(before.map { it.retryDeadlineMs }, after.map { it.retryDeadlineMs })
         assertEquals(alice.submitted.take(2).map { it.id }.toSet(), alice.submitted.drop(2).map { it.id }.toSet())
@@ -199,7 +224,7 @@ class ChatRuntimeTest {
 
     /** A route pairing approved on both sides, with no publication by anyone. */
     private fun approvedRoutePairing(alice: Node, bob: Node) = runBlocking {
-        val invitation = alice.runtime.pairing().startPairing(PairingMode.Combined, null).ok()
+        val invitation = alice.runtime.pairing().startPairing(PairingMode.Combined).ok()
         alice.runtime.pairing().prepareRouteOffer(invitation.id).ok()
         val imported = bob.runtime.pairing().importPairing(alice.export(invitation.id), PairingSource.Paste).ok()
         bob.runtime.pairing().approvePairing(
@@ -272,7 +297,7 @@ class ChatRuntimeTest {
     fun deferredInputIsAcceptedInTheSamePassThatPublishesAfterACrash() = runBlocking {
         val alice = node()
         val bob = node()
-        val invitation = alice.runtime.pairing().startPairing(PairingMode.IdentityOnly, null).ok()
+        val invitation = alice.runtime.pairing().startPairing(PairingMode.IdentityOnly).ok()
         val imported = bob.runtime.pairing().importPairing(alice.export(invitation.id), PairingSource.Paste).ok()
         bob.runtime.pairing().approvePairing(
             imported.id, imported.review!!, null,
@@ -341,7 +366,7 @@ class ChatRuntimeTest {
     fun pendingOfferCleanupEndsAfterAServerSwitchOnceTheCodeHasExpired() = runBlocking {
         val alice = node()
         val pairing = alice.runtime.pairing()
-        val start = pairing.startPairing(PairingMode.Combined, null).ok()
+        val start = pairing.startPairing(PairingMode.Combined).ok()
         pairing.prepareRouteOffer(start.id).ok()
         pairing.cancelPairing(start.id).ok()
         alice.runtime.maintain()
@@ -353,30 +378,6 @@ class ChatRuntimeTest {
         val recovery = alice.runtime.pairing().recoverPending()
         assertTrue(recovery.cleanupPending.isEmpty())
         assertEquals(listOf(start.id), recovery.linkMayRemain)
-    }
-
-    @Test
-    fun anApprovedRouteRepairIsRetriedByMaintenanceAfterARestart() = runBlocking {
-        val (alice, bob) = connected()
-        // The harness lists their one link from each side; the relay reports it once.
-        val links = network.links.links.distinctBy { it.id }
-        network.links.links.clear()
-        network.links.links += links
-        for (node in listOf(alice, bob)) {
-            node.routeOnlyEnabled = true
-            node.restart()
-        }
-        val offering = alice.runtime.pairing()
-        val start = offering.startPairing(PairingMode.RouteOnly, alice.contactId(bob)).ok()
-        val offered = offering.prepareRouteOffer(start.id).ok()
-        val bytes = (offering.exportPairing(offered.id) as Admission.Accepted<PairingBytes>).value
-        val answering = bob.runtime.pairing()
-        val review = answering.importPairing(bytes, PairingSource.Camera).ok()
-        answering.approvePairing(review.id, review.review!!, null).ok()
-
-        bob.restart()
-        assertEquals(1, bob.runtime.maintain()!!.routesEstablished)
-        assertTrue(bob.runtime.pairing().exportPairing(review.id) is Admission.Accepted)
     }
 
     @Test
@@ -462,29 +463,59 @@ class ChatRuntimeTest {
         val (alice, bob) = connected()
         val links = network.links.links.toList()
         network.links.links.clear()
-        assertEquals(0, alice.runtime.maintain()!!.linksRevoked)
-        assertEquals("too soon to confirm", 0, alice.runtime.maintain()!!.linksRevoked)
+        assertEquals(0, alice.runtime.maintain()!!.linksPaused)
+        assertEquals("too soon to confirm", 0, alice.runtime.maintain()!!.linksPaused)
 
         network.links.links += links
         alice.now += 61_000
-        assertEquals(0, alice.runtime.maintain()!!.linksRevoked)
+        assertEquals(0, alice.runtime.maintain()!!.linksPaused)
         network.links.links.clear()
-        assertEquals("a link seen again starts over", 0, alice.runtime.maintain()!!.linksRevoked)
+        assertEquals("a link seen again starts over", 0, alice.runtime.maintain()!!.linksPaused)
 
         alice.now += 61_000
         alice.restart()
-        assertEquals(1, alice.runtime.maintain()!!.linksRevoked)
-        assertNull(alice.chat.transportDao().activeRoute(alice.contactId(bob)))
+        assertEquals(1, alice.runtime.maintain()!!.linksPaused)
+        fun route() = alice.chat.transportDao().activeRoute(alice.contactId(bob))!!.status
+        assertEquals(RouteState.Unavailable, route())
         assertNotNull(alice.chat.installationDao().contact(alice.contactId(bob))!!.activeIdentityId)
+
+        // Text that was waiting goes out once the same link is listed again, also after a restart.
+        alice.now += DAY_MS
+        alice.restart()
+        assertEquals(0, alice.runtime.maintain()!!.linksPaused)
+        assertEquals("still missing", RouteState.Unavailable, route())
+        network.links.links += links.map { it.copy(id = UUID.randomUUID()) }
+        alice.runtime.maintain()
+        assertEquals("another link restores nothing", RouteState.Unavailable, route())
+        network.links.links.clear()
+        network.links.links += links
+        alice.runtime.maintain()
+        assertEquals(RouteState.Active, route())
     }
 
     @Test
-    fun aFailedListingRevokesNothing() = runBlocking {
+    fun aPollThatCanMoveNothingIsNotASuccessfulReceive() = runBlocking {
+        val (alice, bob) = connected()
+        val route = alice.chat.transportDao().activeRoute(alice.contactId(bob))!!
+        alice.chat.transportDao().updateRoute(route.copy(status = RouteState.Pending))
+        // Nothing can be held either, so the packet has to stay on the server.
+        alice.chat.supportDatabase().execSQL(
+            "CREATE TRIGGER fail_hold BEFORE INSERT ON quarantine BEGIN SELECT RAISE(ABORT, 'x'); END",
+        )
+        bob.send(alice, "waiting")
+        bob.runtime.sync()
+        repeat(3) { alice.runtime.receive(0) }
+        assertEquals(RuntimeHealth.Area.Receiving, alice.runtime.health.current()?.area)
+        assertNull(alice.runtime.health.lastReceivedAtMs)
+    }
+
+    @Test
+    fun aFailedListingPausesNothing() = runBlocking {
         val (alice, bob) = connected()
         network.links.links.clear()
         alice.listFailure = TransportFailure.Temporary
         repeat(3) {
-            assertEquals(0, alice.runtime.maintain()!!.linksRevoked)
+            assertEquals(0, alice.runtime.maintain()!!.linksPaused)
             alice.now += DAY_MS
         }
         assertNotNull(alice.chat.transportDao().activeRoute(alice.contactId(bob)))

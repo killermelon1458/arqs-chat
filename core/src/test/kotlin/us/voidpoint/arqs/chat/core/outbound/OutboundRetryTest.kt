@@ -111,12 +111,33 @@ class OutboundRetryTest {
         assertEquals(6, h.transport.submitted.size)
     }
 
+    @Test fun attemptsThatNeverLeftTheDeviceDoNotUseUpTheRetries() {
+        h.transport.failure = TransportFailure.Temporary
+        h.transport.neverSent = true
+        val id = h.send()
+        drain()
+        repeat(30) {
+            h.now += 3 * MINUTE
+            drain()
+        }
+        assertEquals(31, h.transport.submitted.size)
+        assertEquals(0, h.packets(id).single().retryCount)
+        assertEquals(OutboundState.Waiting, h.item(id).state)
+
+        h.transport.failure = null
+        h.now += 3 * MINUTE
+        drain()
+        assertEquals(OutboundState.Sent, h.item(id).state)
+    }
+
     @Test fun jitterStaysWithinTwentyPercent() {
         h.transport.failure = TransportFailure.Temporary
         h.random.value = 0.0
         val low = h.send()
         drain()
         assertEquals(h.now + 24 * SECOND, h.item(low).nextAttemptAtMs)
+        h.store.items = emptyMap()
+        h.store.packets = emptyMap()
         h.random.value = 0.999999
         val high = h.send()
         drain()
@@ -170,21 +191,41 @@ class OutboundRetryTest {
         assertEquals(kinds.size, h.transport.submitted.size)
     }
 
-    @Test fun blockRouteLossAndRouteChangeStopWithoutSubmittingOrRetargeting() {
+    @Test fun aBlockOrOtherTrustStopsWithoutSubmittingOrRetargeting() {
         val blocked = h.send()
         h.unavailable(ErrorCode.Blocked)
         drain()
         assertEquals(OutboundState.Failed, h.item(blocked).state)
         h.path = h.path
         val moved = h.send()
-        h.path = h.path.copy(routeId = "route-2", generation = 2)
+        // Another relationship, also when it comes with a new link.
+        h.path = h.path.copy(relationshipId = "rel-2", routeId = "route-2", generation = 2)
         drain()
         assertEquals(OutboundState.Failed, h.item(moved).state)
-        h.path = h.path.copy(relationshipId = "rel-2")
-        drain()
         assertTrue(h.transport.submitted.isEmpty())
         assertTrue(h.sealed.isEmpty())
         assertTrue(h.message(moved).text == "hello")
+    }
+
+    @Test fun aReplacedLinkCarriesWhatWaitedUnderTheSameTrust() {
+        val fresh = h.send()
+        h.path = h.path.copy(routeId = "route-2", generation = 2)
+        drain()
+        assertEquals(1, h.transport.submitted.size)
+        assertEquals("route-2", h.item(fresh).routeId)
+
+        h.transport.failure = TransportFailure.Temporary
+        val tried = h.send()
+        drain()
+        val envelope = h.packets(tried).single().envelope
+        h.transport.failure = null
+        h.path = h.path.copy(routeId = "route-3", generation = 3)
+        h.now += 5 * MINUTE
+        drain()
+        assertEquals("route-3", h.item(tried).routeId)
+        assertTrue(h.packets(tried).last().accepted)
+        assertTrue("sealed once", envelope.contentEquals(h.packets(tried).last().envelope) || h.packets(tried).last().envelope.isEmpty())
+        assertEquals("sealed once each", 2, h.sealed.size)
     }
 
     @Test fun transientUnavailabilityDefersWithoutSpendingBudget() {
@@ -215,7 +256,8 @@ class OutboundRetryTest {
         h.policy = OutboundPolicy(retriesPerMinute = 2)
         h.restart()
         h.transport.failure = TransportFailure.Temporary
-        repeat(4) { h.send() }
+        // Receipts, because a later text to the same person waits for an earlier one.
+        repeat(4) { h.receipt() }
         drain()
         assertEquals("first submissions are not retries", 4, h.transport.submitted.size)
         h.now += 30 * SECOND

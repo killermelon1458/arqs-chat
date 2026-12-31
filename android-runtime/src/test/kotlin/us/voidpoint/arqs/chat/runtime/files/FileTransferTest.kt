@@ -1,5 +1,8 @@
 package us.voidpoint.arqs.chat.runtime.files
 
+import us.voidpoint.arqs.chat.core.ports.TransportFailure
+import us.voidpoint.arqs.chat.core.limits.LimitValues
+import us.voidpoint.arqs.chat.core.limits.PacketCheck
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
@@ -56,6 +59,230 @@ class FileTransferTest {
         chat.fileDao().file(identity, peer.identity, id.toString())
 
     private fun Node.sent(peer: Node, id: UUID) = history(peer).single { it.messageId == id.toString() }
+
+    private suspend fun Node.sendLarge(peer: Node, bytes: ByteArray): UUID {
+        val source = java.io.File.createTempFile("large", ".bin").apply { writeBytes(bytes); deleteOnExit() }
+        val id = UUID.randomUUID()
+        val result = runtime.transfers.send(conversationId(peer), id, "photo.jpg", "image/jpeg", source) { null }
+        assertTrue(result.toString(), result is Admission.Accepted)
+        return id
+    }
+
+    private fun Node.state(id: UUID) = chat.transferDao().byId(id.toString()).singleOrNull()?.state
+
+    /** Runs both sides until [done] or the round limit. */
+    private suspend fun run(a: Node, b: Node, rounds: Int = 60, done: () -> Boolean): Boolean {
+        repeat(rounds) {
+            if (done()) return true
+            a.runtime.sync()
+            b.runtime.sync()
+        }
+        return done()
+    }
+
+    @Test
+    fun aLargeFileIsOfferedThenDownloadedAndReceipted() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob) // features
+        val bytes = content(3_000_000)
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        assertNull(bob.received(alice, id)!!.localName)
+        assertTrue(bob.runtime.transfers.download(bob.conversationId(alice), id) is Admission.Accepted)
+        run(alice, bob) { alice.state(id) == "Done" && bob.state(id) == "Done" }
+        assertTrue("${alice.state(id)} ${bob.state(id)} bob=${bob.outbox(alice).map { "${it.kind} ${it.dedupeKey} ${it.state}" }} alice=${alice.outbox(bob).map { "${it.kind} ${it.state}" }} inbox=${network.inboxes[alice.endpoint]?.size}", alice.state(id) == "Done" && bob.state(id) == "Done")
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+        assertEquals(Evidence.PeerAccepted, alice.sent(bob, id).evidence)
+        assertEquals(SendStatus.Settled, alice.sent(bob, id).sendStatus)
+        alice.runtime.maintain()
+        bob.runtime.maintain()
+        assertTrue("copies stay with history", alice.runtime.files.file(alice.received(bob, id)?.localName ?: alice.chat.fileDao().byMessageId(id.toString()).single().localName!!) != null)
+    }
+
+    @Test
+    fun aSendInterruptedBeforeItsOfferWasRecordedIsOfferedAfterRestart() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val id = alice.sendLarge(bob, content(500_000))
+        val context = alice.chat.transferDao().byId(id.toString()).single().context
+        alice.chat.transferDao().delete(context, id.toString())
+        alice.restart()
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+    }
+
+    @Test
+    fun anIdleTransferUsesNoneOfTheSendLimit() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val id = alice.sendLarge(bob, content(500_000))
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        repeat(600) { alice.runtime.transfers.pump() }
+        assertTrue(alice.runtime.outbound.chargeFileSend())
+    }
+
+    private fun Node.moved(id: UUID) =
+        chat.transferDao().byId(id.toString()).single().let { if (it.sending) it.chunkSends else it.validatedCount.toLong() }
+
+    private fun Node.record(id: UUID) = chat.transferDao().byId(id.toString()).single()
+
+    @Test
+    fun aPausedDownloadKeepsWhatArrivedAcrossRestartsAndFinishesWhenResumed() = runBlocking {
+        for (receiverPauses in listOf(true, false)) {
+            val alice = node(CHAT_FEATURES)
+            val bob = node(CHAT_FEATURES)
+            connect(alice, bob)
+            // Small packets, so that the file has more chunks than are asked for at once.
+            alice.setPacketKib(64)
+            bob.setPacketKib(64)
+            repeat(4) {
+                alice.runtime.maintain()
+                exchange(alice, bob)
+                bob.runtime.maintain()
+                exchange(bob, alice)
+            }
+            val bytes = content(20_000_000)
+            val id = alice.sendLarge(bob, bytes)
+            assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+            bob.runtime.transfers.download(bob.conversationId(alice), id)
+            // The link drops after thirty packets, so that the pause finds the file partly there.
+            var taken = 0
+            alice.whileSubmitting = { if (++taken == 30) alice.submitFailure = TransportFailure.Temporary }
+            // Progress is recorded once a second, so the clocks have to move.
+            suspend fun later(rounds: Int, done: () -> Boolean = { false }) = run(alice, bob, rounds) {
+                alice.now += 2_000
+                bob.now += 2_000
+                done()
+            }
+            assertTrue(later(20) { bob.moved(id) > 0 })
+            alice.whileSubmitting = null
+            assertNotEquals("Done", bob.state(id))
+            fun who() = if (receiverPauses) bob else alice
+            fun other() = if (receiverPauses) alice else bob
+            assertTrue(who().runtime.transfers.pause(who().conversationId(other()), id, true))
+            alice.submitFailure = null
+            later(40)
+            assertEquals("Paused", other().record(id).peerHold)
+            val kept = bob.moved(id)
+            alice.restart()
+            bob.restart()
+            later(40)
+            assertEquals(kept, bob.moved(id))
+            assertTrue(who().record(id).pausedByUser)
+            assertEquals("Active", bob.state(id))
+            assertTrue("part of it: $kept", kept > 0 && kept < bob.record(id).chunkCount)
+            assertTrue(who().runtime.transfers.pause(who().conversationId(other()), id, false))
+            assertTrue("${alice.state(id)} ${bob.state(id)}", later(200) { bob.state(id) == "Done" })
+            assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+        }
+    }
+
+    private fun Node.part(id: UUID) =
+        record(id).ref?.let { runtime.files.file("chunked/obj/$it") }?.takeIf { it.isFile }
+
+    /** A download that stopped part way: thirty packets arrived and the link then failed. */
+    private suspend fun partly(alice: Node, bob: Node, bytes: ByteArray): UUID {
+        alice.setPacketKib(64)
+        bob.setPacketKib(64)
+        repeat(4) {
+            alice.runtime.maintain()
+            exchange(alice, bob)
+            bob.runtime.maintain()
+            exchange(bob, alice)
+        }
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        var taken = 0
+        alice.whileSubmitting = { if (++taken == 30) alice.submitFailure = TransportFailure.Temporary }
+        assertTrue(run(alice, bob, 20) { alice.now += 2_000; bob.now += 2_000; bob.moved(id) > 0 })
+        alice.whileSubmitting = null
+        alice.submitFailure = null
+        return id
+    }
+
+    @Test
+    fun eitherSideCancelsWhileTheOtherIsOfflineAndTheSenderCanSendAgain() = runBlocking {
+        for (features in listOf(CHAT_FEATURES, emptyList())) {
+            for (receiverCancels in listOf(true, false)) {
+                val alice = node(features)
+                val bob = node(features)
+                connect(alice, bob)
+                val bytes = content(20_000_000)
+                val id = partly(alice, bob, bytes)
+                val part = bob.part(id)!!
+                val who = if (receiverCancels) bob else alice
+                val other = if (receiverCancels) alice else bob
+                assertTrue(who.runtime.transfers.cancel(who.conversationId(other), id))
+                assertEquals("Cancelled", who.state(id))
+                if (receiverCancels) assertTrue("deleted at once", !part.exists())
+                // The other side is away, and this one restarts before it ever hears.
+                who.restart()
+                repeat(3) { who.now += 2_000; who.runtime.sync() }
+                assertEquals("Cancelled", who.state(id))
+                other.restart()
+                run(alice, bob, 40) { alice.now += 2_000; bob.now += 2_000; false }
+                assertEquals("Cancelled", alice.state(id))
+                assertEquals("Cancelled", bob.state(id))
+                assertEquals("ByUser", who.record(id).reason)
+                assertEquals("ByPeer", other.record(id).reason)
+                assertTrue("the part is deleted", !part.exists())
+                assertNull(bob.received(alice, id)!!.localName)
+                val kept = alice.chat.fileDao().byMessageId(id.toString()).single().localName!!
+                assertArrayEquals("the sender's file stays", bytes, alice.runtime.files.file(kept)!!.readBytes())
+                assertEquals(SendStatus.Failed, alice.sent(bob, id).sendStatus)
+                assertEquals(
+                    if (receiverCancels) "TRANSFER_ByPeer" else "TRANSFER_ByUser",
+                    alice.sent(bob, id).failureReason,
+                )
+                // Neither a cancel nor a resume does anything now.
+                assertTrue(!who.runtime.transfers.cancel(who.conversationId(other), id))
+                assertTrue(!other.runtime.transfers.pause(other.conversationId(who), id, false))
+                assertNull("only the sender sends again", bob.runtime.transfers.sendAgain(bob.conversationId(alice), id))
+                assertTrue(alice.runtime.transfers.sendAgain(alice.conversationId(bob), id) is Admission.Accepted)
+                val again = alice.history(bob).map { UUID.fromString(it.messageId) }.single { it != id }
+                assertEquals("one stored copy", kept, alice.chat.fileDao().byMessageId(again.toString()).single().localName)
+                assertTrue(run(alice, bob) { bob.state(again) == "Offered" })
+                assertTrue(bob.runtime.transfers.download(bob.conversationId(alice), again) is Admission.Accepted)
+                assertTrue(run(alice, bob, 300) { alice.now += 2_000; bob.now += 2_000; bob.state(again) == "Done" })
+                assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, again)!!.localName!!)!!.readBytes())
+                assertEquals("Cancelled", bob.state(id))
+            }
+        }
+    }
+
+    @Test
+    fun aWaitingFileIsCancelledOrDeclinedFromEitherSide() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        for (receiverDeclines in listOf(true, false)) {
+            val id = alice.sendLarge(bob, content(500_000))
+            assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+            val who = if (receiverDeclines) bob else alice
+            val other = if (receiverDeclines) alice else bob
+            assertTrue(who.runtime.transfers.cancel(who.conversationId(other), id))
+            who.restart()
+            assertTrue(run(alice, bob) { alice.state(id) == "Cancelled" && bob.state(id) == "Cancelled" })
+            assertEquals(if (receiverDeclines) "Declined" else "ByUser", who.record(id).reason)
+            assertEquals("ByPeer", other.record(id).reason)
+            assertTrue(bob.runtime.transfers.download(bob.conversationId(alice), id) is Admission.Rejected)
+        }
+    }
+
+    @Test
+    fun aLargeFileContinuesAfterBothSidesRestartMidway() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val bytes = content(6_000_000)
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        assertTrue(run(alice, bob) { (bob.chat.transferDao().byId(id.toString()).single().validatedCount) > 0 })
+        assertNotEquals("Done", bob.state(id))
+        alice.restart()
+        bob.restart()
+        assertTrue("${alice.state(id)} ${bob.state(id)}", run(alice, bob, 120) { bob.state(id) == "Done" })
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+    }
 
     @Test
     fun calculatedSizesMatchRealSealedEnvelopes() {
@@ -121,7 +348,8 @@ class FileTransferTest {
         assertEquals(1, bob.history(alice).count { it.messageId == id.toString() })
         assertEquals(1, bob.storedFiles().size)
 
-        bob.runtime.lifecycle.deleteHistory(bob.conversationId(alice).toString(), id.toString())
+        val order = bob.history(alice).single { it.messageId == id.toString() }.localOrder
+        bob.runtime.lifecycle.deleteHistory(bob.conversationId(alice).toString(), id.toString(), order)
         network.inboxes.getValue(bob.endpoint) += delivery
         bob.runtime.sync()
         bob.runtime.maintain()
@@ -303,9 +531,9 @@ class FileTransferTest {
             bob.runtime.maintain()
             exchange(bob, alice)
         }
-        assertEquals("avatar1,file1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
+        assertEquals("avatar1,file1,pause1,tacr1,wifi1", bob.chat.installationDao().contact(bob.contactId(alice))!!.features)
         // Bob has no name, so its features travel alone and no name appears.
-        assertEquals("avatar1,file1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
+        assertEquals("avatar1,file1,pause1,tacr1,wifi1", alice.chat.installationDao().contact(alice.contactId(bob))!!.features)
         assertEquals("Peer name", alice.chat.installationDao().contact(alice.contactId(bob))!!.peerName)
         val submitted = alice.submitted.size + bob.submitted.size
         repeat(3) {
@@ -316,4 +544,377 @@ class FileTransferTest {
         }
         assertEquals(submitted, alice.submitted.size + bob.submitted.size)
     }
+
+    private fun Node.setPacketKib(kib: Int) = limitStore.save(LimitValues(packetBytes = kib * 1024L))
+
+    @Test
+    fun onlyThePacketSettingChangesTheLargestFileAndTheChunkSize() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val plans = listOf(256, 1024, 4096).map { alice.setPacketKib(it); alice.runtime.transfers.plan()!! }
+        assertTrue(plans.map { it.chunkSize }.toString(), plans[0].chunkSize < 200_000 && plans[1].chunkSize > 700_000)
+        assertTrue(plans.map { it.limit.bytes }.toString(), plans[1].limit.bytes > 3 * plans[0].limit.bytes)
+        // This test device holds at most 1 MiB per payload, which bounds the largest setting.
+        assertTrue(plans[2].chunkSize >= plans[1].chunkSize)
+    }
+
+    @Test
+    fun aLargerPacketSettingSendsTheSameFileInFewerPackets() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        alice.setPacketKib(1024)
+        bob.setPacketKib(1024)
+        val bytes = content(6_000_000)
+        val before = alice.submitted.size
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        assertTrue(run(alice, bob, 120) { bob.state(id) == "Done" })
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+        assertTrue("${alice.submitted.size - before}", alice.submitted.size - before < 20)
+    }
+
+    /** A new installation: default limits, and nothing known about the server. */
+    private fun Node.asInstalled() {
+        limitStore.save(LimitValues())
+        packetChecks.check = PacketCheck()
+    }
+
+    private suspend fun Node.transferTo(peer: Node, bytes: ByteArray): UUID {
+        runtime.transfers.checkPacketSize(conversationId(peer))
+        val id = sendLarge(peer, bytes)
+        assertTrue(run(this, peer) { peer.state(id) == "Offered" })
+        peer.runtime.transfers.download(peer.conversationId(this), id)
+        return id
+    }
+
+    private suspend fun arrives(from: Node, to: Node, id: UUID, bytes: ByteArray) {
+        assertTrue("${from.state(id)} ${to.state(id)}", run(from, to, 120) { from.state(id) == "Done" && to.state(id) == "Done" })
+        assertArrayEquals(bytes, to.runtime.files.file(to.received(from, id)!!.localName!!)!!.readBytes())
+    }
+
+    /** Runs [then] once, right after the server took the [count]th piece of a file from here on. */
+    private fun Node.afterPieces(count: Int, then: () -> Unit) {
+        var taken = 0
+        whileSubmitting = {
+            if (submitted.last().base64Body.length > 100_000 && ++taken == count) then()
+        }
+    }
+
+    private fun Node.largestSent() = submitted.maxOf { it.base64Body.length }
+
+    @Test
+    fun aNewInstallationUsesLargePacketsOnceTheServerHasTakenOne() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        alice.asInstalled()
+        bob.asInstalled()
+        network.maxPacketBytes = 1_048_576
+        val bytes = content(6_000_000)
+        val before = alice.submitted.size
+        val id = alice.transferTo(bob, bytes)
+        assertEquals("the padding leaves nothing behind", 1, bob.history(alice).count { it.content == "photo.jpg" })
+        arrives(alice, bob, id, bytes)
+        assertTrue("${alice.submitted.size - before}", alice.submitted.size - before < 20)
+        assertEquals(0, bob.runtime.deferredStatus()!!.let { it.refused + it.expired + it.pending })
+
+        // Known from now on, also after a restart.
+        alice.restart()
+        val checked = alice.submitted.size
+        alice.runtime.transfers.checkPacketSize(alice.conversationId(bob))
+        assertEquals(checked, alice.submitted.size)
+        assertEquals(1_048_576, alice.limits.sendingBytes())
+    }
+
+    @Test
+    fun aServerThatRefusesTheDefaultSizeCostsNoTransfer() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        alice.asInstalled()
+        bob.asInstalled()
+        network.maxPacketBytes = 262_144
+        val bytes = content(3_000_000)
+        val id = alice.transferTo(bob, bytes)
+        val refused = alice.submitted.count { it.base64Body.length > 262_144 }
+        assertEquals("only the padding", 1, refused)
+        arrives(alice, bob, id, bytes)
+        assertEquals("nothing was offered twice", 1, alice.chat.transferDao().all().size)
+        alice.restart()
+        exchange(alice, bob)
+        val again = content(700_000)
+        arrives(alice, bob, alice.transferTo(bob, again), again)
+        assertEquals("not tried again", refused, alice.submitted.count { it.base64Body.length > 262_144 })
+    }
+
+    @Test
+    fun withoutAnAnswerTheSmallerSizeIsUsed() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        alice.asInstalled()
+        alice.submitFailure = TransportFailure.Temporary
+        alice.runtime.transfers.checkPacketSize(alice.conversationId(bob))
+        alice.submitFailure = null
+        alice.submitted.clear()
+        val bytes = content(3_000_000)
+        arrives(alice, bob, alice.transferTo(bob, bytes), bytes)
+        assertTrue("${alice.largestSent()}", alice.largestSent() <= 262_144)
+        // Tried again with a later file.
+        alice.now += 11 * 60_000
+        alice.runtime.transfers.checkPacketSize(alice.conversationId(bob))
+        assertEquals(1_048_576, alice.limits.sendingBytes())
+    }
+
+    @Test
+    fun mobileDataIsNotSpentOnTheCheck() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        alice.asInstalled()
+        alice.metered = true
+        val before = alice.submitted.size
+        alice.runtime.transfers.checkPacketSize(alice.conversationId(bob), 1_000_000)
+        assertEquals(before, alice.submitted.size)
+        // A file that only fits larger packets cannot go without it.
+        val huge = 2_000_000_000L
+        val source = java.io.File.createTempFile("huge", ".bin").apply { deleteOnExit() }
+        java.io.RandomAccessFile(source, "rw").use { it.setLength(huge) }
+        val sent = alice.runtime.transfers.send(alice.conversationId(bob), UUID.randomUUID(), "huge", "a/b", source) { null }
+        assertEquals(ErrorCode.Temporary, (sent as Admission.Rejected).error.code)
+        alice.runtime.transfers.checkPacketSize(alice.conversationId(bob), huge)
+        assertEquals(1_048_576, alice.limits.sendingBytes())
+        source.delete()
+        assertTrue(alice.runtime.transfers.plan()!!.limit.bytes > huge)
+    }
+
+    @Test
+    fun twoSidesWithDifferentPacketSizesUseTheSmaller() = runBlocking {
+        for ((mine, theirs) in listOf(256 to 1024, 1024 to 256)) {
+            val (alice, bob) = connected()
+            exchange(alice, bob)
+            alice.setPacketKib(mine)
+            bob.setPacketKib(theirs)
+            alice.submitted.clear()
+            val bytes = content(3_000_000)
+            arrives(alice, bob, alice.transferTo(bob, bytes), bytes)
+            assertTrue("$mine $theirs ${alice.largestSent()}", alice.largestSent() <= 262_144)
+        }
+    }
+
+    @Test
+    fun aTransferUnderWaySurvivesTheUpdateToLargerPackets() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val bytes = content(3_000_000)
+        alice.afterPieces(4) { alice.submitFailure = TransportFailure.Temporary }
+        val id = alice.transferTo(bob, bytes)
+        assertTrue(run(alice, bob, 20) { alice.now += 2_000; bob.now += 2_000; bob.moved(id) > 0 })
+        assertNotEquals("Done", bob.state(id))
+        alice.whileSubmitting = null
+        alice.submitFailure = null
+        val chunk = alice.chat.transferDao().byId(id.toString()).single().chunkSize
+        for (node in listOf(alice, bob)) {
+            node.restart()
+            node.asInstalled()
+        }
+        arrives(alice, bob, id, bytes)
+        assertEquals(chunk, alice.chat.transferDao().byId(id.toString()).single().chunkSize)
+        assertEquals(1, alice.chat.transferDao().all().size)
+    }
+
+    @Test
+    fun aLimitLoweredDuringATransferOffersItAgainInSmallerPackets() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        alice.setPacketKib(1024)
+        bob.setPacketKib(1024)
+        network.maxPacketBytes = 1_048_576
+        val bytes = content(6_000_000)
+        val waiting = alice.sendLarge(bob, content(700_000))
+        alice.afterPieces(3) { network.maxPacketBytes = 262_144 }
+        val first = alice.transferTo(bob, bytes)
+        assertTrue(run(alice, bob) { alice.chat.transferDao().all().size == 3 })
+        val again = UUID.fromString(
+            alice.chat.transferDao().all().single { it.transferId !in setOf(first.toString(), waiting.toString()) }.transferId,
+        )
+        assertTrue(run(alice, bob) { bob.state(again) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), again)
+        arrives(alice, bob, again, bytes)
+        assertEquals("Cancelled", alice.state(first))
+        assertEquals("not cut yet, so it needs no new offer", "Offered", alice.state(waiting))
+    }
+
+    @Test
+    fun aFileRefusedAsOnePacketGoesAgainInPieces() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        alice.setPacketKib(1024)
+        network.maxPacketBytes = 262_144
+        val bytes = content(500_000)
+        val id = alice.sendFile(bob, bytes)
+        // Our own copy, as the engine keeps it.
+        val contact = alice.chat.installationDao().contact(alice.contactId(bob))!!
+        alice.chat.fileDao().save(
+            FileTransferEntity(
+                bob.identity, alice.identity, id.toString(), contact.conversationId, contact.relationshipId!!, "data.bin",
+                "application/octet-stream", bytes.size.toLong(), "x", alice.runtime.files.write(bytes), null, alice.now,
+            ),
+        )
+        assertTrue(run(alice, bob) { alice.chat.transferDao().all().size == 1 })
+        val again = UUID.fromString(alice.chat.transferDao().all().single().transferId)
+        assertTrue(run(alice, bob) { bob.state(again) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), again)
+        arrives(alice, bob, again, bytes)
+        val old = alice.sent(bob, id)
+        assertEquals("TRANSFER_PacketSize", old.failureReason)
+        assertEquals(false, old.retryable)
+        repeat(3) { exchange(alice, bob) }
+        assertEquals("once", 1, alice.chat.transferDao().all().size)
+    }
+
+    @Test
+    fun crashesBetweenStoringAndAcknowledgingLoseNothing() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val bytes = content(2_000_000)
+        val id = alice.sendLarge(bob, bytes)
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        bob.loseAcks = true
+        assertTrue(run(alice, bob) { bob.chat.transferDao().byId(id.toString()).single().validatedCount > 0 })
+        bob.restart()
+        alice.loseAcks = true
+        repeat(3) { alice.runtime.sync(); bob.runtime.sync() }
+        bob.restart()
+        alice.restart()
+        bob.loseAcks = false
+        alice.loseAcks = false
+        assertTrue("${alice.state(id)} ${bob.state(id)}", run(alice, bob, 120) { alice.state(id) == "Done" && bob.state(id) == "Done" })
+        assertArrayEquals(bytes, bob.runtime.files.file(bob.received(alice, id)!!.localName!!)!!.readBytes())
+        assertEquals(1, bob.history(alice).count { it.messageId == id.toString() })
+    }
+
+    // Codex review of 0.25.1
+
+    private fun framesTo(sender: Node, receiver: Node) =
+        sender.submitted.count { it.to == receiver.endpoint && it.base64Body.length > 10_000 }
+
+    /** A transfer under way whose next packets the server does not take. */
+    private suspend fun stuckFrames(): Triple<Node, Node, UUID> {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val id = alice.sendLarge(bob, content(900_000))
+        assertTrue(run(alice, bob) { bob.state(id) == "Offered" })
+        bob.runtime.transfers.download(bob.conversationId(alice), id)
+        // The server stops taking packets once the first piece is through; the next one stays waiting.
+        var refused = -1
+        alice.whileSubmitting = {
+            if (refused < 0 && alice.submitted.last().base64Body.length > 10_000) {
+                alice.submitFailure = TransportFailure.Temporary
+                refused = alice.submitted.size
+            }
+        }
+        assertTrue(run(alice, bob, 40) {
+            alice.now += 20_000
+            bob.now += 20_000
+            refused >= 0 && alice.submitted.size > refused
+        })
+        alice.whileSubmitting = null
+        alice.submitFailure = null
+        return Triple(alice, bob, id)
+    }
+
+    private suspend fun laterFrames(alice: Node, bob: Node): Int {
+        val before = framesTo(alice, bob)
+        repeat(5) { alice.now += 60_000; alice.runtime.transfers.pump() }
+        return framesTo(alice, bob) - before
+    }
+
+    @Test
+    fun noWaitingFramePacketIsSentAfterABlock() = runBlocking {
+        val (alice, bob, _) = stuckFrames()
+        alice.runtime.lifecycle.setBlocked(alice.contactId(bob), true)
+        assertEquals(0, laterFrames(alice, bob))
+    }
+
+    @Test
+    fun noWaitingFramePacketIsSentAfterACancel() = runBlocking {
+        val (alice, bob, id) = stuckFrames()
+        assertTrue(alice.runtime.transfers.cancel(alice.conversationId(bob), id))
+        assertEquals(0, laterFrames(alice, bob))
+    }
+
+    @Test
+    fun noWaitingFramePacketIsSentWhilePaused() = runBlocking {
+        val (alice, bob, id) = stuckFrames()
+        assertTrue(alice.runtime.transfers.pause(alice.conversationId(bob), id, true))
+        assertEquals(0, laterFrames(alice, bob))
+        assertTrue(alice.runtime.transfers.pause(alice.conversationId(bob), id, false))
+        assertTrue(run(alice, bob, 120) { alice.now += 2_000; bob.now += 2_000; bob.state(id) == "Done" })
+    }
+
+    @Test
+    fun aCancelThatArrivesBeforeItsOfferStillCancels() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val id = alice.sendLarge(bob, content(500_000))
+        alice.runtime.sync()
+        val offer = synchronized(network) {
+            network.inboxes.getValue(bob.endpoint).toList().also { network.inboxes.getValue(bob.endpoint).clear() }
+        }
+        assertTrue(offer.isNotEmpty())
+        // The offer reached the server before the cancel; only the order of arrival differs.
+        alice.runtime.transfers.cancel(alice.conversationId(bob), id)
+        alice.runtime.sync()
+        bob.runtime.sync()
+        synchronized(network) { network.inboxes.getValue(bob.endpoint).addAll(offer) }
+        bob.runtime.sync()
+        bob.runtime.transfers.pump()
+        assertTrue(bob.state(id).toString(), bob.state(id) != "Offered")
+        assertTrue(bob.history(alice).none { it.messageId == id.toString() })
+    }
+
+    @Test
+    fun anOfferOverTheLimitLeavesNoUnusableEntry() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val ids = (1..22).map { alice.sendLarge(bob, content(150_000 + it)) }
+        repeat(8) { exchange(alice, bob) }
+        val shown = bob.history(alice).map { it.messageId }.toSet()
+        assertEquals(20, shown.size)
+        assertTrue(ids.filter { it.toString() in shown }.all { bob.state(it) == "Offered" })
+        assertTrue("the sender hears", ids.filter { it.toString() !in shown }.all { alice.state(it) == "Cancelled" })
+    }
+
+    @Test
+    fun aDownloadStopsWhenTheSpaceForFilesIsGone() = runBlocking {
+        val (alice, bob) = connected()
+        val id = partly(alice, bob, content(20_000_000))
+        bob.space = 0
+        suspend fun later() = run(alice, bob, 20) { alice.now += 2_000; bob.now += 2_000; false }
+        later()
+        val kept = bob.moved(id)
+        later()
+        assertEquals(kept, bob.moved(id))
+        assertTrue(bob.record(id).pausedByUser)
+        bob.space = Long.MAX_VALUE
+        assertTrue(bob.runtime.transfers.pause(bob.conversationId(alice), id, false))
+        assertTrue(run(alice, bob, 200) { alice.now += 2_000; bob.now += 2_000; bob.state(id) == "Done" })
+    }
+
+    @Test
+    fun spaceAlreadyPromisedIsAddedWithoutOverflow() = runBlocking {
+        val (alice, bob) = connected()
+        exchange(alice, bob)
+        val first = alice.sendLarge(bob, content(500_000))
+        val second = alice.sendLarge(bob, content(500_001))
+        assertTrue(run(alice, bob) { bob.state(first) == "Offered" && bob.state(second) == "Offered" })
+        bob.chat.supportDatabase().execSQL(
+            "UPDATE chunk_transfer SET size = ? WHERE transferId = ?", arrayOf<Any>(Long.MAX_VALUE - 10, first.toString()),
+        )
+        bob.chat.supportDatabase().execSQL(
+            "UPDATE chunk_transfer SET state = 'Accepted', ref = 'r-x' WHERE transferId = ?", arrayOf<Any>(first.toString()),
+        )
+        bob.space = 1_000_000_000
+        assertTrue(bob.runtime.transfers.download(bob.conversationId(alice), second) is Admission.Rejected)
+    }
+
 }

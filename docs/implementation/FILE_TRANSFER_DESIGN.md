@@ -1,6 +1,6 @@
 # File transfer design
 
-**Date:** 2026-12-25. **Status:** design for security and durability review. No code yet. Nothing here is accepted until that review.
+**Date:** 2026-12-25. **Status:** implemented since 0.7.0 and changed several times since, above all by 1 MB packets (0.26.0). This is the original design; the [changelog](../../CHANGELOG.md) has the later changes.
 
 **Sources:** Agent Exchange `followups/2026-12-24-owner-test-feedback-and-file-transfer.md` part B (`5e9f171`), amended and overridden by `2026-12-25-file-size-limits-and-pictures.md` (`6d06983`) and the owner's later removal of the total test traffic cap. Code at `8cbf49c`. Dependencies: ARQS `471ddc7e0ecd86b745294072cc308d239f19f47d`, E2EE `8c83d1ae19816c28aa39c059b15addfeae95ae92`, TACR `v0.1.0-alpha.2`.
 
@@ -115,6 +115,18 @@ Derived values:
 | 7,600,000 | 5,699,459 (7,599,999) | 5,699,451 | 5,699,453 | 5,699,417 | 178,105 | 1.015 TB |
 
 These are calculated from the pinned sources, not yet measured. They match the estimates in the amendment. The 256 KiB limit is the source default; the deployed value is confirmed by the live single-byte boundary test.
+
+**Defaults since 0.26.0:** packets of 1 MiB and 1,200 sends a minute. The live server took a packet of 1,048,576 accounted bytes and refused one of 1,048,577 (2026-12-29).
+
+What a file is cut into is fixed once the other side has accepted it, so the size is settled first. Before the first file that needs it, the sender submits one packet of padding at the size wanted. It is an ordinary sealed transfer frame that the receiving engine ignores, and it expires after a minute. The answer is kept across restarts:
+
+- **Taken:** that size is used from then on.
+- **Refused:** 256 KiB is used, and the larger size is tried again after a week or when the setting changes.
+- **No answer within 10 seconds, or mobile data:** 256 KiB for this file. Tried again with a file at least 10 minutes later.
+
+If a server lowers its limit later, a transfer cut for the old size is offered again as a new message, and a file refused as a single packet is sent again in pieces. In both cases the other person may have to accept again. A transfer keeps its chunk size across an app update.
+
+What is queued at the server ahead of a text is bounded in bytes, not in chunks: the first request is for at most 24 MB, and after that for what arrived in the last 8 seconds, at least about 3 MB. So larger packets do not make a text wait longer on a slow link.
 
 The receiver puts its own `max_frame` in `file.accept.v1`, and the sender uses `B = min(own B, max_frame)`. If that `B` cannot hold the file, the transfer fails with that reason before any hashing.
 
