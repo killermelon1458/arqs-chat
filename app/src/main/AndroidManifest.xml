@@ -109,6 +109,14 @@
                 android:value="Finishing a pairing the user has just approved, for some minutes at most, while the other person answers." />
         </service>
         <service
+            android:name=".PictureService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Preparing a very large picture for viewing after the user asked for it, for some minutes at most, with its progress and a way to cancel." />
+        </service>
+        <service
             android:name=".PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />

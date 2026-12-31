@@ -141,6 +141,11 @@ fun SettingsSection(model: AppViewModel, section: Section) {
                     }
                 }
             }
+            model.large?.let { large ->
+                val total by large.total.collectAsStateWithLifecycle()
+                LaunchedEffect(large) { withContext(Dispatchers.IO) { large.count() } }
+                PreparedPictures(total, large::freeAll)
+            }
             val playback = remember(context) { Playback.of(context) }
             Tiles(
                 "Playback",
@@ -194,6 +199,19 @@ fun SettingsSection(model: AppViewModel, section: Section) {
 private fun Swatch(palette: Palette) {
     Box(Modifier.size(32.dp).background(palette.accent, CircleShape), contentAlignment = Alignment.Center) {
         Box(Modifier.size(18.dp).background(palette.base, CircleShape))
+    }
+}
+
+@Composable
+internal fun PreparedPictures(bytes: Long, onFree: () -> Unit) = Tiles(
+    "Very large pictures",
+    "After View picture, a very large picture opens at once because parts of it are kept ready. Freeing this storage deletes no picture.",
+) {
+    row {
+        InfoRow(
+            "Storage used", if (bytes > 0) formatSize(bytes) else "None", icon = Icons.Outlined.Image,
+            action = if (bytes > 0) ({ TextButton(onFree) { Label("Free up ${formatSize(bytes)}") } }) else null,
+        )
     }
 }
 

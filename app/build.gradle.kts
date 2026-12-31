@@ -53,8 +53,10 @@ android {
         buildConfigField("boolean", "VOICE", voice.toString())
         // SVG drawings are ordinary files unless -Psvg is given.
         buildConfigField("boolean", "SVG", svg.toString())
+        // Very large pictures are ordinary files unless -PlargePictures is given.
+        buildConfigField("boolean", "LARGE_PICTURES", providers.gradleProperty("largePictures").isPresent.toString())
         // Read by scripts/release-check.py, which says what an APK contains.
-        manifestPlaceholders["features"] = listOf("groups", "reactions", "voice", "groupFiles", "svg")
+        manifestPlaceholders["features"] = listOf("groups", "reactions", "voice", "groupFiles", "svg", "largePictures")
             .filter { providers.gradleProperty(it).isPresent }.joinToString(" ").ifEmpty { "none" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

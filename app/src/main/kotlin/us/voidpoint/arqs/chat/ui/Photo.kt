@@ -8,7 +8,9 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -77,7 +79,7 @@ fun rememberPhoto(model: AppViewModel, conversation: ConversationId, message: Me
     // A video is never a picture, and need not be read into memory to find that out.
     val video = canPlay(message)
     val key = PhotoKey(conversation, message.id, message.direction)
-    val photo by produceState(model.photos.peek(key), key, attachment?.available) {
+    val photo by produceState(model.photos.peek(key), key, attachment?.available, model.photos.renewed[key]) {
         value = if (attachment?.available == true && !video) model.photos.get(key) else null
     }
     return photo
@@ -92,7 +94,7 @@ class PhotoActions(
 /** At most so many pixels on the longer side; the part on the screen is read anew when it is enlarged. */
 private const val WHOLE = 4096
 
-private class OpenedPhoto(val whole: ImageBitmap?, val drawing: ByteArray?, val photo: PhotoFile?)
+private class OpenedPhoto(val whole: ImageBitmap?, val drawing: ByteArray?, val photo: PictureParts?)
 
 /** A full screen window of its own: Back closes it and the chat behind stays where it was. */
 @Composable
@@ -102,6 +104,7 @@ fun PhotoViewer(
     message: Message,
     actions: PhotoActions,
     onClose: () -> Unit,
+    large: LargeSlot? = null,
 ) {
     val attachment = message.attachment ?: return
     val key = PhotoKey(conversation, message.id, message.direction)
@@ -111,7 +114,7 @@ fun PhotoViewer(
         model.photos.peek(key)?.let { value = OpenedPhoto(it.image, null, null) }
         val stored = model.engine.storedPhoto(key) ?: return@produceState
         val drawing = withContext(Dispatchers.IO) { runCatching { stored.drawing() }.getOrNull() }
-        val photo = if (drawing != null) null else withContext(Dispatchers.IO) { runCatching { stored.open() }.getOrNull() }
+        val photo = if (drawing != null) null else withContext(Dispatchers.IO) { runCatching { stored.parts() }.getOrNull() }
         val whole = if (drawing != null) decodeImage(drawing, WHOLE) else withContext(Dispatchers.IO) {
             // Half of it is still sharp on most screens when there is not enough memory for more.
             listOf(WHOLE, WHOLE / 2).firstNotNullOfOrNull { runCatching { photo?.whole(it) }.getOrNull() }?.asImageBitmap()
@@ -144,6 +147,14 @@ fun PhotoViewer(
             },
             pixels = opened?.photo?.size?.let { IntSize(it.width, it.height) },
             raw = opened?.photo?.raw == true,
+            large = large?.let { slot ->
+                when (val state = slot.state) {
+                    is LargeState.Offered -> Triple("View picture", Icons.Default.ZoomIn) { onClose(); slot.onView() }
+                    // It ends here before it is taken away.
+                    is LargeState.Ready -> Triple(freeLabel(state), Icons.Default.CleaningServices) { onClose(); slot.onFree() }
+                    else -> null
+                }
+            },
         )
     }
 }
@@ -212,6 +223,8 @@ fun PhotoViewerContent(
     pixels: IntSize? = null,
     /** The picture inside a raw photo is what is seen. */
     raw: Boolean = false,
+    /** What can be done with a very large picture. */
+    large: Triple<String, ImageVector, () -> Unit>? = null,
 ) {
     var area by remember { mutableStateOf(IntSize.Zero) }
     val most = if (pixels == null) if (sharpen == null) 8f else 20f else mostZoom(area, pixels)
@@ -295,6 +308,7 @@ fun PhotoViewerContent(
             Control("Reply", Icons.AutoMirrored.Filled.Reply, actions.onReply)
             Control("Save", Icons.Default.Download, actions.onSave)
             if (sharpen != null && pixels == null || raw) Control("Open in another app", Icons.AutoMirrored.Filled.OpenInNew, actions.onOpenElsewhere)
+            large?.let { (label, icon, run) -> Control(label, icon, run) }
             Control("Info", Icons.Default.Info, actions.onInfo)
             Control("Delete from this device", Icons.Default.Delete, actions.onDelete)
         }
@@ -305,7 +319,7 @@ fun PhotoViewerContent(
 internal fun mostZoom(area: IntSize, pixels: IntSize): Float {
     if (area.width <= 0 || area.height <= 0) return 8f
     val fitted = minOf(area.width.toFloat(), area.height * pixels.width.toFloat() / pixels.height)
-    return (2 * pixels.width / fitted).coerceIn(8f, 60f)
+    return (2 * pixels.width / fitted).coerceIn(8f, 200f)
 }
 
 /**

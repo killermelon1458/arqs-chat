@@ -37,6 +37,8 @@ class LoadCache<K : Any, V : Any>(private val limit: Int, private val load: susp
 
     fun peek(key: K): V? = values[key]
 
+    fun forget(key: K) { values.remove(key) }
+
     suspend fun get(key: K): V? = values[key] ?: loading.withLock {
         values[key] ?: load(key)?.also {
             values[key] = it

@@ -82,6 +82,9 @@ open class LocalFiles(
         kept(name).deleteRecursively()
     }
 
+    /** Holds a folder for each file that something was made of. */
+    val keptRoot get() = File(directory, KEPT)
+
     /** The folder for what the app made of the file of this name, such as its preview. */
     fun kept(name: String) = File(File(directory, KEPT), name.replace('/', '_'))
 

@@ -20,6 +20,19 @@ import us.voidpoint.arqs.chat.ui.logic.liesOnItsSide
 import us.voidpoint.arqs.chat.ui.logic.looksLikeImage
 import us.voidpoint.arqs.chat.ui.logic.stored
 
+/** What the viewer reads a picture from. Calls block; one at a time. */
+interface PictureParts : AutoCloseable {
+    /** As it is seen. */
+    val size: Size
+    val raw: Boolean
+
+    /** All of it, at most [longest] pixels on the longer side. */
+    fun whole(longest: Int): Bitmap?
+
+    /** One part of it, with about as many pixels as asked for but never more than it has. */
+    fun part(part: Part, width: Int, height: Int): Bitmap?
+}
+
 /**
  * A photo that is read from its file in parts and never held as a whole. What showing it costs is known from
  * its header, before anything is decoded. Of a raw photo it is the picture that the camera stored inside.
@@ -31,24 +44,21 @@ class PhotoFile private constructor(
     private val bytes: ByteArray?,
     private val stored: Size,
     private val orientation: Int,
-    val raw: Boolean,
+    override val raw: Boolean,
     private val inStrips: Boolean,
-) : AutoCloseable {
-    /** As it is seen. */
-    val size: Size = if (liesOnItsSide(orientation)) Size(stored.height, stored.width) else stored
+) : PictureParts {
+    override val size: Size = if (liesOnItsSide(orientation)) Size(stored.height, stored.width) else stored
 
     private var parts: BitmapRegionDecoder? = null
 
-    /** All of it, at most [longest] pixels on the longer side. */
-    fun whole(longest: Int): Bitmap? {
+    override fun whole(longest: Int): Bitmap? {
         var sample = 1
         while (maxOf(stored.width, stored.height) / sample > longest) sample *= 2
         val bitmap = (if (inStrips) strips(sample) else null) ?: decode(sample) ?: return null
         return upright(bitmap, orientation)
     }
 
-    /** One part of it, with about as many pixels as asked for but never more than it has. */
-    fun part(part: Part, width: Int, height: Int): Bitmap? {
+    override fun part(part: Part, width: Int, height: Int): Bitmap? {
         val decoder = parts ?: open()?.also { parts = it } ?: return null
         val place = part.stored(orientation)
         val rect = Rect(
@@ -106,7 +116,7 @@ class PhotoFile private constructor(
 
     companion object {
         /** Read at no less than this part of what the screen can show. */
-        private const val ENOUGH = 0.8f
+        internal const val ENOUGH = 0.8f
         private const val STRIP = 2048
 
         /** The most that is shown by itself. On the slowest phone tried, a preview of that takes three seconds, once. */

@@ -37,7 +37,11 @@ class PairingUiState {
     var busy by mutableStateOf(false)
 }
 
-class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
+class AppViewModel(
+    val engine: ChatEngine, private val saved: SavedStateHandle = SavedStateHandle(),
+    /** Null where a very large picture is a file like any other. */
+    val large: LargePictures? = null,
+) : ViewModel() {
     var stack by mutableStateOf(
         saved.get<ArrayList<String>>(STACK)?.mapNotNull(::decode)?.takeIf { it.isNotEmpty() }
             ?: listOf<Screen>(Screen.Conversations),
@@ -110,6 +114,16 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
 
     /** Decoded pictures of the chat, so that scrolling does not decode them again. */
     val photos = PictureCache { engine.storedPhoto(it) }
+    /** A picture that a notification asked for, until its chat has opened it. */
+    var openPicture by mutableStateOf<Pair<MessageId, Direction>?>(null)
+
+    init {
+        large?.let { all ->
+            viewModelScope.launch { all.finished.collect { photos.forget(it) } }
+            viewModelScope.launch { all.notices.collect { message = it } }
+        }
+    }
+
     val videos = LoadCache<PhotoKey, VideoPreview>(24) { key ->
         engine.file(key.conversation, key.message, key.direction)?.let { readVideoPreview(it) }
     }

@@ -581,6 +581,9 @@ class RoomChatEngine(
     override suspend fun file(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? =
         stored(conversation, message, direction) { runtime.files.file(it) }
 
+    /** Where all that the app made of files is kept, each in the folder that [kept] gives. */
+    val keptFiles: java.io.File get() = runtime.files.keptRoot
+
     override suspend fun kept(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? =
         stored(conversation, message, direction) { name -> runtime.files.kept(name).takeIf { runtime.files.file(name) != null } }
 

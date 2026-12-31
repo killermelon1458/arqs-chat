@@ -216,8 +216,8 @@ internal class Huffman(val counts: IntArray, val values: ByteArray) {
 }
 
 /** Reads the packed data of a JPEG bit by bit, without the bytes that are put in after 0xff. */
-internal class JpegBits(private val source: PhotoSource) {
-    private val window = ByteArray(1 shl 16)
+internal class JpegBits(private val source: PhotoSource, ahead: Int = 1 shl 16) {
+    private val window = ByteArray(ahead)
     private var from = 0L
     private var filled = 0
     private var next = 0
@@ -431,8 +431,13 @@ class LargeJpeg private constructor(private val source: PhotoSource, private val
     val tilesAcross get() = columns
     val tilesDown get() = (height + TILE - 1) / TILE
 
-    /** Segments that belong into any JPEG with colours of this one. */
-    val colours: List<ByteArray> get() = layout.colours
+    /** Rows of units in one tile of the file, and in one tile of what [walk] gives. */
+    val tileRows get() = TILE / layout.unitHeight
+    val quarterTileRows get() = 4 * tileRows
+
+    /** The colour profile, as segments that belong into any JPEG with colours of this one. None for a gray one. */
+    val profile: List<ByteArray> get() =
+        if (layout.components.size == 1) emptyList() else layout.colours.filter { it[1] == 0xe2.toByte() }
 
     /**
      * Goes through all of it. [onRow] gets the index entry of each row of units and its pixels at a quarter of the
@@ -648,7 +653,8 @@ class LargeJpeg private constructor(private val source: PhotoSource, private val
         out.segment(0xdd, byteArrayOf((units shr 8).toByte(), units.toByte()))
         out.segment(0xda, byteArrayOf(parts.size.toByte()) +
             parts.flatMap { listOf(it.id.toByte(), (it.dc shl 4 or it.ac).toByte()) }.toByteArray() + byteArrayOf(0, 63, 0))
-        val bits = JpegBits(source)
+        // Little is needed of each row, and the next one is far away.
+        val bits = JpegBits(source, 1 shl 12)
         val dcs = parts.map { layout.dc[it.dc]!! }
         val written = parts.map { layout.dc[it.dc]!!.complete() }
         val predicted = IntArray(3)

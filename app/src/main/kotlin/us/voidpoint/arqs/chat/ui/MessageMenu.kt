@@ -48,10 +48,17 @@ fun messageActions(
     onDelete: () -> Unit,
     onResend: () -> Unit = {},
     onCopyName: () -> Unit = {},
+    large: LargeSlot? = null,
 ): List<MessageAction> = buildList {
     add(MessageAction("Reply", run = onReply))
     if (message.attachment == null) add(MessageAction("Copy", run = onCopy))
     if (message.attachment?.available == true) add(MessageAction("Save", run = onSave))
+    when (val state = large?.state) {
+        is LargeState.Offered -> add(MessageAction("View picture", run = large.onView))
+        is LargeState.Waiting, is LargeState.Preparing -> add(MessageAction("Stop preparing the picture", run = large.onCancel))
+        is LargeState.Ready -> add(MessageAction(freeLabel(state), run = large.onFree))
+        null -> Unit
+    }
     if (message.attachment != null) add(MessageAction("Copy file name", run = onCopyName))
     add(MessageAction("Info", run = onInfo))
     if (message.direction == Direction.Outgoing && message.retryable) add(MessageAction("Retry", sendAllowed, onRetry))

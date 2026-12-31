@@ -2,6 +2,7 @@ package us.voidpoint.arqs.chat.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
@@ -24,6 +25,10 @@ class StoredPhoto(
     val kept: File? = null,
 ) {
     fun open(): PhotoFile? = if (file != null) PhotoFile.of(file) else bytes?.let { PhotoFile.of(it) }
+
+    /** For the viewer: one that was made ready is read from what was made of it. */
+    fun parts(): PictureParts? =
+        (if (file != null && kept != null) LargePicture.open(file, kept) else null) ?: open()
 
     /** Its bytes when it is a drawing and builds like this one show them. */
     fun drawing(): ByteArray? {
@@ -53,6 +58,14 @@ class PictureCache(private val read: suspend (PhotoKey) -> StoredPhoto?) {
     private val drawings = LoadCache<PhotoKey, ChatPhoto>(12) { key ->
         withContext(Dispatchers.IO) { runCatching { read(key)?.drawing() }.getOrNull() }
             ?.let { decodeImage(it, PREVIEW) }?.let { ChatPhoto(it) }
+    }
+
+    /** Counts how often each was to be looked at anew, because more is there to show it with. */
+    val renewed = mutableStateMapOf<PhotoKey, Int>()
+
+    fun forget(key: PhotoKey) {
+        photos.forget(key)
+        renewed[key] = (renewed[key] ?: 0) + 1
     }
 
     fun peek(key: PhotoKey): ChatPhoto? = photos.peek(key) ?: drawings.peek(key)

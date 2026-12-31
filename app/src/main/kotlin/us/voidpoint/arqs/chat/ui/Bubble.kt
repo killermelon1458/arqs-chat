@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.dp
@@ -116,6 +117,8 @@ fun MessageBubble(
     audio: (@Composable () -> Unit)? = null,
     onOpenFile: (menu: () -> Unit) -> Unit = { it() },
     onRemoveReaction: () -> Unit = {},
+    /** For a picture that is too large to be shown by itself. */
+    large: LargeSlot? = null,
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -183,6 +186,7 @@ fun MessageBubble(
                     TextButton(onClick = onCancel) { Label(cancelLabel(message)) }
                 }
             }
+            large?.let { LargeLine(it, outgoing) }
             if (canSendAgain(message)) TextButton(onClick = onSendAgain) { Label("Send again") }
             attachmentNote(message)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -350,6 +354,34 @@ fun BubbleBody(
                 MessageText(message, inChat = onMenu != null)
             }
         }
+    }
+}
+
+/** What a very large picture offers, below its message. */
+class LargeSlot(val state: LargeState, val onView: () -> Unit, val onCancel: () -> Unit, val onFree: () -> Unit)
+
+internal fun freeLabel(state: LargeState.Ready) = "Free up ${formatSize(state.bytes)}"
+
+@Composable
+private fun LargeLine(large: LargeSlot, outgoing: Boolean) {
+    when (val state = large.state) {
+        is LargeState.Offered -> {
+            Text(
+                "${pixelText(state.width, state.height)}. Viewing it takes about ${formatSize(state.estimate)} of storage.",
+                style = MaterialTheme.typography.bodySmall, textAlign = if (outgoing) TextAlign.End else TextAlign.Start,
+            )
+            TextButton(onClick = large.onView) { Label("View picture") }
+        }
+        is LargeState.Waiting, is LargeState.Preparing -> {
+            val fraction = (state as? LargeState.Preparing)?.fraction
+            if (fraction == null) LinearProgressIndicator(Modifier.width(160.dp)) else LinearProgressIndicator({ fraction }, Modifier.width(160.dp))
+            Text(
+                if (fraction == null) "Waiting for another picture" else "Preparing the picture, ${(fraction * 100).toInt()}%",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = large.onCancel) { Label("Cancel") }
+        }
+        is LargeState.Ready -> TextButton(onClick = large.onFree) { Label(freeLabel(state)) }
     }
 }
 
