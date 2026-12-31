@@ -2,7 +2,7 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.38.0 (2026-12-31)
+## 0.38.0 (2026-12-31, `8d65996`)
 
 - Pairing and Fix link count down the time that is left beside the title, on both phones and on the chat list. In the last minute the countdown stands out.
 - An invitation now says when it ends, so that the second phone can show the same time. It is only for showing; 0.37.5 ignores it.

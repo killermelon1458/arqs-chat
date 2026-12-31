@@ -58,6 +58,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -135,7 +137,7 @@ private fun CountdownText(countdown: Countdown, modifier: Modifier) {
         spoken.background(colors.errorContainer, MaterialTheme.shapes.small).padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Timer, null, Modifier.size(16.dp), tint = colors.onErrorContainer)
+        Icon(Icons.Outlined.Timer, null, Modifier.size(with(LocalDensity.current) { 16.sp.toDp() }), tint = colors.onErrorContainer)
         Spacer(Modifier.width(4.dp))
         Text(countdown.text, color = colors.onErrorContainer, fontWeight = FontWeight.Bold, style = style)
     }

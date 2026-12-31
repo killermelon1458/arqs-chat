@@ -33,9 +33,11 @@ class StatedEndTest {
     private fun wrap(json: String) =
         pairingBytes(PAIRING_WRAPPER_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray()))
 
+    private val invitation by lazy { json(alice.export(alice.start(PairingMode.Combined))) }
+
     /** Alice's invitation, saying [value] about its end, or nothing. */
     private fun saying(value: String?): PairingBytes {
-        val text = json(alice.export(alice.start(PairingMode.Combined)))
+        val text = invitation
         val said = Regex(""","ends":\d+\}$""")
         assertTrue(text, said.containsMatchIn(text))
         return wrap(text.replace(said, if (value == null) "}" else ""","ends":$value}"""))
