@@ -7,6 +7,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -168,5 +171,46 @@ class LargePicturesTest {
         all.wait<LargeState.Offered>(two.key)
         withTimeout(5_000) { all.total.first { it == 0L } }
         Unit
+    }
+
+    @Test fun theNextOneInTheQueueNeedsItsOwnRoom() = runBlocking {
+        val one = Stored(); val two = Stored()
+        val estimate = 50_000L
+        var free = 200L * 1024 * 1024 + estimate
+        val all = LargePictures(root, { key -> listOf(one, two).first { it.key == key }.photo }, onDone = { free -= 1 }, free = { free }) {
+            LargePicture.Offer(2300, 1700, estimate)
+        }
+        val notices = mutableListOf<String>()
+        val listening = launch(Dispatchers.Unconfined) { all.notices.collect { text: String -> notices.add(text) } }
+        all.look(one.key); all.look(two.key)
+        all.prepare(one.key); all.prepare(two.key)
+        all.wait<LargeState.Ready>(one.key)
+        all.wait<LargeState.Offered>(two.key)
+        withTimeout(5_000) { while (notices.isEmpty()) delay(10) }
+        listening.cancel()
+        assertTrue(notices.single(), notices.single().startsWith("There is not enough free storage"))
+        assertFalse(File(two.kept, "large").exists())
+    }
+
+    @Test fun aFileIsLookedAtOnceAndNeverByWhoeverShowsTheChat() = runBlocking {
+        val other = Stored()
+        val threads = mutableListOf<Thread>()
+        val all = LargePictures(root, { _ -> other.photo }) { _ -> threads += Thread.currentThread(); null }
+        repeat(3) { all.look(other.key) }
+        assertEquals(1, threads.size)
+        assertTrue(threads.single() !== Thread.currentThread())
+    }
+
+    @Test fun aPreviewThatDoesNotFitIsNotKept() {
+        val made = Bitmap.createBitmap(1024, 700, Bitmap.Config.ARGB_8888)
+        val to = File(folder.root, "preview")
+        val part = File(folder.root, "preview.part")
+        // Stands for a storage that is full.
+        java.nio.file.Files.createSymbolicLink(part.toPath(), java.nio.file.Paths.get("/dev/full"))
+        runCatching { write(made, Bitmap.CompressFormat.PNG, part, to) }
+        assertFalse(to.exists())
+        assertFalse(part.exists())
+        write(made, Bitmap.CompressFormat.JPEG, part, to)
+        assertTrue(to.length() > 0)
     }
 }

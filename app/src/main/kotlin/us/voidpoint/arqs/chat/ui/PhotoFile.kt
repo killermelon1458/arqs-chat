@@ -91,7 +91,7 @@ class PhotoFile private constructor(
      * A large HEIC takes four bytes for each pixel while any of it is decoded, outside of the app's own memory. With
      * little left, Android would end apps to get it.
      */
-    private fun enough() = !inStrips || freeMemory() >= stored.width.toLong() * stored.height * 4 + SPARE_MEMORY
+    private fun enough() = !inStrips || enoughFor(stored.width.toLong() * stored.height)
 
     private fun options(sample: Int) = BitmapFactory.Options().apply { inSampleSize = sample }
 
@@ -142,6 +142,9 @@ class PhotoFile private constructor(
                 }
             }.getOrDefault(Long.MAX_VALUE)
         }
+
+        /** Whether a HEIC of so many pixels can be decoded now. */
+        internal fun enoughFor(pixels: Long) = pixels <= STRIPS_FROM || freeMemory() >= pixels * 4 + SPARE_MEMORY
 
         /** The most that is shown by itself. On the slowest phone tried, a preview of that takes three seconds, once. */
         const val MOST_PIXELS = 210_000_000L

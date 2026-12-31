@@ -128,4 +128,23 @@ class PhotoFileTest {
         File(kept, "tries").writeBytes(ByteArray(2))
         assertNull(preview(StoredPhoto(file, null, kept)))
     }
+
+    @Test fun aLargeHeicNeedsFreeMemory() {
+        val before = PhotoFile.freeMemory
+        try {
+            PhotoFile.freeMemory = { 900L * 1024 * 1024 }
+            assertTrue(PhotoFile.enoughFor(24_000_000))
+            assertTrue(PhotoFile.enoughFor(50_000_000))
+            assertFalse(PhotoFile.enoughFor(200_000_000))
+        } finally {
+            PhotoFile.freeMemory = before
+        }
+    }
+
+    @Test fun aSlightlyIrregularJpegIsStillShown() {
+        val good = picture(300, 200)
+        val first = 4 + ((good[4].toInt() and 255 shl 8) or (good[5].toInt() and 255))
+        val odd = good.copyOf(first) + byteArrayOf(0, 0) + good.copyOfRange(first, good.size)
+        assertEquals(android.util.Size(300, 200), PhotoFile.of(odd)?.size)
+    }
 }

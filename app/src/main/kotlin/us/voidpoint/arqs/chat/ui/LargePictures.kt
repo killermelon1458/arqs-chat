@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.ui.logic.formatSize
 
 /** What can be done with a very large picture just now. */
@@ -52,9 +53,11 @@ class LargePictures(
     private val taken = MutableStateFlow(0L)
     /** The storage that all of them take. */
     val total: StateFlow<Long> = taken
+    /** Few at a time, as each may have to be read a little. */
+    private val looking = Dispatchers.IO.limitedParallelism(2)
     private val wanted = Channel<PhotoKey>(Channel.UNLIMITED)
     private val stopped: MutableSet<PhotoKey> = ConcurrentHashMap.newKeySet()
-    /** Not offered again until the app is started anew. */
+    /** Files that are none of these, or could not be made ready. Not looked at again until the app is started anew. */
     private val failed: MutableSet<PhotoKey> = ConcurrentHashMap.newKeySet()
 
     val working get() = now.value.values.any { it is LargeState.Waiting || it is LargeState.Preparing }
@@ -77,7 +80,7 @@ class LargePictures(
     /** Finds out whether the picture of [key] is one of these. Cheap, and only once for each. */
     suspend fun look(key: PhotoKey) {
         if (key in now.value || key in failed) return
-        val state = found(key) ?: return
+        val state = withContext(looking) { found(key) } ?: return
         now.update { if (key in it) it else it + (key to state) }
     }
 
@@ -85,21 +88,27 @@ class LargePictures(
         val stored = read(key) ?: return null
         val made = File(stored.kept ?: return null, LargePicture.NAME)
         if (made.isFile) return LargeState.Ready(made.length())
-        val offer = stored.file?.let { runCatching { offer(it) }.getOrNull() } ?: return null
+        val offer = stored.file?.let { file ->
+            runCatching { offer(file) }.getOrNull().also { if (it == null && file.exists()) failed += key }
+        } ?: return null
         return LargeState.Offered(offer.width, offer.height, offer.estimate)
     }
 
     fun prepare(key: PhotoKey) {
         val offer = now.value[key] as? LargeState.Offered ?: return
-        val space = free(root.parentFile ?: root)
-        if (space < offer.estimate + SPARE) {
-            notes.tryEmit("There is not enough free storage to view this picture. It needs ${formatSize(offer.estimate + SPARE)}, and ${formatSize(space)} is free.")
-            return
-        }
+        if (!fits(offer)) return
         stopped -= key
         set(key, LargeState.Waiting(offer))
         wanted.trySend(key)
         onWork()
+    }
+
+    /** Whether there is room for it. Says so when there is not. */
+    private fun fits(offer: LargeState.Offered): Boolean {
+        val space = free(root.parentFile ?: root)
+        if (space >= offer.estimate + SPARE) return true
+        notes.tryEmit("There is not enough free storage to view this picture. It needs ${formatSize(offer.estimate + SPARE)}, and ${formatSize(space)} is free.")
+        return false
     }
 
     fun cancel(key: PhotoKey) {
@@ -119,6 +128,8 @@ class LargePictures(
         if (file == null || kept == null) return set(key, null)
         set(key, LargeState.Preparing(offer, 0f))
         makeRoom(offer.estimate)
+        // Those before it have taken some since it was asked for.
+        if (!fits(offer)) return set(key, offer)
         val done = runCatching {
             LargePicture.prepare(file, kept, { key !in stopped && file.exists() }) { fraction ->
                 now.update { all ->
@@ -128,9 +139,7 @@ class LargePictures(
             }
             val small = File(kept, "preview")
             if (!small.exists()) LargePicture.open(file, kept)!!.use { picture ->
-                val part = File(kept, "preview.part")
-                part.outputStream().use { picture.whole(1024)!!.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-                part.renameTo(small)
+                write(picture.whole(1024)!!, Bitmap.CompressFormat.JPEG, File(kept, "preview.part"), small)
             }
         }
         count()

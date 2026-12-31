@@ -116,6 +116,7 @@ class PictureFiles(context: Context) {
             else -> false
         }
         if (width.toLong() * height > if (camera) CAMERA_PIXELS else OTHER_PIXELS) throw PictureProblem(TOO_LARGE)
+        if (bounds.outMimeType in setOf("image/heif", "image/heic") && !PhotoFile.enoughFor(width.toLong() * height)) throw PictureProblem(NO_MEMORY)
         var sample = 1
         while (maxOf(width, height) / (sample * 2) >= ENOUGH) sample *= 2
         val read = if (Build.VERSION.SDK_INT >= 28) {
@@ -152,6 +153,7 @@ class PictureFiles(context: Context) {
         /** What a phone's camera makes is read in strips. Other kinds may have to be unpacked whole. */
         private const val CAMERA_PIXELS = 210_000_000L
         private const val OTHER_PIXELS = 50_000_000L
+        private const val NO_MEMORY = "This phone has too little free memory for that picture right now. Close other apps, or choose a smaller one."
         private const val UNREADABLE = "That picture could not be read."
         private const val TOO_LARGE = "That picture is too large for this phone to open."
         private const val FINISHED = 512

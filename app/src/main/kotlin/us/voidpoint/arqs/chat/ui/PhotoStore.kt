@@ -118,15 +118,21 @@ internal fun preview(stored: StoredPhoto, later: (() -> Unit) -> Unit = { it() }
     return ChatPhoto(made.asImageBitmap(), photo.raw)
 }
 
+/** Writes [made] by way of [part]. Without enough storage nothing is left, and never the first part of a picture. */
+internal fun write(made: Bitmap, format: Bitmap.CompressFormat, part: File, to: File) {
+    try {
+        // This tells of a full storage by its result alone.
+        if (part.outputStream().use { made.compress(format, 88, it) }) part.renameTo(to)
+    } finally {
+        part.delete()
+    }
+}
+
 private fun keep(made: Bitmap, raw: Boolean, folder: File, of: File) {
     folder.mkdirs()
     if (raw) File(folder, "raw").createNewFile()
     val part = File(folder, "preview.part")
-    part.outputStream().use {
-        made.compress(if (made.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 88, it)
-    }
-    part.renameTo(File(folder, "preview"))
-    part.delete()
+    write(made, if (made.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, part, File(folder, "preview"))
     // Deleted meanwhile, with its message.
     if (!of.exists()) folder.deleteRecursively()
 }

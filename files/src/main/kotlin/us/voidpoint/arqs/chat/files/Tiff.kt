@@ -38,6 +38,7 @@ internal class Tiff(val b: PhotoBytes, val base: Long, val end: Long) {
         val found = ArrayList<Directory>()
         val seen = HashSet<Long>()
         val todo = ArrayDeque<Pair<Long, Boolean>>()
+        var entered = 0L
         todo += number(base + 4, 4) to false
         while (todo.isNotEmpty()) {
             val (offset, location) = todo.removeFirst()
@@ -45,7 +46,8 @@ internal class Tiff(val b: PhotoBytes, val base: Long, val end: Long) {
             if (found.size >= MOST_DIRECTORIES) throw Refused()
             val at = base + offset
             val count = number(at, 2)
-            if (count > MOST_ENTRIES) throw Refused()
+            entered += count
+            if (entered > MOST_ENTRIES) throw Refused()
             val entries = (0 until count).map { index ->
                 val place = at + 2 + 12 * index
                 val type = number(place + 2, 2).toInt()
@@ -85,6 +87,8 @@ internal class Tiff(val b: PhotoBytes, val base: Long, val end: Long) {
         const val PHOTOSHOP = 34377
         const val EXIF = 34665
         const val GPS = 34853
+        /** Where on the earth a picture lies that is a map or was taken from above. */
+        val MAP = listOf(33922, 34264, 34735)
         const val INTEROPERABILITY = 40965
         const val DNG_VERSION = 50706
         const val ORIGINAL_RAW = 50828
@@ -94,7 +98,8 @@ internal class Tiff(val b: PhotoBytes, val base: Long, val end: Long) {
         private const val LONG = 4
         private const val IFD = 13
         private const val MOST_DIRECTORIES = 200
-        private const val MOST_ENTRIES = 4096
+        /** In all directories together. */
+        private const val MOST_ENTRIES = 10_000
         private val SIZES = listOf(1, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4)
 
         /** The kind with places of four bytes; the later one with eight is not read. */

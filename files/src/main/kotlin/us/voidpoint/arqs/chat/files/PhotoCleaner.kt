@@ -40,7 +40,7 @@ object PhotoCleaner {
         if (!little && !tiff.matches(0, "MM")) return null
         val directory = tiff.number(4, 4, little).toInt()
         val count = tiff.number(directory, 2, little).toInt()
-        (0 until count).map { directory + 2 + 12 * it }
+        (0 until count).asSequence().map { directory + 2 + 12 * it }
             .firstOrNull { tiff.number(it, 2, little) == 0x0112L }
             ?.let { tiff.number(it + 8, 2, little).toInt() }
             ?.takeIf { it in 2..8 }

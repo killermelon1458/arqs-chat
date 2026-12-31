@@ -246,12 +246,13 @@ private suspend fun outgoing(context: Context): File = withContext(Dispatchers.I
 /** Images that hold no location. They cannot be shown as photos, so they go as files. */
 private val WITHOUT_LOCATION = setOf("image/svg+xml", "image/bmp", "image/x-ms-bmp", "image/x-icon", "image/vnd.microsoft.icon")
 
-/** Told from its type or its first bytes, so that a photo shared as a plain file loses its location too. */
+/** Told from its type, its name or its first bytes, so that a photo shared as a plain file loses its location too. */
 private suspend fun isPhoto(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
     runCatching {
         val type = context.contentResolver.getType(uri)?.lowercase().orEmpty()
         type.startsWith("image/") && type !in WITHOUT_LOCATION ||
-            context.contentResolver.openInputStream(uri)!!.use { looksLikeImage(it.readFirst(16)) }
+            isRawPhotoName(describe(context, uri).first) ||
+            context.contentResolver.openInputStream(uri)!!.use { input -> input.readFirst(16).let { looksLikeImage(it) || looksLikeRaw(it) } }
     }.getOrDefault(false)
 }
 

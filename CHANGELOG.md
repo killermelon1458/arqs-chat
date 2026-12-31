@@ -2,7 +2,18 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.43.1 (2026-12-31)
+## 0.43.2 (2026-12-31)
+
+Fixes from the review before the release:
+
+- A damaged or hostile picture can no longer hold up a chat or fill the memory when the chat is opened.
+- A raw photo shared from another app loses its location, or is asked about, whatever type the other app gives.
+- With full storage no damaged preview is kept, and each very large picture checks the free storage before it starts.
+- A very large HEIC as a profile picture needs enough free memory.
+- A name like "everyone" stands in quotation marks in the line that says who has read a message.
+- JPEGs with stray bytes between their parts are shown again.
+
+## 0.43.1 (2026-12-31, `ae650d6`)
 
 - A very large HEIC photo is only shown while the phone has enough free memory for it.
 - Very large pictures become sharp faster at medium zoom.

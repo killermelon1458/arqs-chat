@@ -42,6 +42,8 @@ It is written as `large.part` and renamed when it is complete. Unfinished ones a
 
 ## Hostile files
 
+Nothing is read on the thread that draws. Of metadata the first orientation counts, and only the beginning of it is read. Headers of a very large JPEG end at 32 MB, with at most 4 MB of colour profiles and 100 tables. A TIFF has at most 200 directories with 10,000 entries together, and of a raw photo at most 16 stored pictures are tried, each by its first MB.
+
 Sizes are checked before anything is unpacked. Everything that is read from a file is checked against its length; whatever does not fit ends in `Refused` and leaves an ordinary file. The time is bounded by the length of the file, as data that ends early ends the work. Preparing needs memory for one row of tiles per core, whatever the height.
 
 ## Tests

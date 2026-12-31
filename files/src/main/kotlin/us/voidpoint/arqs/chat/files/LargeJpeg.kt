@@ -43,6 +43,9 @@ internal class JpegLayout(
             var height = 0
             var components = emptyList<Component>()
             var at = 2L
+            // A file may hold any number of these, and what is kept of them is in memory.
+            var tables = 0
+            var coloured = 0L
             while (true) {
                 if (b.u8(at) != 0xff) return null
                 while (b.u8(at) == 0xff) at++
@@ -50,9 +53,11 @@ internal class JpegLayout(
                 val length = b.number(at, 2)
                 if (length < 2 || at + length > b.size) return null
                 val end = at + length
+                if (end > MOST_HEADER) return null
                 var from = at + 2
                 when (marker) {
                     0xdb -> while (from < end) {
+                        if (++tables > MOST_TABLES) return null
                         val kind = b.u8(from++)
                         val wide = kind shr 4 != 0
                         val table = IntArray(64)
@@ -63,6 +68,7 @@ internal class JpegLayout(
                         quantization[kind and 15] = table
                     }
                     0xc4 -> while (from < end) {
+                        if (++tables > MOST_TABLES) return null
                         val kind = b.u8(from++)
                         val counts = IntArray(16) { b.u8(from + it) }
                         from += 16
@@ -81,8 +87,14 @@ internal class JpegLayout(
                     }
                     0xc2, 0xc3, in 0xc5..0xc7, in 0xc9..0xcf -> return null
                     0xdd -> restart = b.number(from, 2).toInt()
-                    0xe2 -> if (b.matches(from, "ICC_PROFILE\u0000")) colours += b.copy(at - 2, end)
+                    0xe2 -> if (b.matches(from, "ICC_PROFILE\u0000")) {
+                        coloured += length
+                        if (coloured > MOST_COLOURS) return null
+                        colours += b.copy(at - 2, end)
+                    }
                     0xee -> if (b.matches(from, "Adobe")) {
+                        coloured += length
+                        if (coloured > MOST_COLOURS) return null
                         colours += b.copy(at - 2, end)
                         transform = b.u8(from + 11)
                     }
@@ -104,6 +116,10 @@ internal class JpegLayout(
                 at = end
             }
         }
+
+        private const val MOST_HEADER = 32L shl 20
+        private const val MOST_TABLES = 100
+        private const val MOST_COLOURS = 4L shl 20
 
         /** The place in the block of each value as the file orders them. */
         val NATURAL = intArrayOf(
@@ -468,7 +484,10 @@ class LargeJpeg private constructor(private val source: PhotoSource, private val
         val from = layout.dataAt + length * part / parts
         val to = layout.dataAt + length * (part + 1) / parts
         val perRow = layout.unitsAcross / restart
-        var found = LongArray((layout.unitsDown.toLong() * perRow / parts * 5 / 4 + 16).toInt())
+        val all = layout.unitsDown.toLong() * perRow
+        // Their places are kept in memory. With more of them it is read from start to end.
+        if (all > MOST_MARKS || all > length) return null
+        var found = LongArray((all / parts * 5 / 4 + 16).toInt())
         var count = 0
         val window = ByteArray(1 shl 17)
         var at = from
@@ -491,7 +510,7 @@ class LargeJpeg private constructor(private val source: PhotoSource, private val
             }
             at += last
             going()
-            if (count > layout.unitsDown.toLong() * perRow) return null
+            if (count > all) return null
         }
         return found.copyOf(count)
     }
@@ -741,6 +760,7 @@ class LargeJpeg private constructor(private val source: PhotoSource, private val
         /** Pixels on a side of a tile, in the file and in what is made of it. */
         const val TILE = 512
         private const val ENTRY = 14
+        private const val MOST_MARKS = 2_000_000L
         private const val MARK = 0xff.toByte()
         private const val ROUND = (128 shl 12) + 2048
 

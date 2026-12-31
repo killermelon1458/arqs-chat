@@ -91,6 +91,11 @@ fun recipientGroups(message: Message): List<Pair<String, List<RecipientDelivery>
     return listOf("Read by" to readers(message), "Delivered to" to has, "Not delivered to" to others).filter { it.second.isNotEmpty() }
 }
 
+/** In quotation marks when the name could be read as one of the app's own words for several people. */
+private fun reader(name: String): String = shortPerson(name).let {
+    if (Regex("(?i)\\beveryone\\b|\\s(and|&)\\s|\\+\\s*\\d").containsMatchIn(name.replace('\u00A0', ' '))) "“$it”" else it
+}
+
 /** The line under an own message of a group; null for anything else. */
 fun deliveryCount(message: Message): String? {
     val all = message.deliveries
@@ -107,10 +112,10 @@ fun deliveryCount(message: Message): String? {
         when {
             read.isEmpty() -> "Delivered to $delivered of ${all.size}"
             read.size == all.size && read.size >= 3 -> "Read by everyone"
-            read.size == 1 -> "Read by ${shortPerson(read[0].label)}"
-            read.size == 2 -> "Read by ${shortPerson(read[0].label)} and ${shortPerson(read[1].label)}"
+            read.size == 1 -> "Read by ${reader(read[0].label)}"
+            read.size == 2 -> "Read by ${reader(read[0].label)} and ${reader(read[1].label)}"
             // Never apart, so that a line break cannot hide how many there are.
-            else -> "Read by ${shortPerson(read[0].label)}\u00A0+${read.size - 1}"
+            else -> "Read by ${reader(read[0].label)}\u00A0+${read.size - 1}"
         },
         if (declined > 0) "$declined declined or cancelled" else null,
         if (failed > 0) "$failed failed" else null,

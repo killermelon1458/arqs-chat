@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -115,14 +116,20 @@ fun PhotoViewer(
         model.photos.peek(key)?.let { value = OpenedPhoto(it.image, null, null) }
         val stored = model.engine.storedPhoto(key) ?: return@produceState
         val drawing = withContext(Dispatchers.IO) { runCatching { stored.drawing() }.getOrNull() }
-        val photo = if (drawing != null) null else withContext(Dispatchers.IO) { runCatching { stored.parts() }.getOrNull() }
-        val whole = if (drawing != null) decodeImage(drawing, WHOLE) else withContext(Dispatchers.IO) {
-            // Half of it is still sharp on most screens when there is not enough memory for more.
-            listOf(WHOLE, WHOLE / 2).firstNotNullOfOrNull { runCatching { photo?.whole(it) }.getOrNull() }?.asImageBitmap()
+        var photo: PictureParts? = null
+        try {
+            // Kept from in there, so that it is closed also when the viewer is left before it was opened.
+            if (drawing == null) withContext(Dispatchers.IO) { photo = runCatching { stored.parts() }.getOrNull() }
+            val whole = if (drawing != null) decodeImage(drawing, WHOLE) else withContext(Dispatchers.IO) {
+                // Half of it is still sharp on most screens when there is not enough memory for more.
+                listOf(WHOLE, WHOLE / 2).firstNotNullOfOrNull { runCatching { photo?.whole(it) }.getOrNull() }?.asImageBitmap()
+            }
+            // One that is too much at this size is still there as the chat shows it.
+            value = OpenedPhoto(whole ?: model.photos.peek(key)?.image, drawing, photo)
+            awaitCancellation()
+        } finally {
+            photo?.let { model.viewModelScope.launch(Dispatchers.IO) { reading.withLock { it.close() } } }
         }
-        // One that is too much at this size is still there as the chat shows it.
-        value = OpenedPhoto(whole ?: model.photos.peek(key)?.image, drawing, photo)
-        awaitDispose { photo?.let { model.viewModelScope.launch(Dispatchers.IO) { reading.withLock { it.close() } } } }
     }
     Window(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var shown by rememberSaveable { mutableStateOf(true) }

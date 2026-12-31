@@ -22,7 +22,9 @@ object RawPhotos {
         val all = tiff.directories()
         val orientation = tiff.numbers(all.first()[Tiff.ORIENTATION], 1).firstOrNull()?.toInt()?.takeIf { it in 1..8 } ?: 1
         // The raw data can be packed as a JPEG of a kind that nothing shows.
-        pictures(tiff, all).filter { (at, size) -> size > 0 && shown(b, at, at + size) }.maxByOrNull { it.second }
+        // Few are tried and only their beginning is read, as a hostile file can name the same stretch again and again.
+        pictures(tiff, all).sortedByDescending { it.second }.take(MOST_PICTURES)
+            .firstOrNull { (at, size) -> shown(b, at, at + minOf(size, MOST_HEADER)) }
             ?.let { (at, size) -> RawPreview(at, size, orientation) }
     }.getOrNull()
 
@@ -110,7 +112,7 @@ object RawPhotos {
         var at = from + 2
         while (at + 4 < to) {
             if (b.u8(at) != 0xff) return false
-            while (b.u8(at) == 0xff) at++
+            while (at < to && b.u8(at) == 0xff) at++
             val marker = b.u8(at++)
             if (marker in 0xc0..0xc2) return b.u8(at + 2) == 8
             if (marker in 0xc3..0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc || marker == 0xda) return false
@@ -177,6 +179,7 @@ object RawPhotos {
         val all = tiff.directories()
         if (all.any { it[Tiff.ORIGINAL_RAW] != null }) return null
         for (directory in all) {
+            if (Tiff.MAP.any { directory[it] != null }) return true
             if (directory.location && directory.entries.any { it.tag != 0 }) return true
             directory[Tiff.XMP]?.let { if (saysPlace(b.text(it.data, it.bytes.toInt()))) return true }
             for (tag in listOf(Tiff.IPTC, Tiff.PHOTOSHOP)) directory[tag]?.let { entry ->
@@ -196,6 +199,8 @@ object RawPhotos {
 
     private const val EXIF = "Exif\u0000\u0000"
     private const val MOST_SEGMENTS = 10_000
+    private const val MOST_PICTURES = 16
+    private const val MOST_HEADER = 1L shl 20
     private const val MOST_FILL = 1L shl 30
     private const val MOST_VALUE = 4096
 
