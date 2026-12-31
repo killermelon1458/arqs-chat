@@ -2,7 +2,7 @@
 
 ARQS Chat is an Android app for private, end-to-end encrypted chats with people you add yourself. It needs no phone number, e-mail address, password or user directory. You add someone by scanning a code on each other's phones, and you decide whom you trust.
 
-**Status:** in development. There is no release yet. The app has not had a professional security audit. Independent AI-assisted reviews have looked at parts of it; they are useful, but they are not an audit.
+**Status: public beta.** It works, but expect rough edges, and read the [known limits](#known-limits) first: there is no backup, and chats cannot move to another phone. The app has not had a professional security audit. Independent AI-assisted reviews have looked at it; they are useful, but they are not an audit. Do not rely on it where your safety depends on it.
 
 ## What it does
 
@@ -20,7 +20,11 @@ ARQS Chat is an Android app for private, end-to-end encrypted chats with people 
 
 You need Android 8.0 or later.
 
-Releases will appear on the [releases page](https://github.com/killermelon1458/arqs-chat/releases). Download the APK there and open it; Android asks once whether your browser may install apps. The app can tell you about newer versions: at most once a day it asks GitHub for the list of releases. You can turn that off in Settings.
+Download the newest `arqs-chat-<version>.apk` from the [releases page](https://github.com/killermelon1458/arqs-chat/releases) and open it; Android asks once whether your browser may install apps. The app can tell you about newer versions: at most once a day it asks GitHub for the list of releases. You can turn that off in Settings.
+
+Every release is signed with the same key. Its certificate has this SHA-256 fingerprint:
+
+`62:B4:9F:E6:92:72:4C:7D:36:9A:1F:AA:4C:F0:B6:36:43:6B:CC:1F:E4:DB:50:EC:B9:29:E6:CF:45:6F:1B:4B`
 
 To build it yourself, see the [build instructions](docs/implementation/build.md).
 
@@ -99,6 +103,12 @@ Open source is not a guarantee of perfect security, but it provides a foundation
 ARQS Chat aims to give users greater control over their private communications through end-to-end encryption, explicit identity approval, transparent software and independence from centralized trust authorities.
 
 Your conversations. Your connections. Your choice.
+
+## License
+
+ARQS Chat is free software under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). That includes 0.37.5, whose tag is older than the license file. It comes without any warranty.
+
+The libraries in the app keep their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). The bundled Gradle wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/`) is third-party code under Apache-2.0.
 
 ## More
 

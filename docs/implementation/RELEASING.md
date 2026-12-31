@@ -71,8 +71,10 @@ Both can be installed side by side and share nothing. Test builds up to 0.31.0 s
 
    ```sh
    gh release create v<version> --verify-tag --title "ARQS Chat <version>" --notes-file <notes> \
-     <folder>/arqs-chat-<version>.apk <folder>/update.json
+     <folder>/arqs-chat-<version>.apk <folder>/update.json <folder>/THIRD-PARTY-NOTICES.txt
    ```
+
+   Bring `THIRD-PARTY-NOTICES.txt` up to date first when a library was added or changed; `app/libraries.lockfile` lists what is in the APK. Do not mark a beta as a pre-release: the app ignores those.
 
 6. Look at it the way the app does:
 
