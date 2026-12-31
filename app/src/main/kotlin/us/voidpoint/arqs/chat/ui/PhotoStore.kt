@@ -5,7 +5,10 @@ import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.ChatEngine
 import us.voidpoint.arqs.chat.svg.*
@@ -39,11 +42,13 @@ suspend fun ChatEngine.storedPhoto(key: PhotoKey): StoredPhoto? {
 /** Photos and drawings, each with a queue of its own: a drawing that takes long never holds up a photo. */
 class PictureCache(private val read: suspend (PhotoKey) -> StoredPhoto?) {
     private val found = mutableSetOf<PhotoKey>()
+    /** One after the other, beside the photos that are still to be shown. */
+    private val writing = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val photos = LoadCache<PhotoKey, ChatPhoto>(12) { key ->
         val stored = read(key)
         val drawing = stored != null && withContext(Dispatchers.IO) { runCatching { stored.drawing() }.getOrNull() } != null
         if (drawing) null.also { found += key }
-        else stored?.let { withContext(Dispatchers.IO) { runCatching { preview(it) }.getOrNull() } } // also when memory runs out
+        else stored?.let { withContext(Dispatchers.IO) { runCatching { preview(it) { work -> writing.launch { work() } } }.getOrNull() } } // also when memory runs out
     }
     private val drawings = LoadCache<PhotoKey, ChatPhoto>(12) { key ->
         withContext(Dispatchers.IO) { runCatching { read(key)?.drawing() }.getOrNull() }
@@ -65,39 +70,49 @@ private const val KEEP_BYTES = 2_000_000L
 /** A photo that ended the app this often while it was read is left alone, and stays a file. */
 private const val MOST_TRIES = 2
 
-/** Blocks. Null when it is not a photo, or not one that is shown by itself. */
-internal fun preview(stored: StoredPhoto): ChatPhoto? {
+/** Only a photo this large is a danger to the app. */
+private const val LARGE_PIXELS = 30_000_000L
+
+/**
+ * Blocks. Null when it is not a photo, or not one that is shown by itself. What is to be kept of it is handed to
+ * [later], so that nobody waits for it to be written.
+ */
+internal fun preview(stored: StoredPhoto, later: (() -> Unit) -> Unit = { it() }): ChatPhoto? {
     val folder = stored.kept
     val kept = folder?.let { File(it, "preview") }
-    val raw = folder?.let { File(it, "raw") }
     if (kept?.isFile == true) {
-        BitmapFactory.decodeFile(kept.path)?.let { return ChatPhoto(it.asImageBitmap(), raw!!.exists()) }
+        BitmapFactory.decodeFile(kept.path)?.let { return ChatPhoto(it.asImageBitmap(), File(folder, "raw").exists()) }
         kept.delete()
     }
     val photo = stored.open() ?: return null
-    if (folder == null || !photo.raw && photo.size.width.toLong() * photo.size.height < KEEP_PIXELS && stored.file!!.length() < KEEP_BYTES) {
-        return photo.whole(PREVIEW)?.let { ChatPhoto(it.asImageBitmap(), photo.raw) }
+    val pixels = photo.size.width.toLong() * photo.size.height
+    val tries = folder?.takeIf { pixels > LARGE_PIXELS }?.let { File(it, "tries") }
+    if (tries != null) {
+        if (tries.length() >= MOST_TRIES) return null
+        folder.mkdirs()
+        tries.appendBytes(ByteArray(1))
     }
-    folder.mkdirs()
-    val tries = File(folder, "tries")
-    if (tries.length() >= MOST_TRIES) return null
-    tries.appendBytes(ByteArray(1))
     val made = try {
         photo.whole(PREVIEW) ?: return null
     } finally {
         // Reached unless the app ended.
-        tries.delete()
+        tries?.delete()
     }
-    if (photo.raw) raw!!.createNewFile()
+    if (folder != null && (photo.raw || pixels >= KEEP_PIXELS || stored.file!!.length() >= KEEP_BYTES)) {
+        later { runCatching { keep(made, photo.raw, folder, stored.file!!) } }
+    }
+    return ChatPhoto(made.asImageBitmap(), photo.raw)
+}
+
+private fun keep(made: Bitmap, raw: Boolean, folder: File, of: File) {
+    folder.mkdirs()
+    if (raw) File(folder, "raw").createNewFile()
     val part = File(folder, "preview.part")
-    runCatching {
-        part.outputStream().use {
-            made.compress(if (made.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 88, it)
-        }
-        part.renameTo(kept!!)
+    part.outputStream().use {
+        made.compress(if (made.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 88, it)
     }
+    part.renameTo(File(folder, "preview"))
     part.delete()
     // Deleted meanwhile, with its message.
-    if (!stored.file!!.exists()) folder.deleteRecursively()
-    return ChatPhoto(made.asImageBitmap(), photo.raw)
+    if (!of.exists()) folder.deleteRecursively()
 }

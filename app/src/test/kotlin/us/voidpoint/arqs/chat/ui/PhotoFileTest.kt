@@ -120,7 +120,7 @@ class PhotoFileTest {
     }
 
     @Test fun aPhotoThatEndedTheAppTwiceStaysAFile() {
-        file.writeBytes(picture(3000, 2000))
+        file.writeBytes(picture(8000, 4000))
         kept.mkdirs()
         File(kept, "tries").writeBytes(ByteArray(1))
         assertNotNull(preview(StoredPhoto(file, null, kept)))
