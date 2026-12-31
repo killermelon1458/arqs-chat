@@ -73,6 +73,21 @@ suspend fun decodeImage(bytes: ByteArray, maxSide: Int): ImageBitmap? = withCont
     }.getOrNull() // includes running out of memory
 }
 
+/** Photos and drawings, each with a queue of its own: a drawing that takes long never holds up a photo. */
+class PictureCache(private val read: suspend (PhotoKey) -> ByteArray?) {
+    private val found = mutableSetOf<PhotoKey>()
+    private val photos = LoadCache<PhotoKey, ImageBitmap>(12) { key ->
+        val bytes = read(key)
+        if (bytes != null && Svg.shows(bytes)) null.also { found += key } else bytes?.let { decodeImage(it, 1024) }
+    }
+    private val drawings = LoadCache<PhotoKey, ImageBitmap>(12) { key -> read(key)?.let { decodeImage(it, 1024) } }
+
+    fun peek(key: PhotoKey): ImageBitmap? = photos.peek(key) ?: drawings.peek(key)
+
+    suspend fun get(key: PhotoKey): ImageBitmap? =
+        peek(key) ?: (if (key in found) null else photos.get(key)) ?: if (key in found) drawings.get(key) else null
+}
+
 /** The picture of a message, or null when it is not a displayable image. */
 @Composable
 fun rememberPhoto(model: AppViewModel, conversation: ConversationId, message: Message): ImageBitmap? {
@@ -188,11 +203,14 @@ fun PhotoViewerContent(
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val tap by rememberUpdatedState(onTap)
-    if (sharpen != null && photo != null) LaunchedEffect(scale, offset, area, photo) {
+    var tooSlow by remember { mutableStateOf(false) }
+    if (sharpen != null && photo != null && !tooSlow) LaunchedEffect(scale, offset, area, photo) {
         // Not while fingers are still moving.
         delay(150)
         val seen = seenPart(area, photo.width.toFloat() / photo.height, scale, offset) ?: return@LaunchedEffect
-        sharpen(seen.second)?.let { sharp = seen.first to it }
+        // One part that fails is enough: the enlarged picture stays, without another wait at each movement.
+        val part = sharpen(seen.second)
+        if (part == null) tooSlow = true else sharp = seen.first to part
     }
     val scrim = Color.Black.copy(alpha = 0.65f)
     // The same space whether or not the bars are hidden, so the controls do not jump.

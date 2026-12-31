@@ -14,6 +14,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.RemoteException
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +49,9 @@ class SvgService : Service() {
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { draw(it); true })
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    /** The next file gets a process of its own, which knows nothing of this one. */
+    override fun onDestroy() = Process.killProcess(Process.myPid())
 
     private fun draw(message: Message) {
         val answer = message.replyTo ?: return
@@ -90,7 +94,7 @@ class SvgDrawer(context: Context) {
      */
     private val refused = LinkedHashSet<Pair<Long, Int>>()
 
-    private class Link : ServiceConnection {
+    private class Link(val file: Long) : ServiceConnection {
         val service = CompletableDeferred<Messenger?>()
         val ended = CompletableDeferred<Unit>()
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) { service.complete(binder?.let(::Messenger)) }
@@ -103,29 +107,38 @@ class SvgDrawer(context: Context) {
         }
     }
 
+    /** [judged] when a missing picture is the file's own fault, and not that of a process that was not there. */
+    private class Outcome(val picture: Bitmap?, val judged: Boolean)
+
     suspend fun draw(bytes: ByteArray, ask: SvgAsk): Bitmap? {
         if (bytes.size > SvgDrawing.MAX_BYTES) return null
-        val key = withContext(Dispatchers.Default) { bytes.contentHashCode().toLong() shl 32 or bytes.size.toLong() } to ask.maxSide
+        val file = withContext(Dispatchers.Default) { bytes.contentHashCode().toLong() shl 32 or bytes.size.toLong() }
+        val key = file to ask.maxSide
         return turn.withLock {
             // To the end once begun, so that two are never drawn at a time.
             withContext(Dispatchers.Main + NonCancellable) {
                 if (key in refused) return@withContext null
-                val picture = ask(bytes, ask)
-                if (picture == null && ask.part == null) {
+                // A process is only ever used for one file. Android may also end it while it is idle.
+                link?.let { if (it.file != file || it.ended.isCompleted) close(it) }
+                val used = link != null
+                var outcome = ask(bytes, file, ask)
+                if (outcome.picture == null && used) outcome = ask(bytes, file, ask)
+                if (outcome.picture == null && outcome.judged && ask.part == null) {
                     refused += key
                     if (refused.size > 200) refused.remove(refused.first())
                 }
-                picture
+                outcome.picture
             }
         }
     }
 
-    private suspend fun ask(bytes: ByteArray, ask: SvgAsk): Bitmap? {
+    private suspend fun ask(bytes: ByteArray, file: Long, ask: SvgAsk): Outcome {
         ending?.cancel()
-        val link = link ?: Link().also {
+        val link = link ?: Link(file).also {
             link = it
             if (!app.bindService(Intent(app, SvgService::class.java), it, Context.BIND_AUTO_CREATE)) it.end()
         }
+        var sent = false
         var answered = false
         val picture = withTimeoutOrNull<Bitmap?>(WAIT_MS) {
             val service = link.service.await() ?: return@withTimeoutOrNull null
@@ -136,7 +149,7 @@ class SvgDrawer(context: Context) {
                 answer.complete(runCatching { it.data.getParcelable<Bitmap>(PICTURE) }.getOrNull())
                 true
             })
-            val sent = withContext(Dispatchers.IO) { runCatching { send(service, reply, bytes, ask) }.isSuccess }
+            sent = runCatching { send(service, reply, bytes, ask) }.isSuccess
             if (!sent) return@withTimeoutOrNull null
             select<Bitmap?> {
                 answer.onAwait { answered = true; it }
@@ -145,26 +158,34 @@ class SvgDrawer(context: Context) {
         }
         if (answered) ending = scope.launch { delay(KEPT_MS); close(link) } else close(link)
         val most = ask.part?.let { maxOf(it.width, it.height) } ?: ask.maxSide
-        return picture?.takeIf { it.width in 1..most && it.height in 1..most }
+        return Outcome(
+            picture?.takeIf { it.config == Bitmap.Config.ARGB_8888 && it.width in 1..most && it.height in 1..most }, sent,
+        )
     }
 
     private fun send(service: Messenger, reply: Messenger, bytes: ByteArray, ask: SvgAsk) {
         val (read, write) = ParcelFileDescriptor.createPipe()
-        ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
-            read.use {
-                service.send(Message.obtain().apply {
-                    replyTo = reply
-                    data = Bundle().apply {
-                        putParcelable(FILE, read)
-                        putInt(SIDE, ask.maxSide)
-                        ask.part?.let {
-                            putFloatArray(PART, floatArrayOf(it.left, it.top, it.right, it.bottom))
-                            putIntArray(SIZE, intArrayOf(it.width, it.height))
-                        }
+        try {
+            service.send(Message.obtain().apply {
+                replyTo = reply
+                data = Bundle().apply {
+                    putParcelable(FILE, read)
+                    putInt(SIDE, ask.maxSide)
+                    ask.part?.let {
+                        putFloatArray(PART, floatArrayOf(it.left, it.top, it.right, it.bottom))
+                        putIntArray(SIZE, intArrayOf(it.width, it.height))
                     }
-                })
-            }
-            out.write(bytes)
+                }
+            })
+        } catch (e: RemoteException) {
+            write.close()
+            throw e
+        } finally {
+            read.close()
+        }
+        // By itself: a process that does not read holds up this write, but not the time limit.
+        scope.launch(Dispatchers.IO) {
+            runCatching { ParcelFileDescriptor.AutoCloseOutputStream(write).use { it.write(bytes) } }
         }
     }
 

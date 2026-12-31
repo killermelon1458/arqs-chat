@@ -102,9 +102,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     }
 
     /** Decoded pictures of the chat, so that scrolling does not decode them again. */
-    val photos = LoadCache<PhotoKey, ImageBitmap>(12) { key ->
-        engine.fileBytes(key.conversation, key.message, key.direction)?.let { decodeImage(it, 1024) }
-    }
+    val photos = PictureCache { key -> engine.fileBytes(key.conversation, key.message, key.direction) }
     val videos = LoadCache<PhotoKey, VideoPreview>(24) { key ->
         engine.file(key.conversation, key.message, key.direction)?.let { readVideoPreview(it) }
     }

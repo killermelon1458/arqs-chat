@@ -41,12 +41,8 @@ object SvgDrawing {
     /** Null when it cannot be drawn or is refused. Needs a thread with a large stack. */
     fun draw(bytes: ByteArray, ask: SvgAsk): Bitmap? = try {
         if (bytes.size > MAX_BYTES || !allowed(bytes)) null else drawAllowed(bytes, ask)
-    } catch (_: Exception) {
-        null
-    } catch (_: StackOverflowError) {
-        null
-    } catch (_: OutOfMemoryError) {
-        null
+    } catch (_: Throwable) {
+        null // includes running out of memory or stack
     }
 
     private fun drawAllowed(bytes: ByteArray, ask: SvgAsk): Bitmap? {
@@ -122,7 +118,8 @@ object SvgDrawing {
         parser.setInput(ByteArrayInputStream(bytes), null)
         var elements = 0
         var pictures = 0L
-        var style = false
+        // The text of the style element being read, put together as the library does.
+        var style: StringBuilder? = null
         while (true) when (parser.nextToken()) {
             XmlPullParser.END_DOCUMENT -> return elements > 0
             XmlPullParser.DOCDECL -> if (parser.text.orEmpty().contains("<!ENTITY")) return false
@@ -131,7 +128,8 @@ object SvgDrawing {
             XmlPullParser.START_TAG -> {
                 if (++elements > MAX_ELEMENTS || parser.depth > MAX_DEPTH) return false
                 if (elements == 1 && parser.name != "svg") return false
-                style = parser.name == "style"
+                if (style != null) return false
+                if (parser.name == "style") style = StringBuilder()
                 for (index in 0 until parser.attributeCount) {
                     val value = parser.getAttributeValue(index)
                     if (reachesOutside(value)) return false
@@ -143,8 +141,11 @@ object SvgDrawing {
                     } else if (target.isNotEmpty() && !target.startsWith("#")) return false
                 }
             }
-            XmlPullParser.END_TAG -> style = false
-            XmlPullParser.TEXT, XmlPullParser.CDSECT -> if (style && reachesOutside(parser.text.orEmpty())) return false
+            XmlPullParser.END_TAG -> {
+                if (style != null && reachesOutside(style.toString())) return false
+                style = null
+            }
+            XmlPullParser.TEXT, XmlPullParser.CDSECT, XmlPullParser.ENTITY_REF -> style?.append(parser.text.orEmpty())
         }
     }
 

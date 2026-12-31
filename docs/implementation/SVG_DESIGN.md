@@ -15,9 +15,9 @@ An SVG file in a chat is shown like a photo: a preview, and the viewer, where en
 | Danger | What stops it |
 |---|---|
 | A fault in the library or in Android's drawing code, or running out of memory | `SvgService` draws in an isolated process. Android gives it no permission, no network and none of the app's files; it gets the bytes through a pipe and returns a bitmap. The app survives its end and shows an ordinary file. |
-| A drawing that never ends (references to references) | The process ends itself after 5 seconds; the app waits 12 at most. |
-| The same harm again each time the chat opens | The app does not try a refused file again at the same size until it is restarted, and each try is again in a process of its own. |
-| Entities, external references | Any `<!ENTITY`, stylesheet instruction, `@import`, `href` that is not `#…` or `data:`, and `url()` that is not, refuses the whole file. Entities are off in the library too, and it has no file resolver. |
+| A drawing that never ends (references to references) | The process ends itself after 5 seconds; the app waits 12 at most. After one enlarged part that fails, the viewer asks for no more. |
+| The same harm again each time the chat opens | The app does not try a refused file again at the same size until it is restarted, and each file gets a process of its own. Drawings have a queue of their own, so photos never wait for one. |
+| Entities, external references | Any `<!ENTITY`, stylesheet instruction, `@import`, `href` that is not `#…` or `data:`, and `url()` that is not, refuses the whole file, as does an element inside `<style>`. Entities are off in the library too, and it has no file resolver. |
 | Size | 4 MB, 50,000 elements, 100 levels, 25 million pixels in embedded pictures, 160 MB of layers for see-through groups, 4096 pixels a side, sides up to 40:1. |
 | A wrong name or type | Only the content decides: the first element has to be `svg`. |
 
