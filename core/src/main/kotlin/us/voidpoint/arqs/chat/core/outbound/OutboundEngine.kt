@@ -777,7 +777,11 @@ class OutboundEngine(
         val envelope = reuse ?: when (val sealed = sealer.seal(path.relationshipId, payload ?: return false)) {
             is SealResult.Sealed -> sealed.envelope
             SealResult.Transient, SealResult.Permanent -> {
-                store.transaction { onSealFailure(sealed == SealResult.Permanent) }
+                store.transaction {
+                    // One that Disconnect stopped meanwhile stays stopped.
+                    val stopped = !failed && store.item(itemId)?.state == OutboundState.Failed
+                    if (!stopped || origin == PacketOrigin.Rearm) onSealFailure(sealed == SealResult.Permanent)
+                }
                 return false
             }
         }

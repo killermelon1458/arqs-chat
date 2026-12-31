@@ -73,12 +73,15 @@ suspend fun decodeImage(bytes: ByteArray, maxSide: Int): ImageBitmap? = withCont
     }.getOrNull() // includes running out of memory
 }
 
+/** Aside, because a file made for it can take a moment. */
+private suspend fun isDrawing(bytes: ByteArray) = withContext(Dispatchers.Default) { Svg.shows(bytes) }
+
 /** Photos and drawings, each with a queue of its own: a drawing that takes long never holds up a photo. */
 class PictureCache(private val read: suspend (PhotoKey) -> ByteArray?) {
     private val found = mutableSetOf<PhotoKey>()
     private val photos = LoadCache<PhotoKey, ImageBitmap>(12) { key ->
         val bytes = read(key)
-        if (bytes != null && Svg.shows(bytes)) null.also { found += key } else bytes?.let { decodeImage(it, 1024) }
+        if (bytes != null && isDrawing(bytes)) null.also { found += key } else bytes?.let { decodeImage(it, 1024) }
     }
     private val drawings = LoadCache<PhotoKey, ImageBitmap>(12) { key -> read(key)?.let { decodeImage(it, 1024) } }
 
@@ -120,7 +123,7 @@ fun PhotoViewer(
     var drawing by remember { mutableStateOf<ByteArray?>(null) }
     val full by produceState<ImageBitmap?>(null, messageKey(message)) {
         val bytes = model.engine.fileBytes(conversation, message.id, message.direction) ?: return@produceState
-        drawing = bytes.takeIf { Svg.shows(it) }
+        drawing = bytes.takeIf { isDrawing(it) }
         // One that is too much at this size is still there as the chat shows it.
         value = decodeImage(bytes, 4096) ?: model.photos.peek(PhotoKey(conversation, message.id, message.direction))
     }

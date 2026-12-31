@@ -62,6 +62,8 @@ class SvgDeviceTest {
         assertTrue("it is not tried again", SystemClock.elapsedRealtime() - start < 1_000)
         assertNull("another size is tried by itself", draw("smaller", SvgSamples.manyReferences, SvgAsk(256)))
         assertNotNull("a new process draws the next one", draw("after that", SvgSamples.plain))
+        // One file right after the other, as in a chat with many drawings.
+        repeat(12) { n -> assertNotNull("drawing $n of many", draw("one of many", SvgSamples.svg("<rect width=\"${n + 1}\" height=\"9\"/>"))) }
         val own = context.getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty().map { it.processName }
         note("processes seen: $own")
     }

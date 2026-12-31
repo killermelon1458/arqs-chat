@@ -15,6 +15,7 @@ import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
+import android.os.SystemClock
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +41,7 @@ private const val PICTURE = "picture"
 private const val DRAWING_MS = 5_000L
 /** That, and the time to start the process and hand the picture over. */
 private const val WAIT_MS = 12_000L
+private const val START_MS = 4_000L
 private const val KEPT_MS = 20_000L
 private const val STACK = 16L * 1024 * 1024
 
@@ -49,9 +51,6 @@ class SvgService : Service() {
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { draw(it); true })
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
-
-    /** The next file gets a process of its own, which knows nothing of this one. */
-    override fun onDestroy() = Process.killProcess(Process.myPid())
 
     private fun draw(message: Message) {
         val answer = message.replyTo ?: return
@@ -94,7 +93,7 @@ class SvgDrawer(context: Context) {
      */
     private val refused = LinkedHashSet<Pair<Long, Int>>()
 
-    private class Link(val file: Long) : ServiceConnection {
+    private class Link : ServiceConnection {
         val service = CompletableDeferred<Messenger?>()
         val ended = CompletableDeferred<Unit>()
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) { service.complete(binder?.let(::Messenger)) }
@@ -108,21 +107,23 @@ class SvgDrawer(context: Context) {
     }
 
     /** [judged] when a missing picture is the file's own fault, and not that of a process that was not there. */
-    private class Outcome(val picture: Bitmap?, val judged: Boolean)
+    private class Outcome(val picture: Bitmap?, val judged: Boolean, val answered: Boolean)
 
     suspend fun draw(bytes: ByteArray, ask: SvgAsk): Bitmap? {
         if (bytes.size > SvgDrawing.MAX_BYTES) return null
-        val file = withContext(Dispatchers.Default) { bytes.contentHashCode().toLong() shl 32 or bytes.size.toLong() }
-        val key = file to ask.maxSide
+        val key = withContext(Dispatchers.Default) { bytes.contentHashCode().toLong() shl 32 or bytes.size.toLong() } to ask.maxSide
         return turn.withLock {
             // To the end once begun, so that two are never drawn at a time.
             withContext(Dispatchers.Main + NonCancellable) {
                 if (key in refused) return@withContext null
-                // A process is only ever used for one file. Android may also end it while it is idle.
-                link?.let { if (it.file != file || it.ended.isCompleted) close(it) }
+                // Android may end the process while it is idle.
+                link?.let { if (it.ended.isCompleted) close(it) }
                 val used = link != null
-                var outcome = ask(bytes, file, ask)
-                if (outcome.picture == null && used) outcome = ask(bytes, file, ask)
+                val begun = SystemClock.elapsedRealtime()
+                var outcome = ask(bytes, ask)
+                val quick = SystemClock.elapsedRealtime() - begun < DRAWING_MS - 500
+                // Once more in a new process, when the first was not there or may have been spoilt by another file.
+                if (outcome.picture == null && (!outcome.judged || used && quick && !outcome.answered)) outcome = ask(bytes, ask)
                 if (outcome.picture == null && outcome.judged && ask.part == null) {
                     refused += key
                     if (refused.size > 200) refused.remove(refused.first())
@@ -132,16 +133,17 @@ class SvgDrawer(context: Context) {
         }
     }
 
-    private suspend fun ask(bytes: ByteArray, file: Long, ask: SvgAsk): Outcome {
+    private suspend fun ask(bytes: ByteArray, ask: SvgAsk): Outcome {
         ending?.cancel()
-        val link = link ?: Link(file).also {
+        val link = link ?: Link().also {
             link = it
             if (!app.bindService(Intent(app, SvgService::class.java), it, Context.BIND_AUTO_CREATE)) it.end()
         }
         var sent = false
         var answered = false
         val picture = withTimeoutOrNull<Bitmap?>(WAIT_MS) {
-            val service = link.service.await() ?: return@withTimeoutOrNull null
+            // Android 14 can end a new isolated process again if the last one was given up just before.
+            val service = withTimeoutOrNull(START_MS) { link.service.await() } ?: return@withTimeoutOrNull null
             val answer = CompletableDeferred<Bitmap?>()
             val reply = Messenger(Handler(Looper.getMainLooper()) {
                 it.data.classLoader = Bitmap::class.java.classLoader
@@ -159,7 +161,8 @@ class SvgDrawer(context: Context) {
         if (answered) ending = scope.launch { delay(KEPT_MS); close(link) } else close(link)
         val most = ask.part?.let { maxOf(it.width, it.height) } ?: ask.maxSide
         return Outcome(
-            picture?.takeIf { it.config == Bitmap.Config.ARGB_8888 && it.width in 1..most && it.height in 1..most }, sent,
+            picture?.takeIf { it.config == Bitmap.Config.ARGB_8888 && it.width in 1..most && it.height in 1..most },
+            sent, answered,
         )
     }
 

@@ -2,11 +2,16 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.36.2 (2026-12-30)
+## 0.36.3 (2026-12-30)
+
+- In 0.36.2, after one drawing the next ones were often not shown on Android 14.
+- Fix link: a code that somebody else may have used up is not given out again.
+
+## 0.36.2 (2026-12-30, `cf8b332`)
 
 Fixes from the reviews.
 
-- A slow or harmful drawing no longer holds up the photos of any chat. Each drawing gets a process of its own, and a good one is not refused because Android ended an idle process.
+- A slow or harmful drawing no longer holds up the photos of any chat. A good one is not refused because Android ended an idle process.
 - A text that Disconnect stopped while it was being sent is not sent later by itself; Retry sends it.
 - Fix link: when somebody else uses one of several open codes, the other codes stay usable.
 

@@ -135,6 +135,9 @@ class LinkFixer(
 
     // Commands
 
+    /** Contacts whose code may be the one that somebody else used up. Asked for again, they get a new one. */
+    private val doubtful: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     suspend fun getCode(contactId: String): Admission<Unit> = working.withLock {
         val account = account() ?: return rejected(ErrorCode.Temporary, NextAction.Retry)
         val contact = contact(contactId) ?: return rejected(ErrorCode.ReplacementRequired)
@@ -142,7 +145,7 @@ class LinkFixer(
         val before = row(contact, account)
         // One with time left is shown again.
         if (before?.code != null && !before.codeClosed && before.peerLinkId == null && before.strangerLinkId == null &&
-            before.codeExpiresAtMs > now + 60_000
+            contactId !in doubtful && before.codeExpiresAtMs > now + 60_000
         ) {
             change(contactId) { it.copy(result = null) }
             return Admission.Accepted(Unit)
@@ -171,6 +174,7 @@ class LinkFixer(
         )
         made[contactId] = order.incrementAndGet()
         chat.inTransaction { dao.save(row) }
+        doubtful.remove(contactId)
         wake()
         Admission.Accepted(Unit)
     }
@@ -490,6 +494,7 @@ class LinkFixer(
                 is TransportResult.Ok -> Unit
             }
             refused.remove(link.to)
+            if (rows.size > 1) open.forEach { doubtful.add(it.contactId) }
             for (row in rows) save(row.contactId) {
                 // The server does not say which of several codes made the link, so the others are not lost with it.
                 if (rows.size > 1) return@save it.copy(strangerLinkId = null)
