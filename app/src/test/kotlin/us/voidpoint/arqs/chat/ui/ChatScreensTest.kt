@@ -76,7 +76,7 @@ class ChatScreensTest {
 
     @Composable
     private fun Chat() {
-        val photo = picture(800, 600).asImageBitmap()
+        val photo = ChatPhoto(picture(800, 600).asImageBitmap())
         Column {
             @Composable
             fun bubble(message: Message, picture: PictureSlot = PictureSlot.Picture, shown: Boolean = false) =
@@ -131,7 +131,7 @@ class ChatScreensTest {
         show(false) {
             MessageBubble(
                 message("hills.png", false, image), false, true, {}, {}, {}, { menus++ },
-                photo = picture(400, 300).asImageBitmap(), onOpenPhoto = { opened++ },
+                photo = ChatPhoto(picture(400, 300).asImageBitmap()), onOpenPhoto = { opened++ },
             )
         }
         val photo = compose.onNodeWithContentDescription("Received photo")
@@ -196,10 +196,10 @@ class ChatScreensTest {
     }
 
     @Test fun aSingleTapOnAFullScreenPhotoHidesTheControlsWithoutMovingIt() {
-        val photo = picture(400, 300).asImageBitmap()
+        val photo = ChatPhoto(picture(400, 300).asImageBitmap())
         show(false) {
             var controls by remember { mutableStateOf(true) }
-            PhotoViewerContent(photo, "hills.png", 100, controls, { controls = !controls }, PhotoActions({}, {}, {}, {}), {})
+            PhotoViewerContent(photo.image, "hills.png", 100, controls, { controls = !controls }, PhotoActions({}, {}, {}, {}), {})
         }
         val image = compose.onNodeWithContentDescription("Picture: hills.png")
         val before = image.getBoundsInRoot()

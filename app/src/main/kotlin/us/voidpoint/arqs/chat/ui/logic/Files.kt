@@ -67,11 +67,8 @@ fun looksLikeImage(bytes: ByteArray): Boolean {
         (matches(0, 0x52, 0x49, 0x46, 0x46) && matches(8, 0x57, 0x45, 0x42, 0x50))
 }
 
-const val MAX_IMAGE_SIDE = 16_384
-const val MAX_IMAGE_PIXELS = 100_000_000L
-
-fun imageBoundsAllowed(width: Int, height: Int): Boolean =
-    width in 1..MAX_IMAGE_SIDE && height in 1..MAX_IMAGE_SIDE && width.toLong() * height <= MAX_IMAGE_PIXELS
+/** A raw photo in the one format whose picture is shown. */
+fun isRawName(name: String): Boolean = name.endsWith(".dng", ignoreCase = true)
 
 /**
  * Everything has been sent or has arrived, but the transfer is not finished: the receiver still

@@ -584,6 +584,11 @@ interface ChatEngine {
     suspend fun fileBytes(conversation: ConversationId, message: MessageId, direction: Direction): ByteArray? = null
     /** The app's own copy of a message's file, to stream it; null when there is none. */
     suspend fun file(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? = null
+    /**
+     * A folder for what the app makes of a message's file to show it sooner. It need not exist. What is in it is
+     * never backed up and is deleted together with the file. Null when there is no file.
+     */
+    suspend fun kept(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? = null
     suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
     suspend fun exportPairing(id: SessionId): Admission<PairingBytes>
     suspend fun <T> submit(command: Command<T>): Admission<T>

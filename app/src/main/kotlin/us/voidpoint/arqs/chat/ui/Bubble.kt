@@ -23,6 +23,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalFocusManager
@@ -99,7 +100,7 @@ fun MessageBubble(
     picture: PictureSlot = PictureSlot.None,
     avatar: AvatarRef? = null,
     name: String = "",
-    photo: ImageBitmap? = null,
+    photo: ChatPhoto? = null,
     video: VideoPreview? = null,
     quoted: Quoted? = null,
     onOpenPhoto: () -> Unit = {},
@@ -233,7 +234,7 @@ fun MessageBubble(
 fun BubbleBody(
     message: Message,
     highlighted: Boolean,
-    photo: ImageBitmap?,
+    photo: ChatPhoto?,
     quoted: Quoted?,
     onJump: (MessageId) -> Unit,
     onMenu: ((IntRect) -> Unit)?,
@@ -306,13 +307,22 @@ fun BubbleBody(
                 Spacer(Modifier.height(2.dp))
             }
             if (photo != null) {
-                val ratio = photo.width.toFloat() / photo.height
+                val ratio = photo.image.width.toFloat() / photo.image.height
                 val width = minOf(PHOTO_WIDTH, PHOTO_HEIGHT * ratio)
-                Image(
-                    photo, (if (outgoing) "Your photo" else "Received photo"),
-                    Modifier.width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.large).then(press),
-                    contentScale = ContentScale.Crop,
-                )
+                Box {
+                    Image(
+                        photo.image, (if (outgoing) "Your photo" else "Received photo") + if (photo.raw) ", RAW" else "",
+                        Modifier.width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.large).then(press),
+                        contentScale = ContentScale.Crop,
+                    )
+                    // Told with the picture, so not read out twice.
+                    if (photo.raw) Label(
+                        "RAW",
+                        Modifier.align(Alignment.BottomEnd).padding(8.dp).clearAndSetSemantics {}
+                            .background(Color.Black.copy(alpha = 0.6f), MaterialTheme.shapes.small).padding(horizontal = 6.dp, vertical = 2.dp),
+                        color = Color.White, style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             } else if (still != null) {
                 VideoStill(still, message.attachment!!.name, press)
             }
@@ -329,7 +339,10 @@ fun BubbleBody(
                     Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null)
                     Column {
                         Label(shortName(attachment.name), maxLines = 3)
-                        Label(formatSize(attachment.size), style = MaterialTheme.typography.labelSmall)
+                        Label(
+                            (if (isRawName(attachment.name)) "RAW photo, " else "") + formatSize(attachment.size),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
                 audio?.invoke()

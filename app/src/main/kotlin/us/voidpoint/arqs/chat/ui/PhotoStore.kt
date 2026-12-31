@@ -1,0 +1,103 @@
+package us.voidpoint.arqs.chat.ui
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import us.voidpoint.arqs.chat.contract.ChatEngine
+import us.voidpoint.arqs.chat.svg.*
+import us.voidpoint.arqs.chat.ui.logic.*
+
+/** What the chat shows of a photo or drawing. */
+class ChatPhoto(val image: ImageBitmap, val raw: Boolean = false)
+
+/** The file of a message: in the app's storage, or its bytes where the engine keeps no files. */
+class StoredPhoto(
+    val file: File?, val bytes: ByteArray?,
+    /** Where to keep what was made of it. It is deleted together with the file. */
+    val kept: File? = null,
+) {
+    fun open(): PhotoFile? = if (file != null) PhotoFile.of(file) else bytes?.let { PhotoFile.of(it) }
+
+    /** Its bytes when it is a drawing and builds like this one show them. */
+    fun drawing(): ByteArray? {
+        if (Svg.drawer == null) return null
+        val all = bytes ?: file?.takeIf { it.length() <= SvgDrawing.MAX_BYTES }?.readBytes()
+        return all?.takeIf { Svg.shows(it) }
+    }
+}
+
+suspend fun ChatEngine.storedPhoto(key: PhotoKey): StoredPhoto? {
+    val file = file(key.conversation, key.message, key.direction)
+    if (file != null) return StoredPhoto(file, null, kept(key.conversation, key.message, key.direction))
+    return fileBytes(key.conversation, key.message, key.direction)?.let { StoredPhoto(null, it) }
+}
+
+/** Photos and drawings, each with a queue of its own: a drawing that takes long never holds up a photo. */
+class PictureCache(private val read: suspend (PhotoKey) -> StoredPhoto?) {
+    private val found = mutableSetOf<PhotoKey>()
+    private val photos = LoadCache<PhotoKey, ChatPhoto>(12) { key ->
+        val stored = read(key)
+        val drawing = stored != null && withContext(Dispatchers.IO) { runCatching { stored.drawing() }.getOrNull() } != null
+        if (drawing) null.also { found += key }
+        else stored?.let { withContext(Dispatchers.IO) { runCatching { preview(it) }.getOrNull() } } // also when memory runs out
+    }
+    private val drawings = LoadCache<PhotoKey, ChatPhoto>(12) { key ->
+        withContext(Dispatchers.IO) { runCatching { read(key)?.drawing() }.getOrNull() }
+            ?.let { decodeImage(it, PREVIEW) }?.let { ChatPhoto(it) }
+    }
+
+    fun peek(key: PhotoKey): ChatPhoto? = photos.peek(key) ?: drawings.peek(key)
+
+    suspend fun get(key: PhotoKey): ChatPhoto? =
+        peek(key) ?: (if (key in found) null else photos.get(key)) ?: if (key in found) drawings.get(key) else null
+}
+
+private const val PREVIEW = 1024
+
+/** From this on a preview is made once and kept. */
+private const val KEEP_PIXELS = 4_000_000L
+private const val KEEP_BYTES = 2_000_000L
+
+/** A photo that ended the app this often while it was read is left alone, and stays a file. */
+private const val MOST_TRIES = 2
+
+/** Blocks. Null when it is not a photo, or not one that is shown by itself. */
+internal fun preview(stored: StoredPhoto): ChatPhoto? {
+    val folder = stored.kept
+    val kept = folder?.let { File(it, "preview") }
+    val raw = folder?.let { File(it, "raw") }
+    if (kept?.isFile == true) {
+        BitmapFactory.decodeFile(kept.path)?.let { return ChatPhoto(it.asImageBitmap(), raw!!.exists()) }
+        kept.delete()
+    }
+    val photo = stored.open() ?: return null
+    if (folder == null || !photo.raw && photo.size.width.toLong() * photo.size.height < KEEP_PIXELS && stored.file!!.length() < KEEP_BYTES) {
+        return photo.whole(PREVIEW)?.let { ChatPhoto(it.asImageBitmap(), photo.raw) }
+    }
+    folder.mkdirs()
+    val tries = File(folder, "tries")
+    if (tries.length() >= MOST_TRIES) return null
+    tries.appendBytes(ByteArray(1))
+    val made = try {
+        photo.whole(PREVIEW) ?: return null
+    } finally {
+        // Reached unless the app ended.
+        tries.delete()
+    }
+    if (photo.raw) raw!!.createNewFile()
+    val part = File(folder, "preview.part")
+    runCatching {
+        part.outputStream().use {
+            made.compress(if (made.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 88, it)
+        }
+        part.renameTo(kept!!)
+    }
+    part.delete()
+    // Deleted meanwhile, with its message.
+    if (!stored.file!!.exists()) folder.deleteRecursively()
+    return ChatPhoto(made.asImageBitmap(), photo.raw)
+}

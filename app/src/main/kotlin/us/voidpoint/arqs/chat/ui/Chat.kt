@@ -15,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -147,7 +148,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 ComposerBar(
                     text = composer.text,
                     reply = replyTo?.let { original?.text ?: "Original message" },
-                    replyThumbnail = original?.let { rememberPhoto(model, screen.id, it) },
+                    replyThumbnail = original?.let { rememberPhoto(model, screen.id, it)?.image },
                     canSend = if (pending.isEmpty()) canSend(gate, composer.text, composer.inFlight)
                     else gate.live && acceptsFiles && !composer.inFlight && pending.all { it.ready },
                     onText = { model.edit(screen.id, it, composer.replyTo) },
@@ -162,6 +163,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     },
                     waiting = pending,
                     onRemove = { model.removeAttachment(screen.id, it) },
+                    onSendLocation = { model.sendWithLocation(screen.id, it) },
                     voice = rememberVoice(model, screen.id),
                 )
             }
@@ -284,7 +286,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
 @Composable
 internal fun quotedPhoto(model: AppViewModel, conversation: ConversationId, messages: List<Message>, message: Message): Quoted? {
     val target = message.reply?.let { reply -> messages.singleOrNull { it.id == reply.target } } ?: return null
-    return rememberPhoto(model, conversation, target)?.let { Quoted(it) }
+    return rememberPhoto(model, conversation, target)?.let { Quoted(it.image) }
 }
 
 /** Follows new messages only while the user is already at the newest one. */
@@ -379,6 +381,7 @@ fun ComposerBar(
     onAttachUnavailable: () -> Unit = {},
     waiting: List<PendingAttachment> = emptyList(),
     onRemove: (UUID) -> Unit = {},
+    onSendLocation: (UUID) -> Unit = {},
     replyThumbnail: ImageBitmap? = null,
     /** False where files cannot be sent at all, as in a group. */
     attachments: Boolean = true,
@@ -420,7 +423,7 @@ fun ComposerBar(
                     if (waiting.isNotEmpty()) {
                         // Scrolls, so that many of them leave room for the text and the chat.
                         Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-                            waiting.forEach { key(it.id) { AttachmentPreview(it) { onRemove(it.id) } } }
+                            waiting.forEach { key(it.id) { AttachmentPreview(it, { onSendLocation(it.id) }) { onRemove(it.id) } } }
                         }
                         if (waiting.size > 1) {
                             Text(
@@ -455,11 +458,16 @@ private fun mayBeDrawing(attachment: PendingAttachment) = Svg.drawer != null &&
     (attachment.mediaType == "image/svg+xml" || attachment.name.endsWith(".svg", ignoreCase = true))
 
 @Composable
-private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Unit) {
-    val thumbnail by produceState<ImageBitmap?>(null, attachment.id, attachment.ready) {
-        value = if (!attachment.photo && !mayBeDrawing(attachment)) null else {
-            val bytes = attachment.bytes ?: withContext(Dispatchers.IO) { runCatching { attachment.source?.readBytes() }.getOrNull() }
-            bytes?.let { decodeImage(it, 256) }
+private fun AttachmentPreview(attachment: PendingAttachment, onSendLocation: () -> Unit, onRemove: () -> Unit) {
+    val thumbnail by produceState<ImageBitmap?>(null, attachment.id, attachment.prepared) {
+        value = when {
+            mayBeDrawing(attachment) ->
+                (attachment.bytes ?: withContext(Dispatchers.IO) { runCatching { attachment.source?.readBytes() }.getOrNull() })
+                    ?.let { decodeImage(it, 256) }
+            !attachment.photo || !attachment.prepared -> null
+            else -> withContext(Dispatchers.IO) {
+                runCatching { StoredPhoto(attachment.source, attachment.bytes).open()?.whole(256)?.asImageBitmap() }.getOrNull()
+            }
         }
     }
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp)) {
@@ -471,7 +479,7 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
                         picture, "Photo to send", Modifier.height(96.dp).widthIn(max = 160.dp),
                         contentScale = ContentScale.Fit,
                     )
-                    !attachment.ready && attachment.error == null ->
+                    !attachment.prepared && attachment.error == null ->
                         CircularProgressIndicator(Modifier.size(32.dp))
                     attachment.voice != null -> VoicePreview(attachment, attachment.voice)
                     else -> Text("${shortName(attachment.name)}, ${formatSize(attachment.size)}", maxLines = 3)
@@ -481,6 +489,17 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
                 if (attachment.voice != null) Icon(Icons.Default.Delete, "Delete recording")
                 else Icon(Icons.Default.Close, "Remove attachment")
              }
+        }
+        attachment.location?.let { location ->
+            Text(
+                if (location == LocationLeft.Certain) "This photo holds its location, which cannot be removed."
+                else "The location cannot be removed from this photo, if it holds one.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onSendLocation) { Label("Send it with its location") }
+                OutlinedButton(onRemove) { Label("Do not send") }
+            }
         }
         attachment.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

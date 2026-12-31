@@ -471,6 +471,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
             step(Unit) { pictures.sweep() }
             step(Unit) { files.sweep() }
             step(Unit) { transfers.sweep() }
+            step(Unit) { files.sweepKept() }
             if (failed == 0) health.worked(RuntimeHealth.Area.Maintenance)
             MaintenanceReport(allowed, established, missing, deferred, problems, failed)
         }

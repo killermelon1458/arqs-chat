@@ -296,8 +296,10 @@ fun previewBitmap(bytes: ByteArray, maxSide: Int = 512): Bitmap? {
 }
 
 /** Android 8 has only BitmapFactory, so the camera's rotation is applied here. */
-internal fun upright(bitmap: Bitmap, exif: ExifInterface?): Bitmap {
-    val orientation = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) ?: 1
+internal fun upright(bitmap: Bitmap, exif: ExifInterface?): Bitmap =
+    upright(bitmap, exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) ?: 1)
+
+internal fun upright(bitmap: Bitmap, orientation: Int): Bitmap {
     val matrix = Matrix()
     when (orientation) {
         2 -> matrix.postScale(-1f, 1f)

@@ -70,6 +70,10 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         return true
     }
 
+    /** The user agreed that this one goes with its location. */
+    fun sendWithLocation(id: ConversationId, item: UUID) =
+        setAttachments(id, attachments[id].orEmpty().map { if (it.id == item) it.withLocation() else it })
+
     fun removeAttachment(id: ConversationId, item: UUID) {
         attachments[id].orEmpty().find { it.id == item }?.source?.delete()
         prepared(id, item, null)
@@ -105,7 +109,7 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     }
 
     /** Decoded pictures of the chat, so that scrolling does not decode them again. */
-    val photos = PictureCache { key -> engine.fileBytes(key.conversation, key.message, key.direction) }
+    val photos = PictureCache { engine.storedPhoto(it) }
     val videos = LoadCache<PhotoKey, VideoPreview>(24) { key ->
         engine.file(key.conversation, key.message, key.direction)?.let { readVideoPreview(it) }
     }

@@ -145,7 +145,7 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                         reply = composer.replyTo?.let {
                             "${nameOf(composer.replySender)}: ${original?.text ?: "Original message"}"
                         },
-                        replyThumbnail = original?.let { rememberPhoto(model, screen.id, it) },
+                        replyThumbnail = original?.let { rememberPhoto(model, screen.id, it)?.image },
                         canSend = !composer.inFlight && if (pending.isEmpty()) view.canSend && composer.text.isNotBlank()
                         else view.canSendFiles && pending.all { it.ready },
                         onText = { model.edit(screen.id, it, composer.replyTo, composer.replySender) },
@@ -160,6 +160,7 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                         onAttachUnavailable = { model.message = "Nobody in this group can receive files yet." },
                         waiting = pending,
                         onRemove = { model.removeAttachment(screen.id, it) },
+                        onSendLocation = { model.sendWithLocation(screen.id, it) },
                         voice = rememberVoice(model, screen.id, BuildConfig.VOICE && BuildConfig.GROUP_FILES),
                         attachments = BuildConfig.GROUP_FILES,
                     )

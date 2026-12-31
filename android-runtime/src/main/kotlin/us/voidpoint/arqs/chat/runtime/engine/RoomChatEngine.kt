@@ -579,15 +579,22 @@ class RoomChatEngine(
     }
 
     override suspend fun file(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? =
-        withContext(io) {
-            try {
-                chat.fileDao().inConversation(
-                    conversation.value.toString(), message.value.toString(), StoredDirection.valueOf(direction.name),
-                )?.localName?.let { runtime.files.file(it) }
-            } catch (_: Exception) {
-                null
-            }
+        stored(conversation, message, direction) { runtime.files.file(it) }
+
+    override suspend fun kept(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? =
+        stored(conversation, message, direction) { name -> runtime.files.kept(name).takeIf { runtime.files.file(name) != null } }
+
+    private suspend fun <T> stored(
+        conversation: ConversationId, message: MessageId, direction: Direction, use: (String) -> T?,
+    ): T? = withContext(io) {
+        try {
+            chat.fileDao().inConversation(
+                conversation.value.toString(), message.value.toString(), StoredDirection.valueOf(direction.name),
+            )?.localName?.let(use)
+        } catch (_: Exception) {
+            null
         }
+    }
 
     private class Refused(val result: Admission<MessageId>) : RuntimeException()
 

@@ -79,6 +79,16 @@ open class LocalFiles(
 
     fun delete(name: String) {
         file(name)?.delete()
+        kept(name).deleteRecursively()
+    }
+
+    /** The folder for what the app made of the file of this name, such as its preview. */
+    fun kept(name: String) = File(File(directory, KEPT), name.replace('/', '_'))
+
+    /** Deletes what was made of files that are gone. Runs after the sweeps that delete files. */
+    fun sweepKept() {
+        File(directory, KEPT).listFiles()?.filter { !File(directory, it.name.replace('_', '/')).isFile }
+            ?.forEach { it.deleteRecursively() }
     }
 
     /** A database value standing for [bytes] kept in a file. */
@@ -117,6 +127,7 @@ open class LocalFiles(
 
     private companion object {
         const val PREFIX = "f-"
+        const val KEPT = "kept"
         /** A file of a chunked transfer, in a directory of its own that the transfers sweep. */
         val CHUNKED = Regex("chunked/(src/s|obj/r)-[0-9a-f-]{36}")
         val REFERENCE = byteArrayOf(0) + "blob:".toByteArray()
