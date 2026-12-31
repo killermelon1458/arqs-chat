@@ -765,8 +765,10 @@ class OutboundEngine(
     ): Boolean {
         var reuse: ByteArray? = null
         var payload: ByteArray? = null
+        var failed = false
         val count = store.transaction {
             val item = store.item(itemId) ?: return@transaction null
+            failed = item.state == OutboundState.Failed
             val packets = store.packets(itemId)
             if (!reseal && item.relationshipId == path.relationshipId) reuse = packets.lastOrNull()?.envelope?.takeIf { it.isNotEmpty() }
             payload = item.payload
@@ -785,7 +787,7 @@ class OutboundEngine(
             // State may have changed while sealing.
             if (packets.size != count || item.payload == null) return@transaction false
             // Turned off by the user meanwhile: sealing must not bring it back.
-            if (item.terminalReason == "disabled") return@transaction false
+            if (item.terminalReason == "disabled" || item.state == OutboundState.Failed && !failed) return@transaction false
             if ((store.path(item.conversationId) as? PathResult.Ready)?.path != path) return@transaction false
             val now = clock()
             val number = (packets.lastOrNull()?.number ?: 0) + 1
@@ -1029,6 +1031,8 @@ class OutboundEngine(
             alreadyAccepted(item, now)
             return
         }
+        // Stopped while this was under way, by Disconnect for example: only Retry sends it again.
+        if (item.state == OutboundState.Failed) return
         if (!transient) {
             stop(item, error, now)
             if (failure.kind == TransportFailure.Oversize && item.kind == OutboundKind.Message && isFile(item)) {

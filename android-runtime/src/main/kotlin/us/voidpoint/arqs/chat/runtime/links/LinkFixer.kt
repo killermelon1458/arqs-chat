@@ -491,6 +491,8 @@ class LinkFixer(
             }
             refused.remove(link.to)
             for (row in rows) save(row.contactId) {
+                // The server does not say which of several codes made the link, so the others are not lost with it.
+                if (rows.size > 1) return@save it.copy(strangerLinkId = null)
                 it.copy(
                     code = null, codeClosed = true, strangerLinkId = null,
                     result = if (it.codeClosed) it.result else LinkFixResult.UsedByOther.name,
