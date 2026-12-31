@@ -62,9 +62,11 @@ Both can be installed side by side and share nothing. Test builds up to 0.31.0 s
 2. Build the release APK from the clean checkout of the tag, with the [environment for builds](build.md), and copy it to `arqs-chat-<version>.apk`.
 
    ```sh
-   ./gradlew --offline --no-daemon -Pgroups -ParqsMaven="$CHAT_MAVEN" :app:assembleRelease
+   ./gradlew --offline --no-daemon -Pgroups -Preactions -Pvoice -PgroupFiles -ParqsMaven="$CHAT_MAVEN" :app:assembleRelease
    cp app/build/outputs/apk/release/app-release.apk <folder>/arqs-chat-<version>.apk
    ```
+
+   Leave out the switch of a feature that is not to be in the release: `-Preactions`, `-Pvoice` or `-PgroupFiles`. Each works without the others.
 
 3. Write `update.json` beside it, outside the repository.
 4. Run the check. It refuses a release without kinds, with uncommitted changes, with a tag or version that does not match, and a test build or one signed with the development key.
