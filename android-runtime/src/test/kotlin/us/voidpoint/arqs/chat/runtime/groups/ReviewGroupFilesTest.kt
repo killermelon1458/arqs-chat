@@ -21,6 +21,7 @@ import us.voidpoint.arqs.chat.core.ports.ChatEvent
 import us.voidpoint.arqs.chat.core.ports.CodecLimits
 import us.voidpoint.arqs.chat.core.ports.CodecResult
 import us.voidpoint.arqs.chat.core.wire.createChatCodec
+import us.voidpoint.arqs.chat.core.ports.RouteLink
 import us.voidpoint.arqs.chat.runtime.platform.harness.Network
 import us.voidpoint.arqs.chat.runtime.platform.harness.Node
 import us.voidpoint.arqs.chat.runtime.platform.harness.connect
@@ -133,5 +134,56 @@ class ReviewGroupFilesTest {
             "b has the file of a, or a is told that b does not take it (still ${copy.sendStatus})",
             b.offered(id, a) || copy.sendStatus != SendStatus.Sending,
         )
+    }
+
+    /** The one being served loses the link: the other goes on, and the first gets the rest once it is back. */
+    @Test
+    fun aLinkLostWhileBeingServedPassesTheTurnAndResumesWhenItReturns() = runBlocking {
+        val (a, b, c) = active()
+        val bytes = Random(3).nextBytes(6_000_000)
+        val id = a.share(bytes)
+        assertTrue(until { b.offered(id, a) && c.offered(id, a) })
+        b.runtime.transfers.download(b.conversation(), id)
+        fun record(peer: Node) = a.chat.transferDao().transfer(
+            a.chat.installationDao().contact(a.contactId(peer))!!.relationshipId!!,
+            a.chat.groupDao().delivery(peer.identity, "$id")!!.transferId!!,
+        )!!
+        assertTrue(until { record(b).state == "Active" && record(b).chunkSends > 0 })
+        c.runtime.transfers.download(c.conversation(), id)
+        assertTrue(until { a.chat.groupDao().delivery(c.identity, "$id")!!.acceptedFrame != null })
+        val route = a.chat.transportDao().activeRoute(a.contactId(b))!!
+        assertTrue("b is not done yet", b.stored(id, a) == null && record(c).state == "Offered")
+        a.loseLink(b)
+        assertTrue("c gets it meanwhile", until(400) { c.stored(id, a) != null })
+        assertEquals(null, b.stored(id, a))
+        a.chat.transportDao().updateRoute(route)
+        network.links.links += RouteLink(UUID.fromString(route.linkId), a.endpoint, b.endpoint, true)
+        assertTrue("b gets it afterwards", until(600) { b.stored(id, a) != null })
+        assertArrayEquals(bytes, b.stored(id, a))
+        assertArrayEquals(bytes, c.stored(id, a))
+    }
+
+    /** An offer under the ID of a file that is on its way is refused, and only that offer. */
+    @Test
+    fun aLateOfferUnderATakenIdEndsNothingOfAnyoneElse() = runBlocking {
+        val (a, b, c) = active()
+        val bytes = Random(4).nextBytes(900_000)
+        val id = a.share(bytes)
+        assertTrue(until { b.offered(id, a) })
+        val group = ChatContent.GroupFile(b.chat.groupDao().groups(b.identity).single().groupId, id)
+        val real = a.chat.groupDao().delivery(b.identity, "$id")!!.transferId!!
+        val context = b.chat.installationDao().contact(b.contactId(c))!!.relationshipId!!
+        // Once under an ID of its own and once under that of the real transfer, each of them repeatedly.
+        for (transfer in listOf(UUID.randomUUID(), UUID.fromString(real))) repeat(5) {
+            b.runtime.transfers.offered(context, transfer, 100_000, group)
+        }
+        val cancels = b.chat.outboxDao().outboxFor(c.identity, "Control").count { "cancel:" in it.dedupeKey }
+        assertTrue(b.chat.outboxDao().outboxFor(a.identity, "Control").none { "cancel:" in it.dedupeKey })
+        assertEquals("one answer for each offer, however often it comes", 2, cancels)
+        b.runtime.transfers.download(b.conversation(), id)
+        assertTrue(until(200) { b.stored(id, a) != null })
+        assertArrayEquals(bytes, b.stored(id, a))
+        assertEquals(1, b.chat.fileDao().sharing(b.conversation().toString(), "$id"))
+        assertTrue(until { a.chat.groupDao().delivery(b.identity, "$id")!!.sendStatus == SendStatus.Settled })
     }
 }
