@@ -2,7 +2,18 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.35.0 (2026-12-30)
+## 0.35.1 (2026-12-30)
+
+Fixes from the independent review. Same switches as 0.35.0.
+
+- A group member without a working link no longer keeps a large file from the members behind them.
+- When a member's app cannot take a group file because another member used the same message ID first, the sender now sees that instead of "Sending" for ever.
+- Fix link no longer removes the link of a contact who had used somebody else's code before.
+- Disconnect works at once, also while Fix link waits for the server.
+- "Check for updates" shows a result also while an automatic check is running.
+- Release check: names the features that are in the APK and those left out.
+
+## 0.35.0 (2026-12-30, `eac3d2e`)
 
 Test build with everything on (`-Pgroups -Preactions -Pvoice -PgroupFiles`).
 

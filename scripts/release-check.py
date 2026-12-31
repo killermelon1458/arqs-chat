@@ -13,6 +13,7 @@ KINDS = ("security", "fixes", "features", "major")
 APPLICATION = "us.voidpoint.arqs.chat"
 # The development key signs test builds. A release signed with it could never be updated with the owner's key.
 DEVELOPMENT_KEY = "61ed81848f389854140e8fcec9fe57687bc60c8b1228831ea371ae937a8008c4"
+FEATURES = ("groups", "reactions", "voice", "groupFiles")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -54,6 +55,20 @@ def inspect(apk):
         done = subprocess.run((path,) + args + (apk,), capture_output=True, text=True)
         texts.append(done.stdout if done.returncode == 0 else "")
     return texts
+
+
+def features(apk):
+    """The build switches the APK was made with, or None when it does not say."""
+    path = tool("aapt2")
+    if path is None:
+        return None
+    done = subprocess.run((path, "dump", "xmltree", "--file", "AndroidManifest.xml", apk), capture_output=True, text=True)
+    return feature_list(done.stdout)
+
+
+def feature_list(tree):
+    found = re.search(r'us\.voidpoint\.arqs\.chat\.features".*\n.*:value\([^)]*\)="([^"]*)"', tree)
+    return None if found is None else [name for name in FEATURES if name in found.group(1).split()]
 
 
 def apk_problems(badging, certificates, version):
@@ -110,6 +125,16 @@ def before(apk, update):
         print(f"version {version}\nSHA-256 {digest}")
         badging, certificates = inspect(apk)
         problems += apk_problems(badging, certificates, version)
+        inside = features(apk)
+        if inside is None:
+            problems.append("the APK does not say which features it was built with")
+        else:
+            print("built with: " + (", ".join(inside) or "none of the switches"))
+            left = [name for name in FEATURES if name not in inside]
+            if left:
+                print("LEFT OUT: " + ", ".join(left) + ". Is that what the owner decided?")
+            if "groupFiles" in inside and "groups" not in inside:
+                problems.append("groupFiles does nothing without groups")
         for key in re.findall(r"certificate SHA-256 digest: (\w+)", certificates or ""):
             print("signed with the key " + key)
     return problems

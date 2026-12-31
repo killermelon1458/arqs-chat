@@ -212,6 +212,9 @@ interface FileDao {
     @Query("SELECT * FROM file_transfer WHERE transferId = :transferId")
     fun byTransferId(transferId: String): List<FileTransferEntity>
 
+    @Query("SELECT * FROM file_transfer WHERE conversationId = :conversationId AND messageId = :messageId")
+    fun inConversation(conversationId: String, messageId: String): List<FileTransferEntity>
+
     @Query("SELECT COUNT(*) FROM file_transfer WHERE conversationId = :conversationId AND messageId = :messageId")
     fun sharing(conversationId: String, messageId: String): Int
 

@@ -8,12 +8,12 @@ Behind the build switch `-PgroupFiles` (needs `-Pgroups`; `BuildConfig.GROUP_FIL
 
 A group offer never becomes a direct file: it has its own type and both IDs are required. The receiver takes it only from an active member of that group, over that member's own link, and refuses pieces of a group file once the group or the member's part in it has ended. An offer waits, like a group text, while the group is not active yet.
 
-If a member's chat already has a message with that ID, the offer is ignored. A malicious member who learned the ID early could block that one file for another member that way, but not replace it.
+If a member's chat already has a file of somebody else with that message ID, the offer is refused, and its sender sees that member as declined. A malicious member who learned the ID early could block that one file for another member that way, but not replace it or do it unseen.
 
 ## Sending
 
 - One message, one stored copy, and a row per member (`group_delivery`) with the transfer ID, what they accepted and a pause.
-- A file up to 5 MB goes to everybody who asked at once. A larger one goes to one member at a time, in the order they asked. A member who is paused, waits for Wi-Fi or has been silent for a minute gives up the turn.
+- A file up to 5 MB goes to everybody who asked at once. A larger one goes to one member at a time, in the order they asked. A member who is paused, waits for Wi-Fi or has been silent for a minute gives up the turn, and one without a working link gets none.
 - The sender can pause or cancel for everybody or for one member (Message info). A member controls only their own download.
 - Somebody who leaves, is blocked, or loses the group stops at once, in both directions. Files that arrived stay.
 - The sender's stored copy stays with the message, as in a direct chat.

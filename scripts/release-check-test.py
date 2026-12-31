@@ -35,6 +35,15 @@ class Apk(unittest.TestCase):
             self.assertIn(words, problems[0])
 
 
+class Features(unittest.TestCase):
+    def test_features(self):
+        tree = ('      E: meta-data (line=1)\n        A: http://schemas.android.com/apk/res/android:name(0x01010003)="us.voidpoint.arqs.chat.features" '
+                '(Raw: "us.voidpoint.arqs.chat.features")\n        A: http://schemas.android.com/apk/res/android:value(0x01010024)="%s" (Raw: "%s")\n')
+        self.assertEqual(["groups", "voice"], check.feature_list(tree % (("voice groups",) * 2)))
+        self.assertEqual([], check.feature_list(tree % (("none",) * 2)))
+        self.assertIsNone(check.feature_list(""))
+
+
 class Before(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -53,6 +62,7 @@ class Before(unittest.TestCase):
         self.write("out/arqs-chat-1.2.0.apk", "apk")
         self.write("out/update.json", '{"kinds":["fixes"]}')
         check.inspect = lambda apk: (GOOD, KEY + "a" * 64)
+        check.features = lambda apk: ["groups"]
 
     def git(self, *args):
         subprocess.run(("git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.org") + args, check=True)

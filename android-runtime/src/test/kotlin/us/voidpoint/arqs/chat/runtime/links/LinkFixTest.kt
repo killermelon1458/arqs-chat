@@ -202,6 +202,27 @@ class LinkFixTest {
         assertNull(alice.result(carol))
     }
 
+    @Test fun aContactWhoWasRefusedOnceCanStillHaveACodeOfTheirOwn() = runBlocking<Unit> {
+        val alice = node()
+        val bob = node()
+        val carol = node()
+        connect(alice, bob)
+        connect(alice, carol)
+        settle()
+        network.links.links.clear()
+        // Carol's packets are refused while a code for Bob is open.
+        alice.code(bob)
+        alice.runtime.fixes.packetRefused(carol.endpoint, null)
+        accepted(alice.runtime.fixes.cancel(alice.contactId(bob)))
+        carol.runtime.fixes.enterCode(carol.contactId(alice), alice.code(carol))
+        // Alice sees the new link before anything that came over it.
+        alice.runtime.fixes.step()
+        assertEquals(1, network.links.links.size)
+        settle(6)
+        assertEquals(LinkFixResult.Fixed, alice.result(carol))
+        assertEquals(LinkFixResult.Fixed, carol.result(alice))
+    }
+
     @Test fun aSilentStrangerIsPutOutAfterAWhile() = runBlocking<Unit> {
         val (alice, bob) = pair()
         loseLinks()

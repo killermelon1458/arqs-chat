@@ -506,15 +506,22 @@ class ChunkedTransfers(
     // there were too many offers, and then the coordinator refuses it.
     // A group's offer that is not shown may be waiting for its group, or not concern it at all; it is
     // refused only when there is no room for it.
-    fun offered(context: String, id: UUID, size: Long, groupId: String? = null) = event {
+    fun offered(context: String, id: UUID, size: Long, group: ChatContent.GroupFile? = null) = event {
         val key = TransferKey(context, id)
         val shown = row(key) != null
-        val refusable = groupId == null || groups != null && dispatch(groupId, context) == Dispatch.Send
+        val refusable = group == null || groups != null && dispatch(group.groupId, context) == Dispatch.Send
+        if (group != null && !shown && refusable && taken(group, context)) return@event coordinator.refuseOffer(context, id)
         if (shown || !roomForOffer(context) && refusable) {
             val new = store.get(key) == null
             coordinator.onOffer(context, id, size)
             if (new && shown) synchronized(this) { fresh += key }
         }
+    }
+
+    /** Whether this group already has a file of somebody else under the ID of an offer from [context]. */
+    private fun taken(group: ChatContent.GroupFile, context: String): Boolean {
+        val conversation = chat.groupDao().group(group.groupId)?.conversationId ?: return false
+        return chat.fileDao().inConversation(conversation, group.messageId.toString()).any { it.relationshipId != context }
     }
 
     /** False when a further offer would be refused. Reads stored records only. */
@@ -551,7 +558,9 @@ class ChunkedTransfers(
         for (copies in chat.groupDao().askedFor(localIdentity()).groupBy { it.messageId }.values) {
             val records = copies.mapNotNull { copy -> key(copy)?.let(store::get)?.takeIf { it.sending }?.let { copy to it } }
             val waiting = records.filter { (copy, record) ->
-                record.state == TransferState.Offered && !copy.paused && mayWrite(record.key)
+                record.state == TransferState.Offered && !copy.paused && mayWrite(record.key) &&
+                    // Without a link nothing could begin, and the turn would be lost to the others.
+                    path(record.key.context) != null
             }
             if (waiting.isEmpty()) continue
             val size = waiting.first().second.size

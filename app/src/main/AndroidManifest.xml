@@ -40,6 +40,7 @@
         android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <meta-data android:name="us.voidpoint.arqs.chat.features" android:value="${features}" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"

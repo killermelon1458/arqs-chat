@@ -357,6 +357,13 @@ class TransferCoordinator(
         store.put(TransferRecord(key, false, TransferState.Offered, size, null, now(), now()))
     }
 
+    /** Says no to an offer that is not kept. Nothing is recorded. */
+    @Synchronized
+    fun refuseOffer(context: String, transferId: UUID) {
+        val key = TransferKey(context, transferId)
+        if (controls.peerAllowed(context) && store.get(key) == null) refuse(key)
+    }
+
     @Synchronized
     fun onAccept(context: String, transferId: UUID, peerMaxFrame: Long) {
         if (!controls.peerAllowed(context)) return

@@ -3,6 +3,7 @@ package us.voidpoint.arqs.chat.runtime.links
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import us.voidpoint.arqs.chat.contract.Admission
@@ -104,7 +105,19 @@ class LinkFixer(
     private val lifecycle = RoomLifecycleStore(chat)
 
     /** Ends whose packets on a link of ours were refused: not the contact a code was made for. */
-    private val refused = ConcurrentHashMap.newKeySet<UUID>()
+    private val refused = ConcurrentHashMap<UUID, Long>()
+
+    /** When this run made a contact's code, counted like [refused]: a later code can be for somebody refused earlier. */
+    private val made = ConcurrentHashMap<String, Long>()
+    private val order = AtomicLong()
+
+    private fun refuse(end: UUID) = refused.put(end, order.incrementAndGet()) == null
+
+    /** Whether this end was refused when all of these codes were already open. */
+    private fun refusedFor(end: UUID, open: List<LinkFixEntity>): Boolean {
+        val at = refused[end] ?: return false
+        return open.all { (made[it.contactId] ?: 0) < at }
+    }
 
     /** When the inbox was last read to its end. */
     @Volatile private var inboxEmptyAt = 0L
@@ -117,7 +130,7 @@ class LinkFixer(
         if (open.isEmpty()) return
         // Whatever the contact itself sent does not make it a stranger.
         val contact = sender?.let { chat.installationDao().contactByActiveIdentity(it)?.id }
-        if (open.none { it.contactId == contact } && refused.add(from)) wake()
+        if (open.none { it.contactId == contact } && refuse(from)) wake()
     }
 
     // Commands
@@ -156,6 +169,7 @@ class LinkFixer(
             peerRandom = null, peerLinkId = null, peerEndpoint = null, answered = false, result = null,
             updatedAtMs = now,
         )
+        made[contactId] = order.incrementAndGet()
         chat.inTransaction { dao.save(row) }
         wake()
         Admission.Accepted(Unit)
@@ -241,7 +255,7 @@ class LinkFixer(
                 ),
             )
             // Another contact used a code that was not made for them.
-            dao.all().any { it.contactId != contact.id && it.codeCounts(now) } -> refused.add(check.challenger)
+            dao.all().any { it.contactId != contact.id && it.codeCounts(now) } -> refuse(check.challenger)
             else -> return false
         }
         wake()
@@ -460,12 +474,12 @@ class LinkFixer(
             for (row in rows) if (row.strangerLinkId == null) save(row.contactId) { it.copy(strangerLinkId = id, strangerSinceMs = now) }
             // A code that was cancelled has no rightful user any more.
             val open = rows.filter { !it.codeClosed }
-            if (open.isNotEmpty() && link.to !in refused && now - since in 0..STRANGER_MS) continue
+            if (open.isNotEmpty() && !refusedFor(link.to, open) && now - since in 0..STRANGER_MS) continue
             when (val result = account.transport.revokeLink(link.id)) {
                 is TransportResult.Failed -> if (result.kind != TransportFailure.NotFound) continue
                 is TransportResult.Ok -> Unit
             }
-            refused -= link.to
+            refused.remove(link.to)
             for (row in rows) save(row.contactId) {
                 it.copy(
                     code = null, codeClosed = true, strangerLinkId = null,

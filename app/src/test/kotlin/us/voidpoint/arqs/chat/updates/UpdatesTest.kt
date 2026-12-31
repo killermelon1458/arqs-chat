@@ -5,7 +5,11 @@ import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import java.net.URL
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -201,6 +205,30 @@ class UpdatesTest {
             updates.checkNow()
             assertEquals(strange.take(20), UpdateProblem.Unreadable, updates.state.value.problem)
             assertEquals(good.newer, updates.state.value.newer)
+        }
+    }
+
+    @Test fun aTapDuringAnAutomaticCheckIsAnswered() = runBlocking<Unit> {
+        github.releases += Entry("v1.1.0", kinds("fixes"))
+        for (failure in listOf(null, Answer.Unreachable)) {
+            now += Updates.DAY_MS
+            val arrived = java.util.concurrent.CountDownLatch(1)
+            val goOn = java.util.concurrent.CountDownLatch(1)
+            val slow = ReleaseSource { address, limit ->
+                arrived.countDown()
+                goOn.await()
+                failure ?: github.get(address, limit)
+            }
+            val updates = Updates(preferences, slow, AppVersion.parse("1.0.0")!!, { connected }, { now })
+            val automatic = launch(Dispatchers.IO) { updates.opened() }
+            arrived.await()
+            val asked = launch(Dispatchers.IO) { updates.checkNow() }
+            withTimeout(5_000) { while (!updates.state.value.checking) delay(5) }
+            goOn.countDown()
+            automatic.join()
+            asked.join()
+            assertEquals(failure?.let { UpdateProblem.NoConnection }, updates.state.value.problem)
+            assertEquals(false, updates.state.value.checking)
         }
     }
 

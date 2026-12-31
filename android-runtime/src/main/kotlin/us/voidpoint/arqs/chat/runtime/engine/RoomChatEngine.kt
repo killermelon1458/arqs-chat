@@ -830,8 +830,12 @@ class RoomChatEngine(
             is Command.SetMute -> runtime.lifecycle.setMuted(command.contact.value.toString(), command.muted)
                 .also { runtime.notifications.publish() }
             is Command.Disconnect -> {
-                runtime.fixes.cancel(command.contact.value.toString())
-                runtime.lifecycle.disconnect(command.contact.value.toString()).also { kick() }
+                val contact = command.contact.value.toString()
+                val done = runtime.lifecycle.disconnect(contact)
+                // This can wait for the server, and may have given the contact a link until then.
+                runtime.fixes.cancel(contact)
+                if (chat.transportDao().activeRoute(contact) != null) runtime.lifecycle.disconnect(contact)
+                done.also { kick() }
             }
             is Command.GetLinkCode -> runtime.fixes.getCode(command.contact.value.toString())
             is Command.EnterLinkCode -> runtime.fixes.enterCode(command.contact.value.toString(), command.code)

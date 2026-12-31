@@ -589,7 +589,7 @@ class InboundAcceptor(
         ) return
         if (admit(message.senderIdentityId.toHex(), context, route) !is Admission.Authorized) return
         when (content) {
-            is ChatContent.FileOffer -> transfers.offered(context, content.transferId, content.size, content.group?.groupId)
+            is ChatContent.FileOffer -> transfers.offered(context, content.transferId, content.size, content.group)
             is ChatContent.FileAccept -> transfers.accepted(context, content.transferId, content.maxFrame)
             is ChatContent.FileCancel -> transfers.cancelled(context, content.transferId)
             is ChatContent.FileFlow -> transfers.flow(context, content.transferId, content.seq, content.state)

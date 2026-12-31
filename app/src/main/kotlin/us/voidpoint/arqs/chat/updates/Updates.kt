@@ -87,7 +87,14 @@ class Updates(
     private fun due(): Boolean = clock() - preferences.getLong(ATTEMPTED, 0) !in 0 until DAY_MS
 
     private suspend fun check(asked: Boolean) {
-        if (!one.tryLock()) return
+        val began = clock()
+        if (!one.tryLock()) {
+            if (!asked) return
+            // One that nobody asked for is running: its result will do, if it brings one.
+            mutable.update { it.copy(checking = true, problem = null, problemAtMs = 0) }
+            one.lock()
+            if (mutable.value.let { it.checkedAtMs >= began && it.problem == null }) return one.unlock()
+        }
         try {
             mutable.update { it.copy(checking = asked, problem = null, problemAtMs = 0) }
             // Written first, so that a check that crashes or hangs is not repeated at every start.

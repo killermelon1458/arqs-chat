@@ -36,6 +36,9 @@ android {
         )
         // Voice messages are off unless -Pvoice is given; only then the app asks for the microphone.
         buildConfigField("boolean", "VOICE", voice.toString())
+        // Read by scripts/release-check.py, which says what an APK contains.
+        manifestPlaceholders["features"] = listOf("groups", "reactions", "voice", "groupFiles")
+            .filter { providers.gradleProperty(it).isPresent }.joinToString(" ").ifEmpty { "none" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // The device tests can also run against the release build, which has to be signed with the same key.

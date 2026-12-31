@@ -135,7 +135,7 @@ class GroupFilesTest {
         val bytes = (codec.encode(event, CodecLimits(131_072, 4)) as CodecResult.Value).value
         chat.inTransaction { runtime.groupChats.receive(identity, sender.identity, event, bytes, "${event.id}") }
         val context = chat.installationDao().contact(contactId(sender))!!.relationshipId!!
-        runtime.transfers.offered(context, content.transferId, content.size, content.group?.groupId)
+        runtime.transfers.offered(context, content.transferId, content.size, content.group)
     }
 
     private fun Node.groupId() = chat.groupDao().groups(identity).single().groupId

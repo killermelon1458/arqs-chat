@@ -69,7 +69,7 @@ Both can be installed side by side and share nothing. Test builds up to 0.31.0 s
    Leave out the switch of a feature that is not to be in the release: `-Preactions`, `-Pvoice` or `-PgroupFiles`. Each works without the others.
 
 3. Write `update.json` beside it, outside the repository.
-4. Run the check. It refuses a release without kinds, with uncommitted changes, with a tag or version that does not match, and a test build or one signed with the development key.
+4. Run the check. It names the features in the APK and those left out: compare them with the owner's decision. It refuses a release without kinds, with uncommitted changes, with a tag or version that does not match, and a test build or one signed with the development key.
 
    ```sh
    scripts/release-check.py <folder>/arqs-chat-<version>.apk <folder>/update.json
