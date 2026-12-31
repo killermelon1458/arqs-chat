@@ -5,6 +5,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,11 +19,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.svg.Svg
 import us.voidpoint.arqs.chat.svg.SvgAsk
 import us.voidpoint.arqs.chat.svg.SvgDrawing
 import us.voidpoint.arqs.chat.svg.SvgPart
 import us.voidpoint.arqs.chat.svg.SvgSamples
+import us.voidpoint.arqs.chat.ui.logic.*
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -41,6 +45,36 @@ class SvgScreensTest {
         assertNull("shown as an ordinary file", decodeImage(SvgSamples.entities, 1024))
         assertNull("never handed over", decodeImage("no drawing".toByteArray(), 1024))
         assertEquals(listOf(1024, 2048, 1024), asked.map { it.maxSide })
+    }
+
+    @Test fun inAGroupADrawingIsAPictureAndARefusedOneAFile() {
+        Svg.drawer = { bytes, ask -> SvgDrawing.draw(bytes, ask) }
+        val id = ConversationId(UUID.randomUUID())
+        val at = Instant.parse("2026-12-30T18:00:00Z")
+        val sam = "s".repeat(64)
+        fun member(name: String, self: Boolean) = GroupMemberView(
+            name.first().lowercase().repeat(64), null, name, null, self, !self, GroupAnswer.Accepted, GroupRequirement.Ready, false,
+        )
+        fun file(name: String, order: Long) = Message(
+            MessageId(UUID.randomUUID()), Direction.Incoming, name, order, at, null, null, null,
+            sender = sam, attachment = Attachment(name, "image/svg+xml", 500, true),
+        )
+        val files = mapOf(file("plan.svg", 1) to SvgSamples.plain, file("harmful.svg", 2) to SvgSamples.entities)
+        val scenario = ScenarioEngine(
+            initialMessages = mapOf(id to files.keys.toList()),
+            groups = listOf(GroupView(id, "Trip", null, GroupState.Active, false, listOf(member("Me", true), member("Sam", false)),
+                null, false, false, 0, canSend = true, updatedAt = at)),
+        )
+        val engine = object : ChatEngine by scenario {
+            override suspend fun fileBytes(conversation: ConversationId, message: MessageId, direction: Direction) =
+                files.entries.find { it.key.id == message }?.value
+        }
+        val model = AppViewModel(engine)
+        model.navigate(Screen.Group(id))
+        compose.setContent { (model.screen as? Screen.Group)?.let { GroupScreen(model, it) } }
+        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Received photo").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText("harmful.svg").assertExists()
+        compose.onNodeWithText("plan.svg").assertDoesNotExist()
     }
 
     @Test fun enlargingAsksForThePartThatIsSeenAndOffersAnotherApp() {
