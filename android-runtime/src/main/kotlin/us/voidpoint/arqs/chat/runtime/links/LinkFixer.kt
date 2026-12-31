@@ -41,6 +41,9 @@ private const val SKEW_MS = CODE_SKEW_SECONDS * 1_000
 private const val WATCH_MS = 15_000L
 private const val RETRY_MS = 5_000L
 
+/** How often to ask an unreachable server about a link that may be left there. Nobody waits for it. */
+private const val LEFT_RETRY_MS = 15 * 60_000L
+
 /** Pauses between repeats of a challenge. */
 private val REPEATS_MS = listOf(10_000L, 20_000L, 40_000L, 60_000L)
 
@@ -362,6 +365,9 @@ class LinkFixer(
                     for (row in dao.all()) if (row.entered != null && row.linkId == null && now > row.deadlineMs) {
                         chat.inTransaction { endEntry(row, LinkFixResult.NoServer) }
                     }
+                    for (row in dao.all()) if (row.mayHaveLeftLink) {
+                        chat.inTransaction { change(row.contactId) { it.copy(nextAtMs = now + LEFT_RETRY_MS) } }
+                    }
                 }
             }
         }
@@ -453,6 +459,11 @@ class LinkFixer(
 
     /** See [mayHaveLeftLink]. */
     private fun removeLeft(row: LinkFixEntity, account: LinkAccount, links: List<RouteLink>) = chat.inTransaction {
+        // An unknown link may as well be the one another contact's code is waiting for.
+        if (dao.all().any { it.entered != null && it.redeemStarted && it.linkId == null }) {
+            change(row.contactId) { it.copy(nextAtMs = clock() + RETRY_MS) }
+            return@inTransaction
+        }
         made(row.contactId, row.enteredKnown.orEmpty(), account, links)?.let { link ->
             lifecycle.condemnLink(
                 row.contactId, account.serverId, link.id.toString(), row.localEndpoint, other(link, account).toString(), clock(),

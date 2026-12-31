@@ -49,7 +49,7 @@ class LastFixCheckTest {
         network.links.codeExpiresAt = { nodes.first().now / 1000 + 600 }
     }
 
-    /** Fails on 0.37.3, passes on 0.37.1. Bob's answers from the server are lost for two contacts; he gives up the one whose code was never used. */
+    /** Failed on 0.37.3. Bob's answers from the server are lost for two contacts; he gives up the one whose code was never used. */
     @Test fun givingUpOneContactLeavesTheLinkOfAnother() = runBlocking<Unit> {
         val alice = node()
         val bob = node()

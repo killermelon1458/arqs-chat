@@ -116,4 +116,20 @@ class LastDisconnectRedeemTest {
         }
         assertEquals("links left on the server", 0, network.links.links.size)
     }
+
+    /** Nobody waits for such a link, so an unreachable server must not keep waking the phone for it. */
+    @Test fun anUnreachableServerIsAskedRarelyAboutALeftLink() = runBlocking<Unit> {
+        val (alice, bob) = broken()
+        bob.redeemFailure = TransportFailure.Uncertain
+        bob.redeemCommits = true
+        disconnectDuringRedemption(alice, bob)
+        bob.listFailure = TransportFailure.Temporary
+        bob.runtime.fixes.step()
+        assertTrue(bob.runtime.fixes.nextDueMs()!! - bob.now >= 10 * 60_000)
+        bob.listFailure = null
+        pass(20 * 60_000)
+        repeat(3) { bob.runtime.sync() }
+        assertTrue(network.links.links.isEmpty())
+        assertNull(bob.runtime.fixes.nextDueMs())
+    }
 }
