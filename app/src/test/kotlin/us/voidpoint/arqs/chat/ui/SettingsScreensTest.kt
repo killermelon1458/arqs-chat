@@ -50,7 +50,7 @@ class SettingsScreensTest {
     private val chat = ConversationId(UUID(1, 2))
     private val trip = ConversationId(UUID(1, 3))
     private val person = MutableStateFlow(
-        ContactView(sam, chat, "Samuel", "Sam", AvatarRef("sam"), print, Trust.Verified, Route.Active, "https://arqs.voidpoint.us", false, false),
+        ContactView(sam, chat, "Samuel", "Sam", AvatarRef("sam"), print, Trust.Verified, Route.Active, "https://arqs.voidpoint.us", false, false, ownChoice = true),
     )
     private val teams = MutableStateFlow(listOf(group(GroupState.Active)))
 
@@ -150,7 +150,7 @@ class SettingsScreensTest {
         tap("Save name"); assertEquals(Command.SetOwnName("Robin"), last())
         tap("Remove picture"); assertEquals(Command.SetOwnAvatar(null), last())
         tap("Share picture with contacts"); compose.onNodeWithText("Share").performClick(); assertEquals(Command.ShareAvatar, last())
-        compose.onNodeWithText("Choose picture").assertHasClickAction()
+        compose.onNodeWithText("Choose another picture").assertHasClickAction(); compose.onNodeWithText("Adjust picture").assertHasClickAction()
         see(print); tap("Copy fingerprint"); assertEquals(print, copied())
     }
 

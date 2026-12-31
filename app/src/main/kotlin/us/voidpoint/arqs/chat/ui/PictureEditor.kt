@@ -48,6 +48,9 @@ import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.PicturePart
 import us.voidpoint.arqs.chat.ui.logic.*
 
+/** What a gesture or a button does to the part as it is by then: several can come before the next frame is drawn. */
+internal typealias Move = (PicturePart) -> PicturePart
+
 /** How far one press of an arrow moves the picture, in sides of the frame. */
 private const val STEP = .1f
 
@@ -63,7 +66,7 @@ fun WithPictureEditor(model: AppViewModel, target: String, name: String, page: @
     val holder = rememberSaveableStateHolder()
     val draft = desk.open?.takeIf { it.target == target }
     when {
-        draft != null -> PictureEditor(draft, name, desk.busy != null, desk::place, { desk.cancel(context) }) { desk.use(context) }
+        draft != null -> PictureEditor(draft, name, desk.busy != null, desk::move, { desk.cancel(context) }) { desk.use(context) }
         desk.busy == target -> {
             BackHandler { desk.cancel(context) }
             Page("Move and zoom", { desk.cancel(context) }) {
@@ -82,7 +85,7 @@ fun WithPictureEditor(model: AppViewModel, target: String, name: String, page: @
 /** The picture under a round frame. It always fills the frame. */
 @Composable
 fun PictureEditor(
-    draft: PictureDraft, name: String, saving: Boolean, onPlace: (PicturePart) -> Unit, onCancel: () -> Unit, onUse: () -> Unit,
+    draft: PictureDraft, name: String, saving: Boolean, onMove: (Move) -> Unit, onCancel: () -> Unit, onUse: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
     val load by produceState<Result<Bitmap?>?>(null, draft.file) {
@@ -95,13 +98,13 @@ fun PictureEditor(
         BoxWithConstraints(modifier) {
             val frame = @Composable { place: Modifier ->
                 when {
-                    picture != null -> Frame(picture, draft.part, place, onPlace)
+                    picture != null -> Frame(picture, draft.part, place, onMove)
                     load != null -> Box(place.padding(20.dp)) { Text("The picture is no longer there. Choose it again.") }
                     else -> Box(place, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 }
             }
             val controls = @Composable { place: Modifier, fill: Boolean ->
-                Controls(picture, draft.part, name, saving, place, fill, onPlace, leave, onUse)
+                Controls(picture, draft.part, name, saving, place, fill, onMove, leave, onUse)
             }
             val half = maxWidth * .5f
             val most = maxHeight * .6f
@@ -117,9 +120,8 @@ fun PictureEditor(
 }
 
 @Composable
-private fun Frame(picture: ImageBitmap, part: PicturePart, modifier: Modifier, onPlace: (PicturePart) -> Unit) {
-    val now by rememberUpdatedState(part)
-    val place by rememberUpdatedState(onPlace)
+private fun Frame(picture: ImageBitmap, part: PicturePart, modifier: Modifier, onMove: (Move) -> Unit) {
+    val move by rememberUpdatedState(onMove)
     val colors = MaterialTheme.colorScheme
     Canvas(
         modifier.clipToBounds().testTag("frame")
@@ -133,9 +135,7 @@ private fun Frame(picture: ImageBitmap, part: PicturePart, modifier: Modifier, o
                     val side = frameSide(size.width.toFloat(), size.height.toFloat())
                     // Where the fingers were before this movement.
                     val from = centroid - Offset(size.width / 2f, size.height / 2f)
-                    place(
-                        now.moved(picture.width, picture.height, pan.x / side, pan.y / side, zoom, from.x / side, from.y / side),
-                    )
+                    move { it.moved(picture.width, picture.height, pan.x / side, pan.y / side, zoom, from.x / side, from.y / side) }
                 }
             },
     ) {
@@ -167,7 +167,7 @@ private fun DrawScope.drawPart(picture: ImageBitmap, part: PicturePart, frame: R
 @Composable
 private fun Controls(
     picture: ImageBitmap?, part: PicturePart, name: String, saving: Boolean, modifier: Modifier, fill: Boolean,
-    onPlace: (PicturePart) -> Unit, onCancel: () -> Unit, onUse: () -> Unit,
+    onMove: (Move) -> Unit, onCancel: () -> Unit, onUse: () -> Unit,
 ) {
     val ready = picture != null && !saving
     Column(modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
@@ -185,9 +185,9 @@ private fun Controls(
                     Note("This is how it looks in the chat list.")
                 }
             }
-            Label("Zoom", Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
+            Text("Zoom", Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
             Slider(
-                part.zoom, { zoom -> picture?.let { onPlace(part.moved(it.width, it.height, 0f, 0f, zoom / part.zoom)) } },
+                part.zoom, { zoom -> picture?.let { onMove { now -> now.moved(it.width, it.height, 0f, 0f, zoom / now.zoom) } } },
                 Modifier.semantics {
                     contentDescription = "Zoom"
                     stateDescription = "%.1f times".format(java.util.Locale.US, part.zoom)
@@ -195,14 +195,14 @@ private fun Controls(
                 enabled = ready, valueRange = 1f..MOST_ZOOM,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Mover("Move picture left", Icons.AutoMirrored.Filled.KeyboardArrowLeft, picture, part, -STEP, 0f, ready, onPlace)
-                Mover("Move picture right", Icons.AutoMirrored.Filled.KeyboardArrowRight, picture, part, STEP, 0f, ready, onPlace)
-                Mover("Move picture up", Icons.Default.KeyboardArrowUp, picture, part, 0f, -STEP, ready, onPlace)
-                Mover("Move picture down", Icons.Default.KeyboardArrowDown, picture, part, 0f, STEP, ready, onPlace)
+                Mover("Move picture left", Icons.AutoMirrored.Filled.KeyboardArrowLeft, picture, part, -STEP, 0f, ready, onMove)
+                Mover("Move picture right", Icons.AutoMirrored.Filled.KeyboardArrowRight, picture, part, STEP, 0f, ready, onMove)
+                Mover("Move picture up", Icons.Default.KeyboardArrowUp, picture, part, 0f, -STEP, ready, onMove)
+                Mover("Move picture down", Icons.Default.KeyboardArrowDown, picture, part, 0f, STEP, ready, onMove)
             }
         }
         if (saving) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.weight(1f)) { WideOutlinedButton("Cancel", enabled = !saving, onClick = onCancel) }
             Box(Modifier.weight(1f)) { WideButton("Use", enabled = ready, onClick = onUse) }
         }
@@ -212,8 +212,8 @@ private fun Controls(
 /** Off where the picture ends, as it always fills the frame. */
 @Composable
 private fun Mover(
-    label: String, icon: ImageVector, picture: ImageBitmap?, part: PicturePart, dx: Float, dy: Float, ready: Boolean, onPlace: (PicturePart) -> Unit,
+    label: String, icon: ImageVector, picture: ImageBitmap?, part: PicturePart, dx: Float, dy: Float, ready: Boolean, onMove: (Move) -> Unit,
 ) {
-    val next = picture?.let { part.moved(it.width, it.height, dx, dy) }
-    FilledTonalIconButton({ next?.let(onPlace) }, Modifier.size(48.dp), enabled = ready && next != part) { Icon(icon, label) }
+    val move: Move = { now -> picture?.let { now.moved(it.width, it.height, dx, dy) } ?: now }
+    FilledTonalIconButton({ onMove(move) }, Modifier.size(48.dp), enabled = ready && move(part) != part) { Icon(icon, label) }
 }

@@ -14,6 +14,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -75,6 +80,20 @@ class LookDeviceTest {
         }
     }
 
+    /** A person who stands to the left in a wide photo. */
+    private fun drawFace() = Bitmap.createBitmap(1600, 1000, Bitmap.Config.ARGB_8888).also {
+        val canvas = android.graphics.Canvas(it)
+        fun paint(color: Long) = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = color.toInt() }
+        canvas.drawColor(0xFF9CC7E8.toInt())
+        canvas.drawRect(0f, 700f, 1600f, 1000f, paint(0xFF7DA86B))
+        canvas.drawCircle(1300f, 180f, 90f, paint(0xFFFFE08A))
+        canvas.drawOval(330f, 640f, 870f, 1300f, paint(0xFF3D5A80))
+        canvas.drawCircle(600f, 460f, 210f, paint(0xFFE8B996))
+        canvas.drawArc(380f, 230f, 820f, 640f, 180f, 180f, true, paint(0xFF5B3A29))
+        for (x in listOf(520f, 680f)) canvas.drawCircle(x, 470f, 20f, paint(0xFF2B2B2B))
+        canvas.drawArc(520f, 480f, 680f, 600f, 20f, 140f, false, paint(0xFFA34A4A).apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = 12f })
+    }
+
     @Test fun pictures() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val wanted = InstrumentationRegistry.getArguments().getString("look")
@@ -120,6 +139,7 @@ class LookDeviceTest {
                 picture.takeIf { chat.any { it.id == message && it.text == "photo.png" } }
         }
         val model = AppViewModel(engine)
+        val face = File(instrumentation.targetContext.cacheDir, "face.jpg").apply { outputStream().use { drawFace().compress(Bitmap.CompressFormat.JPEG, 92, it) } }
         compose.runOnUiThread {
             compose.activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             compose.activity.enableEdgeToEdge()
@@ -166,6 +186,16 @@ class LookDeviceTest {
                     compose.onNode(hasScrollAction()).performTouchInput { swipeUp() }; shot("S$name-end")
                 }
             }
+            open(Screen.SettingsOf(Section.Profile))
+            compose.runOnUiThread { model.pictures.pick(compose.activity, android.net.Uri.fromFile(face), "own") }
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("sample").fetchSemanticsNodes().isNotEmpty() }
+            shot("Eeditor")
+            compose.onNodeWithTag("frame").performTouchInput {
+                pinch(center - Offset(60f, 0f), center - Offset(200f, 0f), center + Offset(60f, 0f), center + Offset(200f, 0f))
+            }
+            compose.onNodeWithTag("frame").performTouchInput { swipe(center, center + Offset(90f, 60f), 200) }
+            shot("Ezoomed")
+            compose.runOnUiThread { model.pictures.cancel(compose.activity) }
             setup.value = setup.value.copy(displayName = null); open(null); shot("Dsetup")
             setup.value = scenario.installation.value
         }

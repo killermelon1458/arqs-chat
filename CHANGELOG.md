@@ -2,7 +2,11 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.41.0 (2026-12-31)
+## 0.41.1 (2026-12-31)
+
+- Picture editor: the picture keeps up with fast fingers.
+
+## 0.41.0 (2026-12-31, `0873fda`)
 
 - Profile pictures: choose which part is in the circle, by moving and zooming. "Adjust picture" changes it later. The same for a contact's picture on this device and in the first setup.
 - Only the part in the circle is sent. The whole picture stays on the phone, for adjusting it.

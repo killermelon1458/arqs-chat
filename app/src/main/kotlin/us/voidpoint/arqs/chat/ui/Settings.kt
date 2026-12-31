@@ -273,7 +273,7 @@ fun BigAvatar(ref: AvatarRef?, name: String) {
 fun Fingerprint(title: String, value: String?) {
     val context = LocalContext.current
     InfoRow(title, value ?: "Unavailable", icon = Icons.Outlined.Fingerprint, action = value?.let { {
-        TextButton({ copyText(context, "Fingerprint", it) }) { Label("Copy fingerprint") }
+        TextButton({ copyText(context, "Fingerprint", it) }, Modifier.heightIn(min = 48.dp)) { Label("Copy fingerprint") }
     } })
 }
 

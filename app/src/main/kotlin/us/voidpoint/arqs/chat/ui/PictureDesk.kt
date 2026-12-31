@@ -49,7 +49,10 @@ class PictureDesk(
         saved[CHOSEN] = draft?.encode()
     }
 
-    fun place(part: PicturePart) = open?.let { edit(it.copy(part = part)) }
+    fun move(by: (PicturePart) -> PicturePart) {
+        // Not while it is being saved, as what is saved is what was seen.
+        if (busy == null) open?.let { edit(it.copy(part = by(it.part))) }
+    }
 
     fun pick(context: Context, uri: Uri, target: String) = work(context, target) { files ->
         val name = withContext(Dispatchers.IO) { files.add { context.contentResolver.openInputStream(uri) } }

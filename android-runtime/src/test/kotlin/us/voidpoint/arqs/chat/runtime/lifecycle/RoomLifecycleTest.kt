@@ -22,6 +22,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.voidpoint.arqs.chat.contract.Admission
 import us.voidpoint.arqs.chat.contract.AvatarInput
+import us.voidpoint.arqs.chat.contract.PicturePart
 import us.voidpoint.arqs.chat.contract.ConversationId
 import us.voidpoint.arqs.chat.contract.ErrorCode
 import us.voidpoint.arqs.chat.contract.MessageId
@@ -521,5 +522,36 @@ class RoomLifecycleTest {
         assertNull(pictures.file("avatar-/../../x"))
         assertEquals(4, chat.installation()!!.displayNameRevision)
         assertTrue(chat.outboxDao().runnable(now, 10).isEmpty())
+    }
+
+    /** What a picture was cut from is kept beside it, only here, and goes with it. */
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun theWholePictureIsKeptWithTheCutOneAndGoesWithIt() {
+        val directory = File(RuntimeEnvironment.getApplication().noBackupFilesDir, "pictures-${UUID.randomUUID()}")
+        val pictures = LocalPictures(chat, directory)
+        fun png(side: Int) = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(side, 2, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val part = PicturePart(.25f, .75f, 1.5f)
+
+        pictures.setOwn(AvatarInput(png(4), png(9), part)).ok()
+        pictures.setContact(peer.contact, AvatarInput(png(5), png(10), PicturePart.Middle)).ok()
+        assertEquals(6, directory.listFiles()!!.size)
+        val own = chat.installation()!!.avatarRef!!
+        assertTrue(png(4).contentEquals(pictures.file(own)!!.readBytes()))
+        pictures.source(own)!!.let { assertEquals(part, it.part); assertTrue(png(9).contentEquals(it.picture)) }
+
+        // A damaged place, or one set before: the picture itself is what can be adjusted.
+        File(directory, "$own.part").writeText("0.5 x 1")
+        pictures.source(own)!!.let { assertNull(it.part); assertTrue(png(4).contentEquals(it.picture)) }
+
+        assertEquals(ErrorCode.Unsupported, pictures.setOwn(AvatarInput(png(4), byteArrayOf(1), part)).code())
+        assertEquals(6, directory.listFiles()!!.size)
+        pictures.setOwn(AvatarInput(png(6))).ok()
+        assertNull(pictures.source(own))
+        assertEquals(4, directory.listFiles()!!.size)
+        pictures.setContact(peer.contact, null).ok()
+        pictures.setOwn(null).ok()
+        assertEquals(0, directory.listFiles()!!.size)
     }
 }
