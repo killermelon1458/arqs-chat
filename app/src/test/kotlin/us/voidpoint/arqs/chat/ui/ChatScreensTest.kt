@@ -252,6 +252,29 @@ class ChatScreensTest {
         shot("menu-light")
     }
 
+    @Test fun aPhotoWhoseLocationCannotBeRemovedWaitsForAnAnswer() {
+        val answers = mutableListOf<String>()
+        val certain = PendingAttachment(UUID.randomUUID(), true, "old.tif", "image/tiff", 9_000, ByteArray(5), location = LocationLeft.Certain)
+        val possible = PendingAttachment(UUID.randomUUID(), true, "camera.cr3", "image/x-canon-cr3", 9_000, ByteArray(5), location = LocationLeft.Possible)
+        show(false) {
+            ComposerBar(
+                "", null, false, {}, {}, {}, waiting = listOf(certain, possible),
+                onRemove = { answers += "remove" }, onSendLocation = { answers += "send" },
+            )
+        }
+        compose.onNodeWithText("This photo holds its location, which cannot be removed.").assertExists()
+        compose.onNodeWithText("The location cannot be removed from this photo, if it holds one.").assertExists()
+        // Both can be read whole, which they cannot side by side.
+        for (label in listOf("Send it with its location", "Do not send")) {
+            val size = compose.onAllNodesWithText(label).onFirst().fetchSemanticsNode().size
+            assertTrue("$label $size", size.width > 3 * size.height)
+        }
+        compose.onAllNodesWithText("Send it with its location").onFirst().performClick()
+        compose.onAllNodesWithText("Do not send").onFirst().performClick()
+        assertEquals(listOf("send", "remove"), answers)
+        shot("composer-location")
+    }
+
     @Test fun composerWithAPhotoAndWithAnError() {
         val png = ByteArrayOutputStream().also { picture(320, 240).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
         show(true) {

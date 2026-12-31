@@ -44,19 +44,6 @@ class PhotoFileTest {
         return jpeg.copyOf(2) + byteArrayOf(-1, 0xe1.toByte(), 0, (block.size + 2).toByte()) + block + jpeg.copyOfRange(2, jpeg.size)
     }
 
-    /** A raw photo with nothing but its preview; the raw data itself is not needed for showing it. */
-    private fun dng(preview: ByteArray?, orientation: Int = 6): ByteArray {
-        val fields = listOfNotNull(
-            preview?.let { intArrayOf(259, 3, 1, 7 shl 16) }, preview?.let { intArrayOf(273, 4, 1, 100) },
-            intArrayOf(274, 3, 1, orientation shl 16), preview?.let { intArrayOf(279, 4, 1, it.size) }, intArrayOf(50706, 1, 4, 0x01040000),
-        )
-        val out = ByteBuffer.allocate(100 + (preview?.size ?: 0)).put("MM\u0000*".toByteArray()).putInt(8).putShort(fields.size.toShort())
-        fields.forEach { out.putShort(it[0].toShort()).putShort(it[1].toShort()).putInt(it[2]).putInt(it[3]) }
-        out.putInt(0).position(100)
-        preview?.let { out.put(it) }
-        return out.array()
-    }
-
     private fun near(expected: Int, seen: Int) = listOf<(Int) -> Int>(Color::red, Color::green, Color::blue)
         .all { kotlin.math.abs(it(expected) - it(seen)) < 40 }
 
@@ -87,13 +74,13 @@ class PhotoFileTest {
     }
 
     @Test fun ofARawPhotoThePictureInsideIsShown() {
-        file.writeBytes(dng(picture(1200, 800)))
+        file.writeBytes(rawSample(picture(1200, 800)))
         PhotoFile.of(file)!!.use {
             assertTrue(it.raw)
             assertEquals(800 to 1200, it.size.width to it.size.height)
             assertEquals(listOf(2, 0, 3, 1), corners(it.whole(4096)!!))
         }
-        file.writeBytes(dng(null))
+        file.writeBytes(rawSample(null))
         assertNull("nothing inside to show", PhotoFile.of(file))
     }
 
@@ -127,7 +114,7 @@ class PhotoFileTest {
         file.writeBytes(picture(1000, 800))
         assertNotNull(preview(StoredPhoto(file, null, kept)))
         assertFalse(kept.exists())
-        file.writeBytes(dng(picture(1200, 800)))
+        file.writeBytes(rawSample(picture(1200, 800)))
         repeat(2) { assertTrue(preview(StoredPhoto(file, null, kept))!!.raw) }
         assertEquals(setOf("preview", "raw"), kept.list()!!.toSet())
     }

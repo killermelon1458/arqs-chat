@@ -10,7 +10,9 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -113,6 +115,8 @@ class LookDeviceTest {
             line("route.pdf", true, Evidence.Queued, Attachment("route.pdf", "application/pdf", 9_000_000, true, transfer = TransferState(TransferPhase.Active, .4f)), SendStatus.Sending),
             line("Voice message.m4a", true, Evidence.PeerAccepted, Attachment("Voice message.m4a", "audio/mp4", 40_000, true)),
             line("Voice message.m4a", file = Attachment("Voice message.m4a", "audio/mp4", 40_000, true)),
+            line("holiday.dng", file = Attachment("holiday.dng", "image/x-adobe-dng", 81_600_000, true)),
+            line("empty.dng", file = Attachment("empty.dng", "image/x-adobe-dng", 40_000_000, true)),
             line("Accepted by the server", true, Evidence.ServerAccepted),
             line("This one was not sent", true, Evidence.Queued, status = SendStatus.Failed),
         )
@@ -136,7 +140,12 @@ class LookDeviceTest {
             override val preferences = look
             override val installation = setup
             override suspend fun fileBytes(conversation: ConversationId, message: MessageId, direction: Direction) =
-                picture.takeIf { chat.any { it.id == message && it.text == "photo.png" } }
+                when (chat.find { it.id == message }?.text) {
+                    "photo.png" -> picture
+                    "holiday.dng" -> rawSample(ByteArrayOutputStream().also { drawFace().compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray(), 1)
+                    "empty.dng" -> rawSample(null)
+                    else -> null
+                }
         }
         val model = AppViewModel(engine)
         val face = File(instrumentation.targetContext.cacheDir, "face.jpg").apply { outputStream().use { drawFace().compress(Bitmap.CompressFormat.JPEG, 92, it) } }
@@ -167,6 +176,14 @@ class LookDeviceTest {
             compose.onNodeWithContentDescription("Close menu").performClick()
             open(Screen.Chat(sam.conversation, sam.id)); shot("3chat")
             compose.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasText("Yes, I'll bring the map.")); shot("3top")
+            compose.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasText("holiday.dng") or hasContentDescription("Received photo, RAW"))
+            compose.waitUntil(20_000) { compose.onAllNodesWithContentDescription("Received photo, RAW", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            shot("Fraw")
+            compose.onNodeWithContentDescription("Received photo, RAW").performClick(); shot("Fviewer")
+            compose.onNodeWithContentDescription("Close").performClick()
+            val item = PendingAttachment(UUID.randomUUID(), true, "old.tif", "image/tiff", 9_000_000, ByteArray(10), location = LocationLeft.Certain)
+            compose.runOnUiThread { model.attach(sam.conversation, item) }; shot("Flocation")
+            compose.runOnUiThread { model.removeAttachment(sam.conversation, item.id) }
             open(Screen.Group(trip)); shot("4group")
             open(Screen.Pairing(session)); shot("5pairing")
             open(Screen.NewChat); shot("6new")

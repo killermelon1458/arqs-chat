@@ -4,6 +4,7 @@ import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import java.io.File
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.time.Instant
@@ -1074,8 +1075,21 @@ class RoomChatEngineTest {
         assertArrayEquals(bytes, bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
         assertArrayEquals(bytes, alice.engine.fileBytes(conversation, id, Direction.Outgoing))
 
+        // What the app made of it stays as long as the file does, and goes with it.
+        val kept = bob.engine.kept(bobConversation, received.id, Direction.Incoming)!!
+        assertFalse(kept.exists())
+        File(kept, "preview").apply { parentFile!!.mkdirs() }.writeText("small")
+        val left = File(kept.parentFile, "f-${UUID.randomUUID()}").apply { mkdirs() }
+        bob.engine.runtime.maintain()
+        assertTrue(File(kept, "preview").exists())
+        assertFalse("made of a file that is gone", left.exists())
+        assertNull("unknown", bob.engine.kept(bobConversation, MessageId(UUID.randomUUID()), Direction.Incoming))
+
         bob.engine.submit(Command.ConfirmDelete(bobConversation, received.id, received.order)).ok()
         assertNull(bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
+        assertNull(bob.engine.kept(bobConversation, received.id, Direction.Incoming))
+        bob.engine.runtime.maintain()
+        assertFalse(kept.exists())
     }
 
     @Test fun aCaptionAndItsFileAreQueuedTogetherOrNotAtAll() = runBlocking<Unit> {

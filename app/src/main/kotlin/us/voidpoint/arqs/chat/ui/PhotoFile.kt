@@ -73,7 +73,7 @@ class PhotoFile private constructor(
 
     private fun decode(sample: Int): Bitmap? =
         if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options(sample))
-        else BitmapFactory.decodeFile(file!!.path, options(sample))
+        else file!!.inputStream().use { BitmapFactory.decodeFileDescriptor(it.fd, null, options(sample)) }
 
     @Suppress("DEPRECATION") // the one that takes a descriptor is there since Android 8, the others copy the file into memory
     private fun open(): BitmapRegionDecoder? = runCatching {
@@ -89,6 +89,8 @@ class PhotoFile private constructor(
             val whole = Bitmap.createBitmap(
                 (stored.width / sample).coerceAtLeast(1), (stored.height / sample).coerceAtLeast(1), Bitmap.Config.ARGB_8888,
             )
+            // Nothing shows through, so its preview is kept as a small JPEG.
+            whole.setHasAlpha(false)
             val canvas = Canvas(whole)
             for (top in 0 until stored.height step step) {
                 val strip = decoder.decodeRegion(Rect(0, top, stored.width, minOf(stored.height, top + step)), options(sample))

@@ -107,6 +107,8 @@ fun PhotoViewer(
     val key = PhotoKey(conversation, message.id, message.direction)
     val reading = remember { Mutex() }
     val opened by produceState<OpenedPhoto?>(null, messageKey(message)) {
+        // What the chat shows, until there is something better.
+        model.photos.peek(key)?.let { value = OpenedPhoto(it.image, null, null) }
         val stored = model.engine.storedPhoto(key) ?: return@produceState
         val drawing = withContext(Dispatchers.IO) { runCatching { stored.drawing() }.getOrNull() }
         val photo = if (drawing != null) null else withContext(Dispatchers.IO) { runCatching { stored.open() }.getOrNull() }

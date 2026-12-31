@@ -496,9 +496,10 @@ private fun AttachmentPreview(attachment: PendingAttachment, onSendLocation: () 
                 else "The location cannot be removed from this photo, if it holds one.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onSendLocation) { Label("Send it with its location") }
-                OutlinedButton(onRemove) { Label("Do not send") }
+            // Alike and one under the other, as the message box is narrow and neither is suggested.
+            Column(Modifier.fillMaxWidth().padding(end = 12.dp)) {
+                OutlinedButton(onSendLocation, Modifier.fillMaxWidth()) { Label("Send it with its location") }
+                OutlinedButton(onRemove, Modifier.fillMaxWidth()) { Label("Do not send") }
             }
         }
         attachment.error?.let {
