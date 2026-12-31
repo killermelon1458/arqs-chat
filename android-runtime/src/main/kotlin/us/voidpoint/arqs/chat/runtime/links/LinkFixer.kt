@@ -67,6 +67,12 @@ private fun LinkFixEntity.codeCounts(now: Long) = code != null && (now <= codeEx
 
 private fun LinkFixEntity.known(link: RouteLink) = link.id.toString() in codeKnown.split(',')
 
+/**
+ * A code was sent to the server, its answer was lost, and then the check ended: the server may have made a link that
+ * nobody here knows. This is remembered until a listing shows it.
+ */
+private val LinkFixEntity.mayHaveLeftLink get() = entered == null && redeemStarted && linkId == null
+
 private fun ids(links: List<RouteLink>) = links.joinToString(",") { it.id.toString() }
 
 /** Whether Fix link uses [link] or could have made it. Pairing then leaves it alone. */
@@ -74,7 +80,7 @@ internal fun ChatStore.fixMayUse(link: RouteLink, nowMs: Long): Boolean = linkFi
     val id = link.id.toString()
     it.linkId == id || it.peerLinkId == id || it.strangerLinkId == id ||
         it.codeCounts(nowMs) && link.from.toString() == it.localEndpoint && !it.known(link) ||
-        it.entered != null && it.linkId == null && it.redeemStarted && link.to.toString() == it.localEndpoint &&
+        it.linkId == null && it.redeemStarted && link.to.toString() == it.localEndpoint &&
         id !in it.enteredKnown.orEmpty().split(',')
 }
 
@@ -186,6 +192,10 @@ class LinkFixer(
             val now = clock()
             val before = row(contact, account)
             if (before?.entered != null) return Admission.Accepted(Unit)
+            if (before?.mayHaveLeftLink == true) when (val listed = account.transport.listLinks()) {
+                is TransportResult.Ok -> removeLeft(before, account, listed.value)
+                is TransportResult.Failed -> return failed(listed)
+            }
             val code = text.filterNot { it.isWhitespace() || it == '-' }.uppercase()
             val wrong = when {
                 code.length !in 4..32 || code.any { it !in 'A'..'Z' && it !in '0'..'9' } -> LinkFixResult.WrongCode
@@ -283,7 +293,9 @@ class LinkFixer(
         ) return false
         val origin = chat.transportDao().server(row.serverId)?.origin ?: return false
         if (!chat.publishRoute(origin, contact.id, check.linkId, check.challenger, check.responder, clock())) return false
-        dao.save(finished(row).copy(entered = null, random = null, linkId = null, linkEndpoint = null))
+        dao.save(finished(row).copy(
+            entered = null, enteredKnown = null, redeemStarted = false, random = null, linkId = null, linkEndpoint = null,
+        ))
         wake()
         return true
     }
@@ -321,7 +333,7 @@ class LinkFixer(
         val now = clock()
         return listOfNotNull(
             now.takeIf { !row.settled || row.peerLinkId != null && !row.answered },
-            row.nextAtMs.takeIf { row.entered != null },
+            row.nextAtMs.takeIf { row.entered != null || row.mayHaveLeftLink },
             (now + WATCH_MS).takeIf { watching && row.codeCounts(now) },
             (row.codeExpiresAtMs + SKEW_MS).takeIf { row.code != null },
         ).minOrNull()
@@ -340,6 +352,7 @@ class LinkFixer(
         if (dao.all().any { row -> due(row) != null }) {
             when (val listed = account.transport.listLinks()) {
                 is TransportResult.Ok -> {
+                    for (row in dao.all()) if (row.mayHaveLeftLink) removeLeft(row, account, listed.value)
                     for (row in dao.all()) if (row.entered != null && row.nextAtMs <= now) ask(row.contactId, account, listed.value)
                     for (row in dao.all()) if (row.peerLinkId != null && !row.answered) answer(row, account, listed.value)
                     watch(account, listed.value)
@@ -393,7 +406,7 @@ class LinkFixer(
     private suspend fun redeemed(row: LinkFixEntity, account: LinkAccount, links: List<RouteLink>): LinkFixEntity? {
         if (row.linkId != null) return row
         val known = row.enteredKnown ?: ids(links)
-        fun end(result: LinkFixResult): LinkFixEntity? = chat.inTransaction { endEntry(row, result) }.let { null }
+        fun end(result: LinkFixResult): LinkFixEntity? = chat.inTransaction { endEntry(row, result, sure = true) }.let { null }
         fun use(link: RouteLink, owned: Boolean): LinkFixEntity? {
             val other = other(link, account)
             // The server names only links of this account.
@@ -407,10 +420,7 @@ class LinkFixer(
             }
             return dao.fix(row.contactId)
         }
-        /** The link of a redemption whose answer was lost. */
-        fun made(now: List<RouteLink>) = now.singleOrNull {
-            it.to == account.endpoint && it.id.toString() !in known.split(',') && free(it, row.contactId, account)
-        }
+        fun made(now: List<RouteLink>) = made(row.contactId, known, account, now)
         if (row.redeemStarted) made(links)?.let { return use(it, owned = true) }
         if (clock() > row.deadlineMs) return end(LinkFixResult.NoServer)
         save(row.contactId) { it.copy(enteredKnown = known, redeemStarted = true) }
@@ -434,6 +444,21 @@ class LinkFixer(
         if (row.redeemStarted) made(after)?.let { return use(it, owned = true) }
         val existing = existing(row.contactId, account, after) ?: return end(LinkFixResult.CodeUsedUp)
         return use(existing, owned = false)
+    }
+
+    /** The link of a redemption whose answer was lost. */
+    private fun made(contactId: String, known: String, account: LinkAccount, links: List<RouteLink>) = links.singleOrNull {
+        it.to == account.endpoint && it.id.toString() !in known.split(',') && free(it, contactId, account)
+    }
+
+    /** See [mayHaveLeftLink]. */
+    private fun removeLeft(row: LinkFixEntity, account: LinkAccount, links: List<RouteLink>) = chat.inTransaction {
+        made(row.contactId, row.enteredKnown.orEmpty(), account, links)?.let { link ->
+            lifecycle.condemnLink(
+                row.contactId, account.serverId, link.id.toString(), row.localEndpoint, other(link, account).toString(), clock(),
+            )
+        }
+        change(row.contactId) { it.copy(enteredKnown = null, redeemStarted = false) }
     }
 
     /** A link to this contact that the server already has. */
@@ -544,13 +569,14 @@ class LinkFixer(
         val same = row.serverId == account.serverId && row.localEndpoint == account.endpoint.toString()
         if (same) endEntry(row, null)
         // A link may still be made with the code, and must then be removed.
-        if (same && row.codeCounts(clock())) change(row.contactId) { it.copy(codeClosed = true, peerLinkId = null, result = null) }
+        if (same && (row.codeCounts(clock()) || dao.fix(row.contactId)?.mayHaveLeftLink == true)) change(row.contactId) { it.copy(codeClosed = true, peerLinkId = null, result = null) }
         else dao.delete(row.contactId)
     }
 
     /** Ends the entered code's check. A link made for it is revoked by the ordinary cleanup. */
-    private fun endEntry(row: LinkFixEntity, result: LinkFixResult?) {
+    private fun endEntry(row: LinkFixEntity, result: LinkFixResult?, /** The server's answer is known. */ sure: Boolean = false) {
         if (row.entered == null) return
+        val lost = !sure && row.redeemStarted && row.linkId == null
         if (row.linkOwned && row.linkId != null && !chat.transportDao().hasRouteRow(row.linkId)) {
             lifecycle.condemnLink(
                 row.contactId, row.serverId, row.linkId, row.localEndpoint, checkNotNull(row.linkEndpoint), clock(),
@@ -558,8 +584,8 @@ class LinkFixer(
         }
         change(row.contactId) {
             it.copy(
-                entered = null, enteredKnown = null, redeemStarted = false, random = null, linkId = null,
-                linkEndpoint = null, linkOwned = false, attempts = 0, result = result?.name,
+                entered = null, enteredKnown = it.enteredKnown.takeIf { lost }, redeemStarted = lost, random = null, linkId = null,
+                linkEndpoint = null, linkOwned = false, attempts = 0, nextAtMs = 0, result = result?.name,
             )
         }
     }

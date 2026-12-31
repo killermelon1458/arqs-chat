@@ -37,17 +37,21 @@ class LastFinishedFileTest {
     private fun Node.state(id: UUID) = chat.transferDao().byId("$id").singleOrNull()?.state
     private fun Node.name(peer: Node, id: UUID) = chat.fileDao().file(identity, peer.identity, "$id")!!.localName
 
-    /** Fails on 0.37.1. */
+    /** Failed on 0.37.1: upkeep ran before the history entry had the file's name. */
     @Test fun aNetworkChangeAsTheFileCompletesKeepsIt() = kept { it.runtime.networkChanged() }
 
-    /** Fails on 0.37.1. */
-    @Test fun aRestartAsTheFileCompletesKeepsIt() = kept {
+    /** Failed on 0.37.1. */
+    @Test fun aRestartAsTheFileCompletesKeepsIt() = kept(gap = true) {
         // The same stored state as a process that ended right after the transfer was marked Done.
         it.runtime.transfers.networkChanged()
-        if (it.chat.transferDao().all().single().state == "Done") it.restart()
+        if (it.chat.transferDao().all().single().state == "Done") {
+            val row = it.chat.fileDao().byMessageId(it.chat.transferDao().all().single().transferId).single()
+            it.chat.fileDao().save(row.copy(localName = null))
+            it.restart()
+        }
     }
 
-    private fun kept(moment: suspend (Node) -> Unit) = runBlocking<Unit> {
+    private fun kept(gap: Boolean = false, moment: suspend (Node) -> Unit) = runBlocking<Unit> {
         val alice = node()
         val bob = node()
         connect(alice, bob)
@@ -70,7 +74,7 @@ class LastFinishedFileTest {
             if (bob.state(id) != "Done") moment(bob)
         }
         assertEquals("Done", bob.state(id))
-        assertNull("the gap was met", bob.name(alice, id))
+        if (gap) assertNull("the gap was met", bob.name(alice, id))
         bob.runtime.maintain()
         repeat(6) {
             nodes.forEach { node -> node.now += 2_000 }

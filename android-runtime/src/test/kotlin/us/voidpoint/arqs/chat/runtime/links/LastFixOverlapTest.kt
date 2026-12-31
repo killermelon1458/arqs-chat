@@ -48,7 +48,7 @@ class LastFixOverlapTest {
     private fun Node.export(id: SessionId) =
         (runtime.pairing().exportPairing(id) as Admission.Accepted<PairingBytes>).value
 
-    /** Fails on 0.37.1: the cleanup of the abandoned pairing removes the link that Fix link has just made. */
+    /** Failed on 0.37.1: the cleanup of the abandoned pairing removes the link that Fix link has just made. */
     @Test fun theCleanupOfAnAbandonedPairingLinkLeavesFixLinkAlone() = runBlocking<Unit> {
         val alice = node()
         val bob = node()

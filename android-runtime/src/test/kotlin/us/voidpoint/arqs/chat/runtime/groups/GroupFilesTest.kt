@@ -265,6 +265,42 @@ class GroupFilesTest {
         assertArrayEquals(bytes, c.stored(id, a))
     }
 
+    /** B has the file. Then the server takes smaller packets only, while C's copy is under way. */
+    private suspend fun refusedForItsSize(before: (Node) -> Unit): Triple<Node, Node, UUID> {
+        val (a, b, c) = active()
+        nodes.forEach { it.setPacketKib(1024) }
+        network.maxPacketBytes = 1_048_576
+        val id = a.share(content(8_000_000))
+        assertTrue(until { b.state(id, a) == "Offered" && c.state(id, a) == "Offered" })
+        b.download(id)
+        assertTrue(until(200) { a.state(id, b) == "Done" })
+        c.download(id)
+        assertTrue(until { a.state(id, c) == "Active" })
+        before(a)
+        network.maxPacketBytes = 262_144
+        assertTrue(until { a.state(id, c) == "Cancelled" })
+        return Triple(a, c, id)
+    }
+
+    @Test
+    fun aCopyRefusedForItsSizeIsOfferedAgain() = runBlocking {
+        val (a, c, id) = refusedForItsSize { }
+        assertEquals("TRANSFER_PacketSize", a.copy(id, c).failureReason)
+        assertEquals("the new one is C's", 2, a.rows().size)
+        assertEquals("what is left of the old one is B's", Evidence.PeerAccepted, a.own(id).evidence)
+    }
+
+    @Test
+    fun aCopyThatCannotBeOfferedAgainIsNotShownAsDelivered() = runBlocking {
+        val (a, c, id) = refusedForItsSize { a ->
+            File(a.storedFiles().single { it.name == "chunked" }, "src").listFiles()!!.forEach { it.delete() }
+        }
+        assertEquals("TRANSFER_TooLarge", a.copy(id, c).failureReason)
+        assertEquals(1, a.rows().size)
+        assertTrue(a.own(id).evidence!! < Evidence.PeerAccepted)
+        assertEquals(SendStatus.Failed, a.own(id).sendStatus)
+    }
+
     @Test
     fun aSmallFileGoesToEveryoneAtOnce() = runBlocking {
         val (a, b, c) = active()

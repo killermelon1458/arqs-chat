@@ -2,7 +2,15 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.37.2 (2026-12-30)
+## 0.37.3 (2026-12-30)
+
+Fixes from the last review.
+
+- A file that had just arrived completely could be deleted again, for example when the network changed at that moment, while the sender saw it as delivered.
+- When a large file has to be sent to a group member again in smaller packets and that fails, it shows as failed for them.
+- Fix link: a link is no longer left on the server when the answer to a code was lost, and the cleanup of an abandoned pairing no longer removes a link that was just fixed.
+
+## 0.37.2 (2026-12-30, `440d0ca`)
 
 - The read badge has the color of the theme.
 - Buttons in the update notice are easier to read.

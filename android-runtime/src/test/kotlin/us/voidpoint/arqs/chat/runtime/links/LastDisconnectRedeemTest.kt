@@ -15,7 +15,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import us.voidpoint.arqs.chat.contract.Admission
-import us.voidpoint.arqs.chat.contract.LinkFixResult
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.runtime.pairing.FakeRelay
 import us.voidpoint.arqs.chat.runtime.platform.harness.Network
@@ -87,7 +86,7 @@ class LastDisconnectRedeemTest {
         assertNull(bob.fix(alice)!!.entered)
     }
 
-    @Test fun aLostAnswerIsPutRightByTheOtherSide() = runBlocking<Unit> {
+    @Test fun aLostAnswerIsPutRight() = runBlocking<Unit> {
         val (alice, bob) = broken()
         bob.redeemFailure = TransportFailure.Uncertain
         bob.redeemCommits = true
@@ -97,10 +96,10 @@ class LastDisconnectRedeemTest {
             pass(60_000)
         }
         assertTrue(network.links.links.isEmpty())
-        assertEquals(LinkFixResult.UsedByOther.name, alice.fix(bob)!!.result)
+        assertNull(bob.fix(alice)?.entered)
     }
 
-    /** Fails on 0.37.1: nobody remembers the link when the code's maker is away until it runs out. */
+    /** Failed on 0.37.1: nobody remembered the link when the code's maker is away until it runs out. */
     @Test fun aLostAnswerLeavesNoLinkWhileTheOtherSideIsAway() = runBlocking<Unit> {
         val (alice, bob) = broken()
         bob.redeemFailure = TransportFailure.Uncertain

@@ -280,7 +280,10 @@ class ChunkedTransfers(
 
     fun networkChanged() {
         pausedUntil = 0
-        if (used()) synchronized(this) { coordinator.nudgeNow() }
+        if (used()) synchronized(this) {
+            coordinator.nudgeNow()
+            history()
+        }
     }
 
     /**
@@ -664,7 +667,7 @@ class ChunkedTransfers(
         if (row.relationshipId == GROUP_COPIES) return pauseCopies(row, pause, member)
         val key = key(row)
         if (store.get(key) == null) return false
-        return if (pause) coordinator.pause(key) else coordinator.resume(key)
+        return (if (pause) coordinator.pause(key) else coordinator.resume(key)).also { history() }
     }
 
     /** A copy that has not begun is only kept from beginning. */
@@ -984,10 +987,11 @@ class ChunkedTransfers(
             val row = row(record.key) ?: continue
             val source = File(sources, record.ref ?: continue)
             val copy = copy(record.key)
-            if (!coordinator.refuseSize(record.key)) continue
-            if (copy != null) sendToGroup(
+            // First the new one, so that the old one never counts as replaced when it is not.
+            val again = if (copy != null) sendToGroup(
                 UUID.fromString(row.conversationId), UUID.randomUUID(), row.name, row.mediaType, source, only = setOf(copy.member),
             ) { null } else send(UUID.fromString(row.conversationId), UUID.randomUUID(), row.name, row.mediaType, source) { null }
+            coordinator.refuseSize(record.key, replaced = again is Admission.Accepted)
         }
         history()
     }
@@ -1136,13 +1140,18 @@ class ChunkedTransfers(
         chat.fileDao().byMessageId(id.toString())
             .firstOrNull { it.conversationId == conversationId.toString() && it.recipientIdentityId == localIdentity() }
 
+    /** Whether a received file is complete and its history entry does not say so yet. */
+    private fun unnamed(record: TransferRecord) = row(record.key)?.let { it.localName == null } == true
+
     /** Deletes files that no history entry and no open transfer refers to. */
     @Synchronized
     fun sweep() {
         if (!used()) return
         chat.inTransaction {
+            // A file can be complete before its history entry names it.
+            history()
             val kept = chat.fileDao().localNames().toHashSet()
-            for (record in store.all().filter { it.state.open && it.ref != null }) {
+            for (record in store.all().filter { it.ref != null && (it.state.open || it.state == TransferState.Done && !it.sending && unnamed(it)) }) {
                 kept += "chunked/${if (record.sending) "src" else "obj"}/${record.ref}"
             }
             for (directory in listOf(sources, objects)) {

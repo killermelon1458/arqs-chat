@@ -1173,7 +1173,7 @@ class PairingCoordinator(
         val link = links.firstOrNull { it.id.toString() == id }
         return synchronized(lock) {
             val scan = store.scan()
-            when (linkReferencedElsewhere(session, id, discovered = false)) {
+            when (linkReferencedElsewhere(session, id, null)) {
                 null -> null
                 true -> LinkUse.InUse
                 false -> {
@@ -1296,7 +1296,7 @@ class PairingCoordinator(
         val retained = mutableSetOf<String>()
         if (recorded != null) {
             val referenced = synchronized(lock) {
-                linkReferencedElsewhere(session, recorded.toString(), discovered = false)
+                linkReferencedElsewhere(session, recorded.toString(), null)
             } ?: return null
             if (!referenced) {
                 if (routes.revoke(recorded)) forgetRetained(recorded.toString()) else clean = false
@@ -1312,7 +1312,7 @@ class PairingCoordinator(
                     contested = scan.quarantined.any {
                         session.id.value.toString() in it.contemporarySessionIds
                     }
-                    linkReferencedElsewhere(session, id, discovered = true)
+                    linkReferencedElsewhere(session, id, link)
                 } else {
                     orphanClaimed(session, link, routes, scan)?.also {
                         contested = scan.quarantined.isNotEmpty() || scan.sessions.any { other ->
@@ -1368,8 +1368,11 @@ class PairingCoordinator(
         return if (scan.unreadable.isEmpty()) false else null
     }
 
-    /** Null when the answer is not yet known, so cleanup stays pending. Called with [lock] held. */
-    private fun linkReferencedElsewhere(session: PairingSession, linkId: String, discovered: Boolean): Boolean? {
+    /**
+     * Null when the answer is not yet known, so cleanup stays pending. [discovered] is a link that was found only
+     * by its endpoints. Called with [lock] held.
+     */
+    private fun linkReferencedElsewhere(session: PairingSession, linkId: String, discovered: RouteLink?): Boolean? {
         val scan = store.scan()
         val now = clock.nowMillis()
         val others = scan.sessions.filter { it.id != session.id }
@@ -1378,13 +1381,15 @@ class PairingCoordinator(
             val holds = it.linkId == linkId && !it.routeAbandoned &&
                 it.stage != PairingStage.Cancelled && it.stage != PairingStage.Expired
             // A link found only by endpoint pair may belong to another live exchange with that peer.
-            val mayClaim = discovered && it.offeredEndpoint == session.offeredEndpoint &&
+            val mayClaim = discovered != null && it.offeredEndpoint == session.offeredEndpoint &&
                 ((it.isPending() && !it.isExpired(now)) || it.needsRoute())
             holds || mayClaim
         }
         if (inUse || hasRouteRow(linkId, activeOnly = true)) return true
+        // Fix link may just have made it. It uses or revokes the link itself.
+        if (discovered != null && chatStore.fixMayUse(discovered, now)) return null
         // An unanswered offer does not name its peer yet, so this link could turn out to be its link.
-        val undecided = discovered && others.any {
+        val undecided = discovered != null && others.any {
             it.role == PairingRole.Initiator && it.isPending() && !it.isExpired(now) &&
                 it.linkOfferCode != null && it.offeredEndpoint == null && linkId !in it.baselineLinkIds
         }
@@ -1473,7 +1478,7 @@ class PairingCoordinator(
             if (!owned || hasRouteRow(id, activeOnly = false)) return@inTransaction
             // Another unfinished pairing on the same account may own it. Nothing on a replaced
             // account can use it any more.
-            val used = if (sameAccount(account, routes)) linkReferencedElsewhere(session, id, discovered = true)
+            val used = if (sameAccount(account, routes)) linkReferencedElsewhere(session, id, check.link)
                 else false
             if (used == true) return@inTransaction
             val abandoned = session.copy(routeAbandoned = true, createdAtMs = clock.nowMillis())
