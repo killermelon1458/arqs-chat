@@ -38,6 +38,8 @@ android {
         buildConfigField("boolean", "VOICE", voice.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    // The device tests can also run against the release build, which has to be signed with the same key.
+    testBuildType = providers.gradleProperty("deviceTests").getOrElse("debug")
     buildTypes {
         // Test builds are an app of their own, so that they can never touch the release app or its data.
         // -Plab makes a second one beside it, for device tests; never given out.

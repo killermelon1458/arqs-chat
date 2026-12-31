@@ -115,9 +115,13 @@ class GroupDeviceTest {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    /** Where the host puts files: a release build lets it only into the outer folder. */
+    private val exchange: File get() =
+        if (arguments.getString("outside") != null) context.getExternalFilesDir(null)!! else context.filesDir
+
     /** Takes the pairing bytes the host wrote here. */
     private suspend fun incoming(): PairingBytes {
-        val file = File(context.filesDir, "pair.in")
+        val file = File(exchange, "pair.in")
         val text = await("peer pairing data") { if (file.isFile) file.readText().trim().takeIf { it.endsWith("#") } else null }
         file.delete()
         return PairingBytes(Base64.decode(text.dropLast(1), Base64.DEFAULT))
@@ -125,7 +129,7 @@ class GroupDeviceTest {
 
     private suspend fun outgoing(session: SessionId) {
         val bytes = engine.exportPairing(session).ok()
-        File(context.filesDir, "pair.out").writeText(Base64.encodeToString(bytes.copyBytes(), Base64.NO_WRAP) + "#")
+        File(exchange, "pair.out").writeText(Base64.encodeToString(bytes.copyBytes(), Base64.NO_WRAP) + "#")
         report("pairing data ready")
     }
 
@@ -637,7 +641,7 @@ class GroupDeviceTest {
                 if (step == "fixGet") {
                     engine.submit(Command.GetLinkCode(contact.id)).ok()
                     val fix = await("a code") { engine.linkFixes.value.find { it.contact == contact.id && it.code != null } }
-                    File(context.filesDir, "pair.out").writeText(fix.code + "#")
+                    File(exchange, "pair.out").writeText(fix.code + "#")
                 } else {
                     val code = String(incoming().copyBytes())
                     engine.submit(Command.EnterLinkCode(contact.id, code)).ok()
