@@ -69,7 +69,12 @@ class LargePicture private constructor(
         return upright(compose(all, level.sample, level.width, level.height), orientation)
     }
 
-    override fun part(part: Part, width: Int, height: Int): Bitmap? {
+    override fun part(part: Part, width: Int, height: Int, going: () -> Boolean): Bitmap? = part(part, width, height, 1, going)
+
+    override fun quick(part: Part, width: Int, height: Int): Bitmap? = part(part, width, height, 4) { true }
+
+    /** From no larger a size than [least], where 1 is the original's. Null when that is not what is needed anyway. */
+    private fun part(part: Part, width: Int, height: Int, least: Int, going: () -> Boolean): Bitmap? {
         val place = part.stored(orientation)
         val turned = liesOnItsSide(orientation)
         val rect = RectF(place.left * large.width, place.top * large.height, place.right * large.width, place.bottom * large.height)
@@ -79,6 +84,7 @@ class LargePicture private constructor(
         val wanted = maxOf(across, down) * PhotoFile.ENOUGH
         var sample = 1
         while (sample < levels.last().sample && maxOf(rect.width(), rect.height()) / (sample * 2) >= wanted) sample *= 2
+        if (sample < least) sample = least else if (least > 1) return null
         val exact = Rect(
             rect.left.toInt(), rect.top.toInt(),
             kotlin.math.ceil(rect.right).toInt().coerceAtMost(large.width), kotlin.math.ceil(rect.bottom).toInt().coerceAtMost(large.height),
@@ -86,13 +92,13 @@ class LargePicture private constructor(
         // Never more than there is, and never more than the screen shows.
         val smaller = minOf(1f / sample, across / exact.width().toFloat(), down / exact.height().toFloat())
         return upright(
-            compose(exact, sample, (exact.width() * smaller).toInt().coerceAtLeast(1), (exact.height() * smaller).toInt().coerceAtLeast(1)),
+            compose(exact, sample, (exact.width() * smaller).toInt().coerceAtLeast(1), (exact.height() * smaller).toInt().coerceAtLeast(1), going),
             orientation,
-        )
+        ).takeIf { going() }
     }
 
     /** Puts the tiles together that [place], in pixels of the original, touches. A damaged one stays empty. */
-    private fun compose(place: Rect, sample: Int, width: Int, height: Int): Bitmap {
+    private fun compose(place: Rect, sample: Int, width: Int, height: Int, going: () -> Boolean = { true }): Bitmap {
         val into = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(into)
         canvas.scale(width / place.width().toFloat(), height / place.height().toFloat())
@@ -105,6 +111,7 @@ class LargePicture private constructor(
         for (row in place.top / side..(place.bottom - 1) / side) {
             val index = if (level == null) lazy { indexOf(row) } else null
             for (column in place.left / side..(place.right - 1) / side) work += Callable {
+                if (!going()) return@Callable
                 val tile = runCatching {
                     if (level == null) index!!.value.let { rows -> large.tile(column, row) { line -> rows.getValue(line) } }
                     else level.places.let { at ->

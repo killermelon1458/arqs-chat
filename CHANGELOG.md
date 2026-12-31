@@ -2,7 +2,13 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.42.1 (2026-12-31)
+## 0.43.0 (2026-12-31)
+
+- A very large JPEG gets **View picture**. It is prepared only then, with progress and Cancel, also in the background, and can afterwards be enlarged down to each pixel.
+- What was prepared can be deleted under the message, in its menu, in the viewer and in Settings, Files and playback.
+- Photos appear before their previews are written.
+
+## 0.42.1 (2026-12-31, `2000828`)
 
 - The question about a location shows both answers in full.
 - Large photos appear faster.

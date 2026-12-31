@@ -53,6 +53,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -137,13 +138,23 @@ fun PhotoViewer(
                             // Waits for the one before it, which cannot be stopped while it is decoded.
                             reading.withLock {
                                 withContext(Dispatchers.IO) {
+                                    val asked = coroutineContext
                                     runCatching {
-                                        photo.part(Part(part.left, part.top, part.right, part.bottom), part.width, part.height)
+                                        photo.part(Part(part.left, part.top, part.right, part.bottom), part.width, part.height) { asked.isActive }
                                     }.getOrNull()?.asImageBitmap()
                                 }
                             }
                         }
                     }
+            },
+            first = opened?.photo?.let { photo ->
+                { part ->
+                    reading.withLock {
+                        withContext(Dispatchers.IO) {
+                            runCatching { photo.quick(Part(part.left, part.top, part.right, part.bottom), part.width, part.height) }.getOrNull()?.asImageBitmap()
+                        }
+                    }
+                }
             },
             pixels = opened?.photo?.size?.let { IntSize(it.width, it.height) },
             raw = opened?.photo?.raw == true,
@@ -225,6 +236,8 @@ fun PhotoViewerContent(
     raw: Boolean = false,
     /** What can be done with a very large picture. */
     large: Triple<String, ImageVector, () -> Unit>? = null,
+    /** Something less sharp until [sharpen] is done, where that takes long. */
+    first: (suspend (SvgPart) -> ImageBitmap?)? = null,
 ) {
     var area by remember { mutableStateOf(IntSize.Zero) }
     val most = if (pixels == null) if (sharpen == null) 8f else 20f else mostZoom(area, pixels)
@@ -238,6 +251,7 @@ fun PhotoViewerContent(
         delay(150)
         val seen = seenPart(area, photo.width.toFloat() / photo.height, scale, offset) ?: return@LaunchedEffect
         // One part that fails is enough: the enlarged picture stays, without another wait at each movement.
+        first?.invoke(seen.second)?.let { sharp = seen.first to it }
         val part = sharpen(seen.second)
         if (part == null) tooSlow = true else sharp = seen.first to part
     }

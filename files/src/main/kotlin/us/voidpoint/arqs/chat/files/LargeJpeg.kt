@@ -388,6 +388,10 @@ internal class JpegBits(private val source: PhotoSource, ahead: Int = 1 shl 16) 
 
 /** Writes the packed data of a JPEG. */
 internal class JpegBitsOut(private val out: ByteArrayOutputStream) {
+    /** Written on at once, as the stream takes a lock for each call. */
+    private val held = ByteArray(4096)
+    private var filled = 0
+
     private var bits = 0L
     private var count = 0
 
@@ -398,13 +402,20 @@ internal class JpegBitsOut(private val out: ByteArrayOutputStream) {
         while (count >= 8) {
             count -= 8
             val byte = (bits ushr count).toInt() and 0xff
-            out.write(byte)
-            if (byte == 0xff) out.write(0)
+            held[filled++] = byte.toByte()
+            if (byte == 0xff) held[filled++] = 0
+            if (filled > held.size - 2) flush()
         }
     }
 
     fun end() {
         if (count > 0) put((1 shl 8 - count) - 1, 8 - count)
+        flush()
+    }
+
+    private fun flush() {
+        out.write(held, 0, filled)
+        filled = 0
     }
 }
 
@@ -703,21 +714,20 @@ class LargeJpeg private constructor(private val source: PhotoSource, private val
         return out.toByteArray()
     }
 
+    /** The rest of a block as it is, two values at once where that can be told from the next bits. */
     private fun copyRest(bits: JpegBits, copy: JpegBitsOut, ac: Huffman) {
+        val one = ac.pass
+        val two = ac.passTwo
         var k = 1
         while (k < 64) {
-            val value = bits.code(ac)
-            copy.put(ac.codes[value], ac.lengths[value])
-            val length = value and 15
-            if (length == 0) {
-                if (value != 0xf0) break
-                k += 16
-                continue
-            }
-            k += (value ushr 4) + 1
-            copy.put(bits.take(length), length)
+            val ahead = bits.peek16()
+            var found = if (k < 48) two[ahead ushr 16 - Huffman.PASS] else one[ahead ushr 16 - Huffman.PASS]
+            if (found == 0) found = ac.step(ac.long(ahead))
+            val used = found ushr 8
+            copy.put(bits.take(used), used)
+            k += found and 0xff
         }
-        if (k > 64) throw Refused()
+        if (k in 65 until Huffman.END) throw Refused()
     }
 
     private fun difference(copy: JpegBitsOut, table: Huffman, value: Int) {

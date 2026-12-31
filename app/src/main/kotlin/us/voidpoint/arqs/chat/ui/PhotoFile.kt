@@ -29,8 +29,14 @@ interface PictureParts : AutoCloseable {
     /** All of it, at most [longest] pixels on the longer side. */
     fun whole(longest: Int): Bitmap?
 
-    /** One part of it, with about as many pixels as asked for but never more than it has. */
-    fun part(part: Part, width: Int, height: Int): Bitmap?
+    /**
+     * One part of it, with about as many pixels as asked for but never more than it has. Where that takes long, it
+     * ends early with null as soon as [going] says that nobody waits any more.
+     */
+    fun part(part: Part, width: Int, height: Int, going: () -> Boolean = { true }): Bitmap?
+
+    /** The same, less sharp but at once. Null where [part] is as fast. */
+    fun quick(part: Part, width: Int, height: Int): Bitmap? = null
 }
 
 /**
@@ -58,7 +64,7 @@ class PhotoFile private constructor(
         return upright(bitmap, orientation)
     }
 
-    override fun part(part: Part, width: Int, height: Int): Bitmap? {
+    override fun part(part: Part, width: Int, height: Int, going: () -> Boolean): Bitmap? {
         val decoder = parts ?: open()?.also { parts = it } ?: return null
         val place = part.stored(orientation)
         val rect = Rect(
