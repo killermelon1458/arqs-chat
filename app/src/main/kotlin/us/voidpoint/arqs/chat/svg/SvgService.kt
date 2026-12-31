@@ -84,16 +84,19 @@ class SvgDrawer(context: Context) {
     private var link: Link? = null
     private var ending: Job? = null
 
-    /** Files that could not be drawn, so that a harmful one is not tried again each time it is on the screen. */
-    private val refused = LinkedHashSet<Long>()
+    /**
+     * Files that could not be drawn at a size, so that a harmful one is not tried again each time it is on
+     * the screen. Another size counts by itself: a slow drawing may still do as a small picture.
+     */
+    private val refused = LinkedHashSet<Pair<Long, Int>>()
 
     private class Link : ServiceConnection {
         val service = CompletableDeferred<Messenger?>()
         val ended = CompletableDeferred<Unit>()
-        override fun onServiceConnected(name: ComponentName, binder: IBinder) { service.complete(Messenger(binder)) }
-        override fun onServiceDisconnected(name: ComponentName) = end()
-        override fun onBindingDied(name: ComponentName) = end()
-        override fun onNullBinding(name: ComponentName) = end()
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) { service.complete(binder?.let(::Messenger)) }
+        override fun onServiceDisconnected(name: ComponentName?) = end()
+        override fun onBindingDied(name: ComponentName?) = end()
+        override fun onNullBinding(name: ComponentName?) = end()
         fun end() {
             service.complete(null)
             ended.complete(Unit)
@@ -102,7 +105,7 @@ class SvgDrawer(context: Context) {
 
     suspend fun draw(bytes: ByteArray, ask: SvgAsk): Bitmap? {
         if (bytes.size > SvgDrawing.MAX_BYTES) return null
-        val key = withContext(Dispatchers.Default) { bytes.contentHashCode().toLong() shl 32 or bytes.size.toLong() }
+        val key = withContext(Dispatchers.Default) { bytes.contentHashCode().toLong() shl 32 or bytes.size.toLong() } to ask.maxSide
         return turn.withLock {
             // To the end once begun, so that two are never drawn at a time.
             withContext(Dispatchers.Main + NonCancellable) {

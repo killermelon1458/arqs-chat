@@ -60,6 +60,7 @@ class SvgDeviceTest {
         val start = SystemClock.elapsedRealtime()
         assertNull(draw("the same again", SvgSamples.manyReferences))
         assertTrue("it is not tried again", SystemClock.elapsedRealtime() - start < 1_000)
+        assertNull("another size is tried by itself", draw("smaller", SvgSamples.manyReferences, SvgAsk(256)))
         assertNotNull("a new process draws the next one", draw("after that", SvgSamples.plain))
         val own = context.getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty().map { it.processName }
         note("processes seen: $own")

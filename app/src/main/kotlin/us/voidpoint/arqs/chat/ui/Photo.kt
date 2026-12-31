@@ -106,7 +106,8 @@ fun PhotoViewer(
     val full by produceState<ImageBitmap?>(null, messageKey(message)) {
         val bytes = model.engine.fileBytes(conversation, message.id, message.direction) ?: return@produceState
         drawing = bytes.takeIf { Svg.shows(it) }
-        value = decodeImage(bytes, 4096)
+        // One that is too much at this size is still there as the chat shows it.
+        value = decodeImage(bytes, 4096) ?: model.photos.peek(PhotoKey(conversation, message.id, message.direction))
     }
     Window(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var shown by rememberSaveable { mutableStateOf(true) }
