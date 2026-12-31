@@ -39,13 +39,15 @@ expected="$(awk -F'|' -v a="\`$ALIAS\`" '{gsub(/^ +| +$/,"",$2)} $2==a {gsub(/[`
 mkdir -p "$OUT"
 work="$(mktemp -d "$OUT/.signing-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/aligned" "$work/signed"
+mkdir "$work/given" "$work/aligned" "$work/signed"
 
 # Everything but the signature has to be right before the owner is asked for the password.
-"$tools/zipalign" -P 16 4 "$unsigned" "$work/aligned/$name" || die "the APK cannot be aligned"
-before="$("$HERE/release-check.py" "$work/aligned/$name" "$update" || true)"
+# The APK as it was given is looked at, because aligning would drop a signature it already has.
+cp "$unsigned" "$work/given/$name"
+before="$("$HERE/release-check.py" "$work/given/$name" "$update" || true)"
 problems="$(grep '^NOT READY' <<<"$before" || true)"
 [ "$problems" = "NOT READY: the APK is not signed" ] || { echo "$before" >&2; die "expected an unsigned APK that is otherwise ready"; }
+"$tools/zipalign" -P 16 4 "$work/given/$name" "$work/aligned/$name" || die "the APK cannot be aligned"
 
 echo "ARQS Chat $version is ready to be signed."
 echo
