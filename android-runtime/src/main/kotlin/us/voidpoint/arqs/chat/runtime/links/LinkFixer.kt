@@ -206,6 +206,16 @@ class LinkFixer(
         return Admission.Accepted(Unit)
     }
 
+    /**
+     * Lets nothing under way link the contact any more, without waiting for a server call that is
+     * running. [cancel] or the next [step] clears up what is left.
+     */
+    fun stop(contactId: String) = chat.inTransaction {
+        change(contactId) {
+            it.copy(codeClosed = true, peerRandom = null, peerLinkId = null, peerEndpoint = null, random = null, deadlineMs = 0)
+        }
+    }
+
     /** Ends what is under way. The server cannot take a code back, so a link made with it is still removed. */
     suspend fun cancel(contactId: String): Admission<Unit> = working.withLock {
         chat.inTransaction {

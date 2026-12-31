@@ -476,7 +476,10 @@ class GroupMessaging internal constructor(
             ) continue
             dao.save(held.copy(payload = null))
             if (!member) continue
-            if (offer != null && files != null) offered(group, sender, event, offer, held.digest)
+            if (offer != null && files != null) {
+                offered(group, sender, event, offer, held.digest)
+                trust.trusted(sender)?.relationshipId?.let { files.refuseLater(it, offer.transferId, offer.group ?: return@let) }
+            }
             val text = event?.content as? ChatContent.GroupText ?: continue
             deliver(group, sender, event, text, held.digest)
         }

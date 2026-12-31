@@ -12,6 +12,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -150,7 +151,9 @@ class ChunkedTransfers(
 
     /** True once any transfer exists; until then nothing of TACR is opened. */
     private fun used() =
-        created != null || chat.transferDao().all().isNotEmpty() || chat.fileDao().chunkedSends().isNotEmpty()
+        created != null || chat.transferDao().all().isNotEmpty() || chat.fileDao().chunkedSends().isNotEmpty() ||
+            // The first file ever may be an offer that waited for its group.
+            unshown.isNotEmpty() || groups != null && chat.fileDao().unrecordedGroupOffers(localIdentity()).isNotEmpty()
 
     @get:Synchronized
     private val parts: Pair<TacrTransferEngine, TransferCoordinator>
@@ -524,6 +527,14 @@ class ChunkedTransfers(
         return chat.fileDao().inConversation(conversation, group.messageId.toString()).any { it.relationshipId != context }
     }
 
+    /** Held offers that could not be shown because their ID is taken. Lost if the app ends first. */
+    private val unshown = ConcurrentLinkedQueue<Pair<String, UUID>>()
+
+    /** Refuses such an offer at the next step. May be called inside a transaction. */
+    internal fun refuseLater(context: String, id: UUID, group: ChatContent.GroupFile) {
+        if (taken(group, context)) unshown += context to id
+    }
+
     /** False when a further offer would be refused. Reads stored records only. */
     fun roomForOffer(context: String): Boolean {
         val pending = store.all().filter { !it.sending && it.state == TransferState.Offered }
@@ -822,6 +833,7 @@ class ChunkedTransfers(
                 repeat(WORK_STEPS) { more = parts.first.work() }
                 if (clock() - tickedAt !in 0 until TICK_MS) {
                     tickedAt = clock()
+                    generateSequence(unshown::poll).forEach { (context, id) -> coordinator.refuseOffer(context, id) }
                     reconcile()
                     startTurns()
                     coordinator.tick()

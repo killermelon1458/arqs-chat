@@ -29,6 +29,7 @@ import us.voidpoint.arqs.chat.core.wire.createChatCodec
 import us.voidpoint.arqs.chat.runtime.platform.harness.Network
 import us.voidpoint.arqs.chat.runtime.platform.harness.Node
 import us.voidpoint.arqs.chat.runtime.platform.harness.connect
+import us.voidpoint.arqs.chat.runtime.storage.GroupState as Stored
 import us.voidpoint.arqs.chat.runtime.storage.ChunkTransferEntity
 import us.voidpoint.arqs.chat.runtime.storage.Evidence
 import us.voidpoint.arqs.chat.runtime.storage.GroupDeliveryEntity
@@ -386,6 +387,28 @@ class GroupFilesTest {
         settle()
         b.receive(a, offer("late.bin", UUID.randomUUID()))
         assertFalse(b.rows().any { it.content == "late.bin" })
+    }
+
+    @Test
+    fun aHeldOfferUnderATakenIdIsAnsweredToo() = runBlocking {
+        val (a, b, c) = active()
+        val dao = b.chat.groupDao()
+        val group = dao.group(b.groupId())!!
+        val shared = ChatContent.GroupFile(group.groupId, UUID.randomUUID())
+        dao.update(group.copy(state = Stored.Accepted))
+        b.receive(a, ChatContent.FileOffer(UUID.randomUUID(), "x.bin", "application/octet-stream", 10_000_000, shared))
+        b.now += 1
+        b.receive(c, ChatContent.FileOffer(UUID.randomUUID(), "y.bin", "application/octet-stream", 10_000_000, shared))
+        assertTrue(b.rows().isEmpty())
+        dao.update(dao.group(group.groupId)!!.copy(state = Stored.Active))
+        b.chat.inTransaction { b.runtime.groupChats.messages.release(group.groupId) }
+        assertEquals("one of the two is shown", 1, b.rows().size)
+        fun refusals(peer: Node) = b.chat.outboxDao().outboxFor(peer.identity, "Control").count { "cancel:" in it.dedupeKey }
+        assertTrue(until { refusals(a) + refusals(c) > 0 })
+        val shown = b.rows().single().senderIdentityId
+        assertEquals(if (shown == a.identity) 0 to 1 else 1 to 0, refusals(a) to refusals(c))
+        // The other one is an ordinary offer now, although it is the first file this app ever had.
+        assertTrue(until { b.chat.transferDao().all().size == 1 })
     }
 
     @Test

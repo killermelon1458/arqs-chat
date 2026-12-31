@@ -831,11 +831,12 @@ class RoomChatEngine(
                 .also { runtime.notifications.publish() }
             is Command.Disconnect -> {
                 val contact = command.contact.value.toString()
-                val done = runtime.lifecycle.disconnect(contact)
-                // This can wait for the server, and may have given the contact a link until then.
-                runtime.fixes.cancel(contact)
-                if (chat.transportDao().activeRoute(contact) != null) runtime.lifecycle.disconnect(contact)
-                done.also { kick() }
+                // First, so that nothing links the contact again, also if the app ends before the rest.
+                runtime.fixes.stop(contact)
+                runtime.lifecycle.disconnect(contact).also {
+                    runtime.fixes.cancel(contact)
+                    kick()
+                }
             }
             is Command.GetLinkCode -> runtime.fixes.getCode(command.contact.value.toString())
             is Command.EnterLinkCode -> runtime.fixes.enterCode(command.contact.value.toString(), command.code)

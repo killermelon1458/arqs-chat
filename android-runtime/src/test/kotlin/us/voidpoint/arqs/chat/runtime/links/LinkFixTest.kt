@@ -223,6 +223,25 @@ class LinkFixTest {
         assertEquals(LinkFixResult.Fixed, carol.result(alice))
     }
 
+    @Test fun aStoppedCodeLinksNobodyAlsoWhenTheAppEndsBeforeTheRest() = stopped(maker = true)
+
+    @Test fun aStoppedEntryLinksNobodyAlsoWhenTheAppEndsBeforeTheRest() = stopped(maker = false)
+
+    private fun stopped(maker: Boolean) = runBlocking<Unit> {
+        val (alice, bob) = pair()
+        loseLinks()
+        bob.enter(alice, alice.code(bob))
+        val (one, peer) = if (maker) alice to bob else bob to alice
+        assertNull(one.result(peer))
+        one.runtime.fixes.stop(one.contactId(peer))
+        repeat(8) {
+            settle()
+            assertEquals(RouteState.Unavailable, one.current(peer)!!.status)
+            pass(120_000)
+        }
+        assertTrue(network.links.links.isEmpty())
+    }
+
     @Test fun aSilentStrangerIsPutOutAfterAWhile() = runBlocking<Unit> {
         val (alice, bob) = pair()
         loseLinks()
