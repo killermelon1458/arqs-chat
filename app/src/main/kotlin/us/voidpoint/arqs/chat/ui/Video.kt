@@ -154,7 +154,7 @@ fun VideoViewer(
                     )
                 }
             } else if (!missing && trouble == null && started) {
-                CircularProgressIndicator()
+                CircularProgressIndicator(color = Color.White)
             }
         }
     }
@@ -272,6 +272,9 @@ fun VideoScreen(
                     { dragged = it },
                     Modifier.weight(1f).padding(horizontal = 8.dp).semantics { contentDescription = "Position in video" },
                     enabled = seekable && duration > 0,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                    ),
                     onValueChangeFinished = {
                         dragged?.let { onSeek((it * duration).toLong()) }
                         dragged = null

@@ -195,6 +195,14 @@ fun ChatTheme(appearance: Appearance, theme: Int?, loaded: Boolean = true, conte
             WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !dark
         }
     }
+    LaunchedEffect(view) {
+        // Android otherwise lays white or grey behind the navigation buttons.
+        (view.context as? Activity)?.window?.let { window ->
+            if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
+    }
     LaunchedEffect(scheme) { (view.context as? Activity)?.window?.setBackgroundDrawable(scheme.background.toArgb().toDrawable()) }
     if (loaded) LaunchedEffect(appearance, theme) {
         LastLook(context).keep(appearance, theme)

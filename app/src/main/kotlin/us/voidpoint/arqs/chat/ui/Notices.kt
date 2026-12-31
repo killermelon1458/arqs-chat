@@ -179,8 +179,12 @@ private fun NetworkBanner(banner: Banner) {
 /** Something the user has to act on. It stays until they do, so it needs an [action]. */
 @Composable
 internal fun Notice(text: String, action: String, onAction: () -> Unit) {
-    NoticeFrame { Text(text); TextButton(onClick = onAction) { Label(action) } }
+    NoticeFrame { Text(text); TextButton(onAction, colors = noticeButton()) { Label(action) } }
 }
+
+/** The theme's own button color does not go with red. */
+@Composable
+private fun noticeButton() = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)
 
 @Composable
 private fun NoticeFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -208,10 +212,10 @@ internal fun PassingNotice(kind: String, text: String, passing: Boolean = false)
     val closing = rememberClosing(text, close)
     NoticeFrame(closing.whole) {
         Text(text, closing.words)
-        TextButton(onClick = {
+        TextButton({
             if (!passing) dismissed(context).edit().putString(kind, text).apply()
             close()
-        }) { Label("Dismiss") }
+        }, colors = noticeButton()) { Label("Dismiss") }
     }
 }
 

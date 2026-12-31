@@ -243,7 +243,7 @@ fun PhotoViewerContent(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            if (photo == null) CircularProgressIndicator()
+            if (photo == null) CircularProgressIndicator(color = Color.White)
             else Image(
                 photo, "Picture: $name",
                 Modifier.fillMaxSize().graphicsLayer {

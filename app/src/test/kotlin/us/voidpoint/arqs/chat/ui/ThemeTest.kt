@@ -60,7 +60,7 @@ class ThemeTest {
                 need("on tertiary", onTertiary, tertiary)
                 need("on error", onError, error)
                 need("on error container", onErrorContainer, errorContainer)
-                need("button on error container", primary, errorContainer)
+                need("button on highlight", primary, tertiaryContainer, 4f)
                 need("on inverse", inverseOnSurface, inverseSurface)
                 need("button on inverse", inversePrimary, inverseSurface)
             }

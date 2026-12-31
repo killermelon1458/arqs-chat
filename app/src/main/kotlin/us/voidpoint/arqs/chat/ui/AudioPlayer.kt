@@ -76,6 +76,8 @@ fun AudioControls(
                 { dragged = it },
                 Modifier.weight(1f).semantics { contentDescription = "Position in audio" },
                 enabled = duration > 0 && !failed,
+                // Material's own is too close to the message bubbles.
+                colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)),
                 onValueChangeFinished = {
                     dragged?.let { onSeek((it * duration).toLong()) }
                     dragged = null

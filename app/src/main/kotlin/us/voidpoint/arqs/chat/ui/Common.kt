@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import androidx.compose.foundation.BorderStroke
 import java.io.ByteArrayInputStream
 import android.graphics.ImageDecoder
 import android.os.Build
@@ -114,7 +115,10 @@ fun WideButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 
 @Composable
 fun WideOutlinedButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) { Label(text) }
+    val line = if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant
+    OutlinedButton(
+        onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled, border = BorderStroke(1.dp, line),
+    ) { Label(text) }
 }
 
 /**
