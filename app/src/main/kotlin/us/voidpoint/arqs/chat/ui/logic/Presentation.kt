@@ -87,17 +87,6 @@ fun fixResultText(result: LinkFixResult, name: String) = when (result) {
     LinkFixResult.NoServer -> "The server could not be reached. Try again."
 }
 
-/** How long a code still works, or null once it has run out. */
-fun codeTimeLeft(expiresAt: Instant, now: Instant): String? {
-    val seconds = java.time.Duration.between(now, expiresAt).seconds
-    return when {
-        seconds <= 0 -> null
-        seconds < 60 -> "Less than a minute left"
-        seconds < 120 -> "1 minute left"
-        else -> "${seconds / 60} minutes left"
-    }
-}
-
 fun errorText(error: ChatError): String = when (error.code) {
     ErrorCode.SetupRequired -> "Finish setup first."
     ErrorCode.KeyUnavailable ->

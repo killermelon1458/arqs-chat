@@ -240,8 +240,10 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                                 deliveryCount(message)?.let {
                                     Text(
                                         it,
-                                        Modifier.fillMaxWidth().clickable(onClickLabel = "Delivery details") { info = key }
-                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        // The space below the line belongs to it, so that it is easy to hit.
+                                        Modifier.fillMaxWidth()
+                                            .clickable(onClickLabel = "Open the list of recipients", role = Role.Button) { info = key }
+                                            .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 4.dp),
                                         textAlign = TextAlign.End, style = MaterialTheme.typography.labelSmall,
                                     )
                                 }

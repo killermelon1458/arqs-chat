@@ -1,5 +1,6 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,7 +20,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -136,14 +136,15 @@ fun MessageMenuContent(
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
 }
 
-/** What the app knows about a message. It records no delivery or read times. */
+private fun time(at: Instant) = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).format(at.atZone(ZoneId.systemDefault()))
+
+/** What the app knows about a message. For its recipients in a group see [RecipientList]. */
 fun messageInfo(message: Message): List<String> = buildList {
     message.attachment?.let {
         add("Name: ${it.name}")
         add("Size: ${formatSize(it.size)}")
         add("Type: ${it.mediaType}")
     }
-    fun time(at: Instant) = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).format(at.atZone(ZoneId.systemDefault()))
     val written = message.writtenAt
     if (message.direction == Direction.Outgoing) {
         add("Sent: ${time(message.timestamp)}")
@@ -155,7 +156,6 @@ fun messageInfo(message: Message): List<String> = buildList {
         add("Received: ${time(message.timestamp)}")
     }
     delivery(message)?.let { add("Status: ${it.label}") }
-    message.deliveries.forEach { add(recipientLine(it, message.attachment != null)) }
 }
 
 @Composable
@@ -171,15 +171,33 @@ fun MessageInfoDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 messageInfo(message).forEach { Text(it) }
-                for (one in message.deliveries) {
-                    val actions = copyActions(one).ifEmpty { null } ?: continue
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(one.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        for (action in actions) TextButton(onClick = { onCopy(action, one) }) { Label(action.name) }
-                    }
-                }
+                RecipientList(message, onCopy)
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Label("Close") } },
     )
+}
+
+/** Who has read an own group message, then who has it, then the others with the reason. */
+@Composable
+private fun RecipientList(message: Message, onCopy: (CopyAction, RecipientDelivery) -> Unit) {
+    for ((title, people) in recipientGroups(message)) {
+        Text(
+            "$title ${people.size}", Modifier.padding(top = 16.dp).semantics { heading() },
+            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
+        )
+        for (one in people) Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(vertical = 4.dp).semantics(mergeDescendants = true) {}) {
+                Text(one.label)
+                val below = when (one.evidence) {
+                    // Not when they read it: only the arrival of the receipt is known here.
+                    Evidence.Read -> one.readAt?.let { "Read receipt arrived ${time(it)}" }
+                    Evidence.PeerAccepted -> null
+                    else -> recipientStatus(one, message.attachment != null)
+                }
+                below?.let { Note(it) }
+            }
+            for (action in copyActions(one)) TextButton(onClick = { onCopy(action, one) }) { Label(action.name) }
+        }
+    }
 }

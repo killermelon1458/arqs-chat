@@ -183,6 +183,8 @@ data class RecipientDelivery(
     val leftBeforeArrival: Boolean,
     /** For a file, how its copy for this member stands; null before it is offered. */
     val transfer: TransferState? = null,
+    /** When this phone learned that the member has read it; null for what was read before that was kept. */
+    val readAt: Instant? = null,
 )
 
 data class ContactView(
@@ -483,6 +485,13 @@ data class PairingView(
     val peerConfirmed: Boolean = false,
     /** The contact exists, so it can only be removed; the pairing can no longer be discarded. */
     val published: Boolean = false,
+    /**
+     * When the invitation ends as the other phone states it, by that phone's clock. Unsigned and only for
+     * showing the time; [expiresAt] is this phone's own limit. Null when it was not said or is not plausible.
+     */
+    val statedEnd: Instant? = null,
+    /** The user has approved and that is being recorded. It may count already, whatever the time. */
+    val approvalRecorded: Boolean = false,
 )
 
 /** [canFinish] while the recorded approval that explains this trust is still readable. */

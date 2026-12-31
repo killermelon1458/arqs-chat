@@ -1,5 +1,10 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import us.voidpoint.arqs.chat.ui.logic.Countdown
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -101,6 +106,39 @@ fun BackButton(onBack: () -> Unit) {
 @Composable
 fun Heading(text: String) {
     Text(text, Modifier.fillMaxWidth().semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+}
+
+/** [title] and what is left of its time on one line, or below each other where that does not fit. */
+@Composable
+fun Timed(countdown: Countdown?, title: @Composable (Modifier) -> Unit) {
+    if (countdown == null) return title(Modifier)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        title(Modifier.align(Alignment.CenterVertically).padding(end = 12.dp))
+        CountdownText(countdown, Modifier.align(Alignment.CenterVertically))
+    }
+}
+
+@Composable
+fun TimedHeading(text: String, countdown: Countdown?) = Timed(countdown) {
+    Text(text, it.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+}
+
+/** In the last minute it also gets a clock, bold digits and a background of its own. */
+@Composable
+private fun CountdownText(countdown: Countdown, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    // Digits of equal width, so that nothing moves.
+    val style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+    val spoken = modifier.testTag("countdown").clearAndSetSemantics { contentDescription = countdown.spoken }
+    if (!countdown.urgent) return Text(countdown.text, spoken, color = colors.onSurfaceVariant, style = style)
+    Row(
+        spoken.background(colors.errorContainer, MaterialTheme.shapes.small).padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Timer, null, Modifier.size(16.dp), tint = colors.onErrorContainer)
+        Spacer(Modifier.width(4.dp))
+        Text(countdown.text, color = colors.onErrorContainer, fontWeight = FontWeight.Bold, style = style)
+    }
 }
 
 @Composable

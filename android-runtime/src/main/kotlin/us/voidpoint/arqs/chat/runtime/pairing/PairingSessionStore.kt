@@ -553,6 +553,7 @@ class ChatStorePairingSessionStore(
             put("started_at_ms", JsonPrimitive(session.startedAtMs))
             put("link_may_remain", JsonPrimitive(session.linkMayRemain))
             session.accountRef?.let { put("account_ref", JsonPrimitive(it)) }
+            session.statedEnd?.let { put("stated_end_ms", JsonPrimitive(it.toEpochMilli())) }
             put("route_abandoned", JsonPrimitive(session.routeAbandoned))
             session.localEndpoint?.let { put("local_endpoint", JsonPrimitive(it)) }
             session.peerConfirmation?.let { put("peer_confirmation", JsonPrimitive(it.name)) }
@@ -650,6 +651,7 @@ class ChatStorePairingSessionStore(
             startedAtMs = obj["started_at_ms"]?.jsonPrimitive?.content?.toLongOrNull() ?: createdAtMs,
             linkMayRemain = obj["link_may_remain"]?.jsonPrimitive?.content?.toBoolean() ?: false,
             accountRef = obj["account_ref"]?.jsonPrimitive?.content,
+            statedEnd = obj["stated_end_ms"]?.jsonPrimitive?.content?.toLongOrNull()?.let { Instant.ofEpochMilli(it) },
             approval = obj["approval"]?.jsonObject?.let { intent ->
                 ApprovalIntent(
                     replaceContactId = intent["replace_contact"]?.jsonPrimitive?.content,

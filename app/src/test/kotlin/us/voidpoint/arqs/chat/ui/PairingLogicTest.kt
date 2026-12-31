@@ -90,11 +90,63 @@ class PairingLogicTest {
         assertTrue(ranOut(view(PairingStage.Expired), now))
         assertFalse("complete", ranOut(answered.copy(awaitingPeer = false, peerConfirmed = true).until(-60), now))
         assertFalse("approved in time", ranOut(view(PairingStage.Paired, PairingRole.Initiator).copy(awaitingPeer = true).until(-60), now))
-        assertEquals("7 min left", timeLeft(invitation.until(361), now))
-        assertEquals("less than a minute left", timeLeft(invitation.until(59), now))
-        // Only the inviting phone knows exactly when it began.
-        assertEquals("at most 7 min left", timeLeft(answered.until(361), now))
-        assertNull(timeLeft(invitation.until(0), now))
+        // An approval that is being recorded may count already, so the page to finish it stays.
+        for (open in listOf(view(PairingStage.Review), view(PairingStage.Response, PairingRole.Initiator))) {
+            assertTrue(ranOut(open.until(0), now))
+            assertFalse(ranOut(open.copy(approvalRecorded = true).until(0), now))
+            assertNull(countdown(open.copy(approvalRecorded = true).until(60), now))
+        }
+    }
+
+    private val noon = Instant.parse("2026-12-31T12:00:00.250Z")
+
+    @Test fun theCountdownIsShownWhereverTimeCanRunOut() {
+        fun PairingView.until(seconds: Long) = copy(expiresAt = noon.plusSeconds(seconds))
+        for (stage in listOf(PairingStage.Invitation, PairingStage.IdentityOnly, PairingStage.Response)) {
+            assertEquals("Expires in 9:26", countdown(view(stage, PairingRole.Initiator).until(566), noon)!!.text)
+        }
+        val answered = view(PairingStage.Paired).copy(awaitingPeer = true)
+        for (open in listOf(view(PairingStage.Review), answered)) {
+            assertEquals("Expires in at most 9:26", countdown(open.until(566), noon)!!.text)
+            assertEquals("Expires in 9:20", countdown(open.copy(statedEnd = noon.plusSeconds(560)).until(566), noon)!!.text)
+        }
+        val done = listOf(
+            answered.copy(awaitingPeer = false, peerConfirmed = true), view(PairingStage.Paired, PairingRole.Initiator).copy(awaitingPeer = true),
+            view(PairingStage.Cancelled), view(PairingStage.Expired),
+        )
+        for (over in done) assertNull(countdown(over.until(300), noon))
+        assertNull(countdown(view(PairingStage.Review).until(0), noon))
+        assertNull(countdown(view(PairingStage.Review), noon))
+    }
+
+    @Test fun theCountdownStandsOutInTheLastMinuteAndIsNotReadOutEverySecond() {
+        fun at(seconds: Long) = countdown(noon.plusSeconds(seconds), noon)
+        assertEquals("Expires in 10:00", at(600).text)
+        assertEquals("never more than the full time", "Expires in 10:00", at(5_000).text)
+        assertEquals("Expires in 1:00", at(60).text)
+        assertEquals("Expires in 0:09", at(9).text)
+        assertEquals("Expires in 0:00", at(-3).text)
+        assertEquals(listOf(false, true), listOf(at(60).urgent, at(59).urgent))
+        assertEquals(listOf("Expires in 9 minutes"), (540L..599).map { at(it).spoken }.distinct())
+        assertEquals("Expires in 1 minute", at(61).spoken)
+        assertEquals("Expires in less than a minute", at(59).spoken)
+        // Two phones that look at different moments of one second show the same.
+        assertEquals(1, listOf(0L, 400, 749).map { countdown(noon.plusSeconds(100), noon.plusMillis(it)).text }.distinct().size)
+    }
+
+    @Test fun aStatedEndThatHasPassedOnlySaysSo() {
+        val open = view(PairingStage.Review).copy(expiresAt = noon.plusSeconds(120), statedEnd = noon)
+        assertTrue(probablyOver(open, noon))
+        assertFalse(ranOut(open, noon))
+        assertTrue(canApprove(open))
+        assertEquals("Time probably over", countdown(open, noon)!!.text)
+        assertTrue(countdown(open, noon)!!.urgent)
+        assertEquals("Tap to review and approve it.", pairingEntry(open, noon)!!.text)
+        assertFalse(pairingEntry(open, noon)!!.over)
+        assertTrue(ranOut(open, noon.plusSeconds(120)))
+        assertFalse("its own limit has passed", probablyOver(open, noon.plusSeconds(120)))
+        // The inviting phone knows for certain, whatever is stated.
+        assertFalse(probablyOver(open.copy(role = PairingRole.Initiator, stage = PairingStage.Response), noon))
     }
 
     @Test fun theChatListSaysWhatAnUnfinishedPairingNeeds() {
@@ -102,8 +154,10 @@ class PairingLogicTest {
         val answered = view(PairingStage.Paired).copy(awaitingPeer = true, displayHint = "Sam", expiresAt = now.plusSeconds(400))
         val entry = pairingEntry(answered, now)!!
         assertEquals("Pairing with Sam", entry.title)
-        assertTrue(entry.text, entry.text.startsWith("Open ARQS Chat on their phone to finish") && entry.text.endsWith("At most 7 min left."))
+        assertTrue(entry.text, entry.text.startsWith("Open ARQS Chat on their phone to finish"))
+        assertEquals("Expires in at most 6:40", entry.countdown!!.text)
         assertTrue(pairingEntry(answered, now.plusSeconds(400))!!.over)
+        assertNull(pairingEntry(answered, now.plusSeconds(400))!!.countdown)
         assertNull(pairingEntry(answered.copy(awaitingPeer = false, peerConfirmed = true), now))
         assertNull(pairingEntry(view(PairingStage.Cancelled), now))
         assertNotNull(pairingEntry(view(PairingStage.Invitation, PairingRole.Initiator), now))

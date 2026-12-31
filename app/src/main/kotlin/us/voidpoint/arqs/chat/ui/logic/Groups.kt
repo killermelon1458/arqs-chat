@@ -71,11 +71,31 @@ fun groupIneligibility(contact: ConversationSummary): String? = when {
     else -> null
 }
 
+private const val SHORT_NAME = 24
+
+/** [name] for a line that has more to say after it. Cut between whole characters as they are seen. */
+fun shortPerson(name: String): String {
+    val breaks = java.text.BreakIterator.getCharacterInstance().apply { setText(name) }
+    val end = breaks.next(SHORT_NAME)
+    return if (end == java.text.BreakIterator.DONE || end == name.length) name else name.take(end).trimEnd() + "…"
+}
+
+/** Who has read an own message, first the one this phone heard of first. What has no time is from before that was kept. */
+fun readers(message: Message): List<RecipientDelivery> =
+    message.deliveries.filter { it.evidence == Evidence.Read }.sortedWith(compareBy(nullsFirst()) { it.readAt })
+
+/** The recipients of an own message by how far it has come, in the order they are listed. */
+fun recipientGroups(message: Message): List<Pair<String, List<RecipientDelivery>>> {
+    val has = message.deliveries.filter { it.evidence == Evidence.PeerAccepted }
+    val others = message.deliveries.filter { it.evidence != Evidence.Read && it.evidence != Evidence.PeerAccepted }
+    return listOf("Read by" to readers(message), "Delivered to" to has, "Not delivered to" to others).filter { it.second.isNotEmpty() }
+}
+
 /** The line under an own message of a group; null for anything else. */
 fun deliveryCount(message: Message): String? {
     val all = message.deliveries
     if (message.direction != Direction.Outgoing || all.isEmpty()) return null
-    val read = all.count { it.evidence == Evidence.Read }
+    val read = readers(message)
     val delivered = all.count { it.evidence == Evidence.Read || it.evidence == Evidence.PeerAccepted }
     val declined = all.count { it.transfer?.phase == TransferPhase.Cancelled }
     val failed = all.count {
@@ -84,16 +104,24 @@ fun deliveryCount(message: Message): String? {
     }
     val missed = all.count { it.leftBeforeArrival }
     return listOfNotNull(
-        if (read > 0) "Read by $read of ${all.size}" else "Delivered to $delivered of ${all.size}",
+        when {
+            read.isEmpty() -> "Delivered to $delivered of ${all.size}"
+            read.size == all.size && read.size >= 3 -> "Read by everyone"
+            read.size == 1 -> "Read by ${shortPerson(read[0].label)}"
+            read.size == 2 -> "Read by ${shortPerson(read[0].label)} and ${shortPerson(read[1].label)}"
+            // Never apart, so that a line break cannot hide how many there are.
+            else -> "Read by ${shortPerson(read[0].label)}\u00A0+${read.size - 1}"
+        },
         if (declined > 0) "$declined declined or cancelled" else null,
         if (failed > 0) "$failed failed" else null,
         if (missed > 0) "$missed left before it arrived" else null,
     ).joinToString(" · ")
 }
 
-fun recipientLine(delivery: RecipientDelivery, file: Boolean = false): String = delivery.label + ": " + when {
+/** How far a message, or the copy of a file, is for one member. */
+fun recipientStatus(delivery: RecipientDelivery, file: Boolean = false): String = when {
     delivery.leftBeforeArrival -> "Left before it arrived"
-    delivery.transfer?.let(::copyText) != null -> copyText(delivery.transfer!!)
+    delivery.transfer?.let(::copyText) != null -> copyText(delivery.transfer!!)!!
     file && delivery.transfer == null && delivery.sendStatus == SendStatus.Failed -> "Their app cannot receive files in groups yet"
     else -> delivery(Direction.Outgoing, delivery.evidence, delivery.sendStatus)!!.label
 }

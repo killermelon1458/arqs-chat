@@ -1,6 +1,5 @@
 package us.voidpoint.arqs.chat.ui.logic
 
-import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -67,29 +66,65 @@ fun panel(view: PairingView, reviewDismissed: Boolean, responseClosed: Boolean):
     else -> PairingPanel.Invitation
 }
 
+/** Whether something can still expire here. An approval that is being recorded may count already. */
+private fun timed(view: PairingView): Boolean = when (view.role) {
+    PairingRole.Initiator -> outstandingInvitation(view) && !view.approvalRecorded
+    PairingRole.Responder -> view.stage == PairingStage.Review && !view.approvalRecorded ||
+        view.stage == PairingStage.Paired && view.awaitingPeer
+}
+
 /** Whether the time for the exchange has run out before it was complete. Nothing expires after that. */
 fun ranOut(view: PairingView, now: Instant): Boolean {
     if (view.stage == PairingStage.Expired) return true
-    val end = view.expiresAt ?: return false
-    val open = view.stage == PairingStage.Paired && view.role == PairingRole.Responder && view.awaitingPeer ||
-        view.role == PairingRole.Initiator && view.stage in setOf(PairingStage.Invitation, PairingStage.IdentityOnly) ||
-        view.role == PairingRole.Responder && view.stage == PairingStage.Review
-    return open && now >= end
+    return timed(view) && now >= (view.expiresAt ?: return false)
+}
+
+/** A limit as it is shown beside a title. [spoken] changes once a minute, so that it is not read out all the time. */
+data class Countdown(val text: String, val spoken: String, val urgent: Boolean)
+
+private const val PAIRING_SECONDS = 600L
+
+/** Both phones count whole seconds, so that they show the same when their clocks agree. */
+private fun secondsUntil(end: Instant, now: Instant) = (end.epochSecond - now.epochSecond).coerceIn(0, PAIRING_SECONDS)
+
+fun countdown(end: Instant, now: Instant, atMost: Boolean = false): Countdown {
+    val seconds = secondsUntil(end, now)
+    val start = if (atMost) "Expires in at most " else "Expires in "
+    val minutes = seconds / 60
+    return Countdown(
+        start + "%d:%02d".format(java.util.Locale.ROOT, minutes, seconds % 60),
+        when {
+            minutes == 0L -> "Expires in less than a minute"
+            minutes == 1L -> start + "1 minute"
+            else -> "$start$minutes minutes"
+        },
+        urgent = seconds < 60,
+    )
 }
 
 /**
- * How long is left, in words. The time runs from the moment the invitation was made, which only the inviting
- * phone knows; the other one can only say when it will certainly be over.
+ * How long this pairing can still take, or null when nothing can expire. The time runs from the moment the
+ * invitation was made, by the inviting phone's clock. The other phone shows what that one stated; otherwise it
+ * only knows when it will certainly be over.
  */
-fun timeLeft(view: PairingView, now: Instant): String? {
-    val seconds = Duration.between(now, view.expiresAt ?: return null).seconds
-    if (seconds <= 0) return null
-    val left = if (seconds < 60) "less than a minute left" else "${(seconds + 59) / 60} min left"
-    return if (view.role == PairingRole.Responder && seconds >= 60) "at most $left" else left
+fun countdown(view: PairingView, now: Instant): Countdown? {
+    val end = view.expiresAt?.takeIf { timed(view) && now < it } ?: return null
+    if (view.role == PairingRole.Initiator) return countdown(end, now)
+    if (probablyOver(view, now)) return Countdown("Time probably over", "The time is probably over", urgent = true)
+    return view.statedEnd?.let { countdown(it, now) } ?: countdown(end, now, atMost = true)
 }
 
+/** The stated time is over but this phone's own limit is not. Only the inviting phone knows, so all stays usable. */
+fun probablyOver(view: PairingView, now: Instant): Boolean {
+    val end = view.expiresAt ?: return false
+    val stated = view.statedEnd ?: return false
+    return view.role == PairingRole.Responder && timed(view) && now < end && secondsUntil(stated, now) == 0L
+}
+
+const val PROBABLY_OVER = "The time is probably over, but only the other phone knows for certain. You can still go on here."
+
 /** An unfinished pairing on the chat list. [over] when its time ran out. */
-data class PairingEntry(val title: String, val text: String, val over: Boolean)
+data class PairingEntry(val title: String, val text: String, val over: Boolean, val countdown: Countdown? = null)
 
 /** What the chat list says about [view], or null when there is nothing left to do for it. */
 fun pairingEntry(view: PairingView, now: Instant): PairingEntry? {
@@ -97,17 +132,16 @@ fun pairingEntry(view: PairingView, now: Instant): PairingEntry? {
     val title = if (name != null) "Pairing with $name" else "Pairing"
     if (view.peerConfirmed || view.stage == PairingStage.Cancelled) return null
     if (ranOut(view, now)) return PairingEntry(title, "The time ran out. Tap to start again.", over = true)
-    val left = timeLeft(view, now)?.let { " " + it.replaceFirstChar(Char::uppercase) + "." }.orEmpty()
     val text = when {
-        awaitingApproval(view) -> "Tap to review and approve it.$left"
+        awaitingApproval(view) -> "Tap to review and approve it."
         outstandingInvitation(view) ->
-            "Not finished. The other person scans your invitation, then you scan their response.$left"
+            "Not finished. The other person scans your invitation, then you scan their response."
         !view.awaitingPeer -> return null
         view.role == PairingRole.Responder ->
-            "Open ARQS Chat on their phone to finish: scan your response there and approve it.$left"
+            "Open ARQS Chat on their phone to finish: scan your response there and approve it."
         else -> "Open ARQS Chat on their phone to finish."
     }
-    return PairingEntry(title, text, over = false)
+    return PairingEntry(title, text, over = false, countdown(view, now))
 }
 
 data class RouteOptions(

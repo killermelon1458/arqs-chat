@@ -31,7 +31,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LinkFixEntity::class,
         ReactionEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -243,5 +243,12 @@ val MIGRATION_8_9: Migration = object : Migration(8, 9) {
         db.execSQL("ALTER TABLE `group_delivery` ADD COLUMN `transferId` TEXT")
         db.execSQL("ALTER TABLE `group_delivery` ADD COLUMN `acceptedFrame` INTEGER")
         db.execSQL("ALTER TABLE `group_delivery` ADD COLUMN `paused` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+/** Additive: when a member's read receipt arrived. 0.37.5, the first release, has version 9. */
+val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `group_delivery` ADD COLUMN `readAtMs` INTEGER")
     }
 }

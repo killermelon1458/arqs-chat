@@ -93,7 +93,8 @@ fun unfinishedText(view: PairingView): String =
 @Composable
 internal fun rememberNow(): State<Instant> = produceState(Instant.now()) {
     while (true) {
-        delay(1_000)
+        // On the second, so that a countdown changes evenly and alike on two phones.
+        delay(1_000 - Instant.now().toEpochMilli().mod(1_000L))
         value = Instant.now()
     }
 }
@@ -118,7 +119,7 @@ fun PairingEntryRow(entry: PairingEntry, onOpen: () -> Unit, onDismiss: () -> Un
     ListItem(
         modifier = Modifier.clickable(onClickLabel = "Open pairing", onClick = onOpen).testTag("pairing-entry"),
         leadingContent = { Icon(Icons.Default.PersonAdd, null, Modifier.size(40.dp)) },
-        headlineContent = { Text(entry.title, fontWeight = FontWeight.Bold) },
+        headlineContent = { Timed(entry.countdown) { Text(entry.title, it, fontWeight = FontWeight.Bold) } },
         supportingContent = { Text(entry.text) },
         trailingContent = if (!entry.over) null else {
             { IconButton(onClick = onDismiss, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Dismiss") } }
@@ -167,7 +168,7 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
     view.error?.takeUnless { over }?.let { Text(errorText(it), color = MaterialTheme.colorScheme.error) }
     when (panel(view, state.dismissedReview == view.review && view.review != null, state.responseClosed)) {
         PairingPanel.Invitation -> if (over) RanOut(model, view) else {
-            Heading("Step 1 of 2 · Invitation")
+            TimedHeading("Step 1 of 2 · Invitation", countdown(view, now))
             Artifact(model, view, state, response = false) {
                 Text(
                     "The other person taps Scan invitation and scans this code. Their phone then shows a response: " +
@@ -181,7 +182,7 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
             WideOutlinedButton("Close (keep invitation)") { model.closePairing(view.id) }
             TextButton(onClick = { model.cancelPairing(view.id) }) { Label("Cancel pairing") }
         }
-        PairingPanel.Review -> {
+        PairingPanel.Review -> if (over) RanOut(model, view) else {
             val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
             val incomplete = diagnostics.incompletePairings.firstOrNull { it.fingerprint == view.fingerprint }
             PairingReview(
@@ -195,10 +196,11 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
                     }
                 },
                 replacesIncomplete = incomplete != null,
+                countdown = countdown(view, now), probablyOver = probablyOver(view, now),
             )
         }
         PairingPanel.ResponseQr -> if (over) RanOut(model, view) else {
-            Heading("Step 2 of 2 · Response")
+            TimedHeading("Step 2 of 2 · Response", countdown(view, now))
             Artifact(model, view, state, response = true) {
                 Text(
                     "Now use the other phone: tap Scan response, scan this code and approve." +
@@ -252,13 +254,11 @@ private fun PairingContent(model: AppViewModel, view: PairingView, state: Pairin
 @Composable
 private fun TimeLimit(view: PairingView, now: Instant) {
     val end = view.expiresAt ?: return
-    val left = timeLeft(view, now) ?: return
+    if (probablyOver(view, now)) return Note(PROBABLY_OVER)
+    val known = if (view.role == PairingRole.Initiator) end else view.statedEnd
     Note(
-        if (view.role == PairingRole.Initiator) {
-            "Both scans must be done by " + timeLabel(end, now, ZoneId.systemDefault()) + " ($left)."
-        } else {
-            left.replaceFirstChar(Char::uppercase) + ". The other phone shows the exact time."
-        } + " Once pairing is complete, nothing expires.",
+        (if (known == null) "The other phone shows the exact time."
+        else "Both scans must be done by " + timeLabel(known, now, ZoneId.systemDefault()) + ".") + " Once pairing is complete, nothing expires.",
     )
 }
 
@@ -390,12 +390,15 @@ fun PairingReview(
     onApprove: () -> Unit,
     onDecline: () -> Unit,
     replacesIncomplete: Boolean = false,
+    countdown: Countdown? = null,
+    probablyOver: Boolean = false,
 ) {
     val context = LocalContext.current
     val fingerprint = view.fingerprint
     var explain by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Heading("Review before approving")
+        TimedHeading("Review before approving", countdown)
+        if (probablyOver) Note(PROBABLY_OVER)
         shownName(view.displayHint)?.let { Text("Name (not verified): $it") }
         Text("First received: " + sourceDescription(view.source))
         Text("Full identity fingerprint")
