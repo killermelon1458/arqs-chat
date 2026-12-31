@@ -51,7 +51,7 @@ It shows the alias `arqs-chat` and a SHA-256 fingerprint. Write that fingerprint
 | | Release | Test build |
 | --- | --- | --- |
 | ID | `us.voidpoint.arqs.chat` | `us.voidpoint.arqs.chat.debug` |
-| Name and icon | ARQS Chat, purple | ARQS Chat Test, orange |
+| Name and icon | ARQS Chat, green (`ic_forest`, chosen in `app/build.gradle.kts`) | ARQS Chat Test, orange with "DEV" |
 | Key | the owner's release key | the [development key](build.md#development-signing-key) |
 
 Both can be installed side by side and share nothing. Test builds up to 0.31.0 still had the release ID and the development key. **They have to be uninstalled before a release can be installed.**
