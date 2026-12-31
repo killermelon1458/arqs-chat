@@ -394,16 +394,7 @@ fun GroupDetailsScreen(model: AppViewModel, id: ConversationId) {
             }
             SwitchRow("Mute notifications", view.muted) { model.submit(Command.SetGroupMute(id, it)) }
             if (BuildConfig.GROUP_FILES && view.state == GroupState.Active) {
-                Heading("Automatic downloads")
-                val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
-                val own = diagnostics.chatDownloads[id]
-                Option("Use the settings for all groups", own == null) { model.submit(Command.SetDownloadLimits(id, null)) }
-                Option("Choose for this group", own != null) {
-                    if (own == null) model.submit(Command.SetDownloadLimits(id, diagnostics.groupDownloads))
-                }
-                own?.let { limits ->
-                    DownloadChoices(limits, group = true) { model.submit(Command.SetDownloadLimits(id, it)) }
-                }
+                WideOutlinedButton("Automatic downloads") { model.navigate(Screen.Downloads(id, true)) }
             }
             if (!pending) {
                 val others = view.members.mapNotNull { it.contact.takeIf { _ -> !it.isSelf } }

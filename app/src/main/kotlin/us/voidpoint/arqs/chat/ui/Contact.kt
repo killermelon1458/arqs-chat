@@ -93,14 +93,7 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
     Note("Nickname and picture stay on this device.")
 
     HorizontalDivider()
-    Heading("Automatic downloads")
-    val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
-    val own = diagnostics.chatDownloads[contact.conversation]
-    Option("Use the settings for all chats", own == null) { model.submit(Command.SetDownloadLimits(contact.conversation, null)) }
-    Option("Choose for this chat", own != null) {
-        if (own == null) model.submit(Command.SetDownloadLimits(contact.conversation, diagnostics.downloads))
-    }
-    own?.let { limits -> DownloadChoices(limits) { model.submit(Command.SetDownloadLimits(contact.conversation, it)) } }
+    WideOutlinedButton("Automatic downloads") { model.navigate(Screen.Downloads(contact.conversation, false)) }
     Heading("Connection")
     Text("Status: " + routeDescription(contact.route))
     Text("Server: " + (contact.routeOrigin ?: "none"))

@@ -19,3 +19,16 @@ fun sizeParts(bytes: Long): Pair<String, Boolean> {
     val text = if (number == Math.floor(number)) number.toLong().toString() else "%.2f".format(java.util.Locale.US, number)
     return text to gigabytes
 }
+
+/** Whether [value] is a size, and not "never" or "no limit". */
+fun isSize(value: Long) = value != DownloadLimits.NEVER && value != DownloadLimits.NO_LIMIT
+
+/** For one line: "Wi-Fi 1 GB · Mobile 25 MB". */
+fun limitsText(limits: DownloadLimits): String {
+    fun one(value: Long) = when (value) {
+        DownloadLimits.NEVER -> "never"
+        DownloadLimits.NO_LIMIT -> "no limit"
+        else -> sizeParts(value).let { (amount, gigabytes) -> amount + if (gigabytes) " GB" else " MB" }
+    }
+    return "Wi-Fi ${one(limits.wifi)} · Mobile ${one(limits.mobile)}"
+}

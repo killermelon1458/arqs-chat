@@ -16,6 +16,19 @@ if (voice) androidComponents.onVariants { it.sources.manifests.addStaticManifest
 val svg = providers.gradleProperty("svg").isPresent
 if (svg) androidComponents.onVariants { it.sources.manifests.addStaticManifestFile("src/svg/AndroidManifest.xml") }
 
+/** The license and the notices of the repository, for About. */
+abstract class LegalTexts : DefaultTask() {
+    @get:InputFiles abstract val texts: ConfigurableFileCollection
+    @get:OutputDirectory abstract val folder: DirectoryProperty
+    @TaskAction fun copy() = texts.forEach { it.copyTo(folder.get().file(it.name).asFile, overwrite = true) }
+}
+androidComponents.onVariants { variant ->
+    val legal = tasks.register<LegalTexts>("legalTexts" + variant.name.replaceFirstChar(Char::uppercase)) {
+        texts.from(rootProject.file("LICENSE"), rootProject.file("THIRD-PARTY-NOTICES.txt"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(legal, LegalTexts::folder)
+}
+
 android {
     namespace = "us.voidpoint.arqs.chat"
     compileSdk = 36
@@ -24,8 +37,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Raise both for every APK given out; see AGENTS.md and CHANGELOG.md.
-        versionCode = 53
-        versionName = "0.38.0"
+        versionCode = 54
+        versionName = "0.39.0"
         buildConfigField("String", "COMMIT", "\"$commit\"")
         // Group chats are off unless -Pgroups is given, until their security review passes.
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
