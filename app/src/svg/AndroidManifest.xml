@@ -1,0 +1,12 @@
+<!-- Added to builds that show SVG drawings only (-Psvg). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Reads files that strangers may have made. Android gives an isolated process no permissions,
+             no network and none of the app's files, and it can fail without the app. -->
+        <service
+            android:name="us.voidpoint.arqs.chat.svg.SvgService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":svg" />
+    </application>
+</manifest>

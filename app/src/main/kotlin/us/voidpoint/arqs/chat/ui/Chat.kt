@@ -51,6 +51,7 @@ import java.time.format.FormatStyle
 import java.util.UUID
 import kotlinx.coroutines.launch
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.svg.*
 import us.voidpoint.arqs.chat.ui.logic.*
 
 @Composable
@@ -461,10 +462,15 @@ fun ComposerBar(
     }
 }
 
+/** Only says whether reading it is worth the trouble; what it is, its content decides. */
+private fun mayBeDrawing(attachment: PendingAttachment) = Svg.drawer != null &&
+    attachment.size <= SvgDrawing.MAX_BYTES &&
+    (attachment.mediaType == "image/svg+xml" || attachment.name.endsWith(".svg", ignoreCase = true))
+
 @Composable
 private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Unit) {
     val thumbnail by produceState<ImageBitmap?>(null, attachment.id, attachment.ready) {
-        value = if (!attachment.photo) null else {
+        value = if (!attachment.photo && !mayBeDrawing(attachment)) null else {
             val bytes = attachment.bytes ?: withContext(Dispatchers.IO) { runCatching { attachment.source?.readBytes() }.getOrNull() }
             bytes?.let { decodeImage(it, 256) }
         }

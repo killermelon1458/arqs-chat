@@ -31,9 +31,14 @@ public class ShareSource extends Activity {
         String app = getIntent().getStringExtra("app");
         ArrayList<Uri> files = new ArrayList<>();
         try {
-            files.add(photo("shared photo.jpg"));
-            files.add(random("shared small.bin", 5_000));
-            files.add(random("shared large.bin", getIntent().getIntExtra("mib", 6) << 20));
+            if (getIntent().getBooleanExtra("drawings", false)) {
+                files.add(text("plan.svg", PLAN));
+                files.add(text("harmful.svg", harmful()));
+            } else {
+                files.add(photo("shared photo.jpg"));
+                files.add(random("shared small.bin", 5_000));
+                files.add(random("shared large.bin", getIntent().getIntExtra("mib", 6) << 20));
+            }
         } catch (Exception failure) {
             throw new RuntimeException(failure);
         }
@@ -71,6 +76,28 @@ public class ShareSource extends Activity {
         return address(file);
     }
 
+    private static final String PLAN = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 200'>"
+        + "<path d='M20 20H280V180H20Z M150 20V90 M150 120V180 M20 110H100' fill='none' stroke='#223' stroke-width='4'/>"
+        + "<circle cx='215' cy='100' r='30' fill='orange'/><text x='40' y='70' font-size='14'>Kitchen</text>"
+        + "<text x='200' y='104' font-size='3'>Small print</text></svg>";
+
+    /** Ten references to ten references, and so on. */
+    private static String harmful() {
+        StringBuilder out = new StringBuilder("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><defs><rect id='r0' width='9' height='9'/>");
+        for (int level = 1; level < 10; level++) {
+            out.append("<g id='r").append(level).append("'>");
+            for (int i = 0; i < 10; i++) out.append("<use href='#r").append(level - 1).append("'/>");
+            out.append("</g>");
+        }
+        return out.append("</defs><use href='#r9'/></svg>").toString();
+    }
+
+    private Uri text(String name, String content) throws Exception {
+        File file = new File(getCacheDir(), name);
+        try (FileOutputStream out = new FileOutputStream(file)) { out.write(content.getBytes("UTF-8")); }
+        return address(file);
+    }
+
     private Uri random(String name, int size) throws Exception {
         File file = new File(getCacheDir(), name);
         byte[] bytes = new byte[size];
@@ -87,7 +114,8 @@ public class ShareSource extends Activity {
             return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY);
         }
         @Override public String getType(Uri uri) {
-            return uri.getLastPathSegment().endsWith(".jpg") ? "image/jpeg" : "application/octet-stream";
+            return uri.getLastPathSegment().endsWith(".jpg") ? "image/jpeg"
+                : uri.getLastPathSegment().endsWith(".svg") ? "image/svg+xml" : "application/octet-stream";
         }
         @Override public Cursor query(Uri uri, String[] p, String s, String[] a, String o) {
             MatrixCursor cursor = new MatrixCursor(new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});

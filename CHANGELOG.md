@@ -2,7 +2,11 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.35.2 (2026-12-30)
+## 0.36.0 (2026-12-30)
+
+- **SVG pictures**: a drawing is shown in the chat like a photo, and stays sharp when enlarged. It is sent and saved unchanged. New switch `-Psvg`.
+
+## 0.35.2 (2026-12-30, `b13e6f1`)
 
 - Disconnect also ends a running Fix link for good when the app is closed at that moment.
 - A group file that had to wait for its group could not be downloaded if it was the first file the app ever received.

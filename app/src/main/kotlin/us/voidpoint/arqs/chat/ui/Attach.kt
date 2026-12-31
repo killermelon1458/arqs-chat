@@ -22,6 +22,8 @@ import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.ConversationId
 import us.voidpoint.arqs.chat.contract.FileAllowance
 import us.voidpoint.arqs.chat.files.PhotoCleaner
+import us.voidpoint.arqs.chat.svg.Svg
+import us.voidpoint.arqs.chat.svg.looksLikeSvg
 import us.voidpoint.arqs.chat.ui.logic.*
 
 /** One item in a message box. Without content it is still being read, or it cannot be sent ([error]). */
@@ -84,7 +86,7 @@ internal fun attach(
         for ((uri, item) in items) reading.withLock {
             // Removed by the user meanwhile, here and below.
             if (!model.isAttached(conversation, item.id)) return@withLock
-            val prepared = prepare(context, item.id, uri, photo ?: isPhoto(context, uri)) { name, type ->
+            val prepared = prepare(context, item.id, uri, (photo ?: isPhoto(context, uri)) && !isDrawing(context, uri)) { name, type ->
                 model.fileAllowance(conversation, name, type)
             }
             if (!model.prepared(conversation, item.id, prepared)) prepared?.source?.delete()
@@ -182,6 +184,11 @@ private suspend fun isPhoto(context: Context, uri: Uri): Boolean = withContext(D
         type.startsWith("image/") && type !in WITHOUT_LOCATION ||
             context.contentResolver.openInputStream(uri)!!.use { looksLikeImage(it.readFirst(16)) }
     }.getOrDefault(false)
+}
+
+/** A drawing goes unchanged, also when it was chosen or shared as a photo. */
+private suspend fun isDrawing(context: Context, uri: Uri): Boolean = Svg.drawer != null && withContext(Dispatchers.IO) {
+    runCatching { context.contentResolver.openInputStream(uri)!!.use { looksLikeSvg(it.readFirst(4096)) } }.getOrDefault(false)
 }
 
 private fun InputStream.readFirst(count: Int): ByteArray {

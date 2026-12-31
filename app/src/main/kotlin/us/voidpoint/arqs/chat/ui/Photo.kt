@@ -6,6 +6,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
@@ -32,24 +33,37 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.svg.*
 import us.voidpoint.arqs.chat.ui.logic.*
+
+/** Enough to fill a screen; the viewer draws anew what it enlarges. */
+private const val DRAWING_SIDE = 2048
 
 data class PhotoKey(val conversation: ConversationId, val message: MessageId, val direction: Direction)
 
-/** PNG, JPEG or WebP only. Bounds are checked before decoding, and one frame is decoded. */
+/** A drawing too, in builds that show them. Of a photo the bounds are checked before decoding, and one frame is decoded. */
 suspend fun decodeImage(bytes: ByteArray, maxSide: Int): ImageBitmap? = withContext(Dispatchers.Default) {
+    if (Svg.shows(bytes)) return@withContext Svg.draw(bytes, SvgAsk(minOf(maxSide, DRAWING_SIDE)))?.asImageBitmap()
     if (!looksLikeImage(bytes)) return@withContext null
     runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -72,7 +86,11 @@ fun rememberPhoto(model: AppViewModel, conversation: ConversationId, message: Me
     return photo
 }
 
-class PhotoActions(val onReply: () -> Unit, val onSave: () -> Unit, val onInfo: () -> Unit, val onDelete: () -> Unit)
+class PhotoActions(
+    val onReply: () -> Unit, val onSave: () -> Unit, val onInfo: () -> Unit, val onDelete: () -> Unit,
+    /** Offered for a drawing, which other apps may show better. */
+    val onOpenElsewhere: () -> Unit = {},
+)
 
 /** A full screen window of its own: Back closes it and the chat behind stays where it was. */
 @Composable
@@ -84,8 +102,11 @@ fun PhotoViewer(
     onClose: () -> Unit,
 ) {
     val attachment = message.attachment ?: return
+    var drawing by remember { mutableStateOf<ByteArray?>(null) }
     val full by produceState<ImageBitmap?>(null, messageKey(message)) {
-        value = model.engine.fileBytes(conversation, message.id, message.direction)?.let { decodeImage(it, 4096) }
+        val bytes = model.engine.fileBytes(conversation, message.id, message.direction) ?: return@produceState
+        drawing = bytes.takeIf { Svg.shows(it) }
+        value = decodeImage(bytes, 4096)
     }
     Window(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var shown by rememberSaveable { mutableStateOf(true) }
@@ -94,6 +115,7 @@ fun PhotoViewer(
         ViewerWindow(visible)
         PhotoViewerContent(
             full, attachment.name, attachment.size, visible, { if (!exploring) shown = !shown }, actions, onClose,
+            drawing?.let { bytes -> { part -> Svg.draw(bytes, SvgAsk(0, part))?.asImageBitmap() } },
         )
     }
 }
@@ -156,19 +178,30 @@ fun PhotoViewerContent(
     onTap: () -> Unit,
     actions: PhotoActions,
     onClose: () -> Unit,
+    /** Draws one part of a drawing anew, so that it stays sharp when enlarged. Null for a photo. */
+    sharpen: (suspend (SvgPart) -> ImageBitmap?)? = null,
 ) {
+    val most = if (sharpen == null) 8f else 20f
+    var area by remember { mutableStateOf(IntSize.Zero) }
+    var sharp by remember { mutableStateOf<Pair<Rect, ImageBitmap>?>(null) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val tap by rememberUpdatedState(onTap)
+    if (sharpen != null && photo != null) LaunchedEffect(scale, offset, area, photo) {
+        // Not while fingers are still moving.
+        delay(150)
+        val seen = seenPart(area, photo.width.toFloat() / photo.height, scale, offset) ?: return@LaunchedEffect
+        sharpen(seen.second)?.let { sharp = seen.first to it }
+    }
     val scrim = Color.Black.copy(alpha = 0.65f)
     // The same space whether or not the bars are hidden, so the controls do not jump.
     val insets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
-            Modifier.fillMaxSize().clipToBounds().testTag("photo")
-                .pointerInput(Unit) {
+            Modifier.fillMaxSize().clipToBounds().testTag("photo").onSizeChanged { area = it }
+                .pointerInput(most) {
                     detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 8f)
+                        scale = (scale * zoom).coerceIn(1f, most)
                         val limit = Offset(this.size.width * (scale - 1) / 2f, this.size.height * (scale - 1) / 2f)
                         offset = Offset(
                             (offset.x + pan.x).coerceIn(-limit.x, limit.x),
@@ -196,6 +229,13 @@ fun PhotoViewerContent(
                     scaleY = scale
                     translationX = offset.x
                     translationY = offset.y
+                }.drawWithContent {
+                    drawContent()
+                    val (place, picture) = sharp ?: return@drawWithContent
+                    if (scale > 1f) withTransform({
+                        translate(place.left, place.top)
+                        scale(place.width / picture.width, place.height / picture.height, Offset.Zero)
+                    }) { drawImage(picture) }
                 },
                 contentScale = ContentScale.Fit,
             )
@@ -219,10 +259,32 @@ fun PhotoViewerContent(
         ) {
             Control("Reply", Icons.AutoMirrored.Filled.Reply, actions.onReply)
             Control("Save", Icons.Default.Download, actions.onSave)
+            if (sharpen != null) Control("Open in another app", Icons.AutoMirrored.Filled.OpenInNew, actions.onOpenElsewhere)
             Control("Info", Icons.Default.Info, actions.onInfo)
             Control("Delete from this device", Icons.Default.Delete, actions.onDelete)
         }
     }
+}
+
+/**
+ * What an [area] shows of a picture with this [ratio] that was fitted into it and then enlarged about
+ * its middle: its place in the area before enlarging, and the same part for drawing it anew.
+ */
+internal fun seenPart(area: IntSize, ratio: Float, scale: Float, offset: Offset): Pair<Rect, SvgPart>? {
+    if (scale <= 1f || area.width <= 0 || area.height <= 0) return null
+    val width = minOf(area.width.toFloat(), area.height * ratio)
+    val height = width / ratio
+    val middle = Offset(area.width / 2f, area.height / 2f)
+    val whole = Rect(middle - Offset(width / 2, height / 2), Size(width, height))
+    val corner = middle - (middle + offset) / scale
+    val seen = whole.intersect(Rect(corner, Size(area.width / scale, area.height / scale)))
+    if (seen.width <= 0 || seen.height <= 0) return null
+    return seen to SvgPart(
+        (seen.left - whole.left) / width, (seen.top - whole.top) / height,
+        (seen.right - whole.left) / width, (seen.bottom - whole.top) / height,
+        (seen.width * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
+        (seen.height * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
+    )
 }
 
 @Composable

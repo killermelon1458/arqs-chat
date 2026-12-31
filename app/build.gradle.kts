@@ -13,6 +13,8 @@ val commit = runCatching {
 
 val voice = providers.gradleProperty("voice").isPresent
 if (voice) androidComponents.onVariants { it.sources.manifests.addStaticManifestFile("src/voice/AndroidManifest.xml") }
+val svg = providers.gradleProperty("svg").isPresent
+if (svg) androidComponents.onVariants { it.sources.manifests.addStaticManifestFile("src/svg/AndroidManifest.xml") }
 
 android {
     namespace = "us.voidpoint.arqs.chat"
@@ -22,8 +24,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Raise both for every APK given out; see AGENTS.md and CHANGELOG.md.
-        versionCode = 42
-        versionName = "0.35.2"
+        versionCode = 43
+        versionName = "0.36.0"
         buildConfigField("String", "COMMIT", "\"$commit\"")
         // Group chats are off unless -Pgroups is given, until their security review passes.
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
@@ -36,8 +38,10 @@ android {
         )
         // Voice messages are off unless -Pvoice is given; only then the app asks for the microphone.
         buildConfigField("boolean", "VOICE", voice.toString())
+        // SVG drawings are ordinary files unless -Psvg is given.
+        buildConfigField("boolean", "SVG", svg.toString())
         // Read by scripts/release-check.py, which says what an APK contains.
-        manifestPlaceholders["features"] = listOf("groups", "reactions", "voice", "groupFiles")
+        manifestPlaceholders["features"] = listOf("groups", "reactions", "voice", "groupFiles", "svg")
             .filter { providers.gradleProperty(it).isPresent }.joinToString(" ").ifEmpty { "none" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -65,6 +69,8 @@ android {
         compose = true
         buildConfig = true
     }
+    // Drawings that the tests on the computer and on a device share.
+    for (tests in listOf("test", "androidTest")) sourceSets.getByName(tests).kotlin.directories.add("src/svgSamples/kotlin")
     testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -89,6 +95,8 @@ dependencies {
     // Every emoji this phone can draw, offline.
     implementation("androidx.emoji2:emoji2-emojipicker:1.6.0")
     implementation("androidx.emoji2:emoji2:1.6.0")
+    // Draws SVG files on Android's own canvas, in a process without any access; see svg/SvgService.kt.
+    implementation("com.caverock:androidsvg-aar:1.4")
     // QR display and scanning (ZXing only, no Google Play services).
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 

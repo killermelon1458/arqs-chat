@@ -107,6 +107,7 @@ internal class ChatFiles(
                 onSave = { save(message) },
                 onInfo = { onInfo(message) },
                 onDelete = { onDelete(message) },
+                onOpenElsewhere = { open(message) {} },
             )
             if (canPlay(message)) VideoViewer(model, id, message, actions) { viewing.value = null }
             else PhotoViewer(model, id, message, actions) { viewing.value = null }
