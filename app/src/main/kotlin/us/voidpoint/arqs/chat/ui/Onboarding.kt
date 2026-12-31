@@ -1,22 +1,26 @@
 package us.voidpoint.arqs.chat.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.InstantDelivery
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.ui.logic.PictureDraft
 import us.voidpoint.arqs.chat.ui.logic.errorText
 import us.voidpoint.arqs.chat.ui.logic.httpsOrigin
 import us.voidpoint.arqs.chat.ui.logic.nameProblem
@@ -27,9 +31,7 @@ const val DEFAULT_SERVER = "https://arqs.voidpoint.us"
 fun OnboardingScreen(model: AppViewModel, installation: Installation) {
     var name by rememberSaveable { mutableStateOf(installation.displayName.orEmpty()) }
     var server by rememberSaveable { mutableStateOf(installation.serverOrigin ?: DEFAULT_SERVER) }
-    var picture by remember { mutableStateOf<Pair<AvatarInput, Bitmap>?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val pick = rememberPicturePicker({ input, preview -> picture = input to preview }, { model.message = it })
     val origin = httpsOrigin(server)
     var instant by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current.applicationContext
@@ -49,7 +51,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
                 val started = model.engine.submit(Command.Initialize(trimmed))
                 if (started is Admission.Rejected) model.report(started.error)
                 else {
-                    picture?.let { model.engine.submit(Command.SetOwnAvatar(it.first)) }
+                    model.pictures.saveChosen(context)
                     InstantDelivery.set(context, instant)
                 }
             } finally {
@@ -58,7 +60,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         }
     }
 
-    Column(
+    WithPictureEditor(model, PictureDraft.SETUP, name.trim()) { pick -> Column(
         Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -76,12 +78,17 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
             name, { name = it }, Modifier.fillMaxWidth(), label = { Label("Your name (required)") }, singleLine = true,
             supportingText = { Text("Your contacts see it. You can change it later.") },
         )
-        picture?.let { (_, preview) ->
-            val bitmap = remember(preview) { preview.asImageBitmap() }
-            Image(bitmap, "Your chosen picture", Modifier.size(96.dp), contentScale = ContentScale.Crop)
+        model.pictures.chosen?.let { chosen ->
+            val shown by produceState<ImageBitmap?>(null, chosen) {
+                value = withContext(Dispatchers.Default) {
+                    PictureFiles(context).open(chosen.file)?.let { PictureFiles.cut(it, chosen.part) }?.asImageBitmap()
+                }
+            }
+            shown?.let { Image(it, "Your chosen picture", Modifier.size(96.dp).clip(CircleShape)) }
+            WideOutlinedButton("Adjust picture") { model.pictures.adjustChosen() }
         }
-        WideOutlinedButton("Choose a picture (optional)", onClick = pick)
-        Note("Your contacts can see this picture. Photo details such as location are removed before it is sent.")
+        WideOutlinedButton(if (model.pictures.chosen == null) "Choose a picture (optional)" else "Choose another picture", onClick = pick)
+        Note(PICTURE_NOTE)
         Heading("Server")
         Text(
             "A server passes your messages on and keeps them until the other phone fetches them. It cannot read them. You " +
@@ -104,7 +111,7 @@ fun OnboardingScreen(model: AppViewModel, installation: Installation) {
         }
         WideButton("Confirm setup", enabled = !busy && nameProblem(name) == null && origin != null, onClick = ::setUp)
         nameProblem(name)?.let { Note(it) }
-    }
+    } }
 }
 
 internal fun serverHint(origin: String?) = when (origin) {

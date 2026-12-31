@@ -211,14 +211,15 @@ private fun Held(model: AppViewModel, held: HeldContact) = InfoRow(
 @Composable
 private fun ProfilePage(model: AppViewModel) {
     val installation by model.engine.installation.collectAsStateWithLifecycle()
+    WithPictureEditor(model, PictureDraft.OWN, installation.displayName.orEmpty()) { pick -> Profile(model, installation, pick) }
+}
+
+@Composable
+private fun Profile(model: AppViewModel, installation: Installation, pick: () -> Unit) {
     val context = LocalContext.current
     val saved = installation.displayName.orEmpty()
     var name by rememberSaveable(saved) { mutableStateOf(saved) }
     var share by rememberSaveable { mutableStateOf(false) }
-    val pick = rememberPicturePicker(
-        { input, _ -> model.submit(Command.SetOwnAvatar(input)) { model.message = "Picture saved." } },
-        { model.message = it },
-    )
     SettingsPage("Profile", rememberLeave(model, name.trim() != saved) { name = saved }) {
         BigAvatar(installation.avatar, saved)
         Tiles("Name", "Your name is shared with contacts.") {
@@ -231,11 +232,14 @@ private fun ProfilePage(model: AppViewModel) {
                 }
             }
         }
-        Tiles("Picture", "Your contacts can see this picture. Photo details such as location are removed before it is sent.") {
+        Tiles("Picture", PICTURE_NOTE) {
             if (installation.avatarAwaitingConsent) row {
                 ActionRow("Share picture with contacts", "This picture has not been shared yet.", icon = Icons.Outlined.Share) { share = true }
             }
-            row { ActionRow("Choose picture", icon = Icons.Outlined.PhotoCamera, onClick = pick) }
+            installation.avatar?.let { ref ->
+                row { ActionRow("Adjust picture", icon = Icons.Outlined.Crop) { model.pictures.adjust(context, ref, PictureDraft.OWN) } }
+            }
+            row { ActionRow(if (installation.avatar == null) "Choose picture" else "Choose another picture", icon = Icons.Outlined.PhotoCamera, onClick = pick) }
             if (installation.avatar != null) row {
                 ActionRow("Remove picture", icon = Icons.Outlined.HideImage) { model.submit(Command.SetOwnAvatar(null)) }
             }
@@ -257,6 +261,8 @@ private fun ProfilePage(model: AppViewModel) {
         )
     }
 }
+
+const val PICTURE_NOTE = "Your contacts get only the part in the circle. Photo details such as location are removed before it is sent."
 
 @Composable
 fun BigAvatar(ref: AvatarRef?, name: String) {

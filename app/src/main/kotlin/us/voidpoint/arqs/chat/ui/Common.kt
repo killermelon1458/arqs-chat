@@ -41,9 +41,6 @@ import us.voidpoint.arqs.chat.contract.AvatarRef
 import android.net.Uri
 import android.os.PersistableBundle
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -52,7 +49,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -65,13 +61,9 @@ import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import us.voidpoint.arqs.chat.contract.AvatarInput
 import us.voidpoint.arqs.chat.ui.logic.LoadCache
 import us.voidpoint.arqs.chat.ui.logic.initials
-
-const val MAX_AVATAR_BYTES = 8_388_608
 
 /** Scaffold with a back arrow. The title is a heading for screen readers. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -300,14 +292,12 @@ fun previewBitmap(bytes: ByteArray, maxSide: Int = 512): Bitmap? {
     val bitmap = BitmapFactory.decodeByteArray(
         bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
     ) ?: return null
-    return upright(bitmap, bytes)
+    return upright(bitmap, runCatching { ExifInterface(ByteArrayInputStream(bytes)) }.getOrNull())
 }
 
 /** Android 8 has only BitmapFactory, so the camera's rotation is applied here. */
-private fun upright(bitmap: Bitmap, bytes: ByteArray): Bitmap {
-    val orientation = runCatching {
-        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
-    }.getOrDefault(1)
+internal fun upright(bitmap: Bitmap, exif: ExifInterface?): Bitmap {
+    val orientation = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) ?: 1
     val matrix = Matrix()
     when (orientation) {
         2 -> matrix.postScale(-1f, 1f)
@@ -320,29 +310,4 @@ private fun upright(bitmap: Bitmap, bytes: ByteArray): Bitmap {
         else -> return bitmap
     }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-}
-
-/** Opens the system photo picker and returns a bounded, decodable image. Nothing is sent anywhere. */
-@Composable
-fun rememberPicturePicker(onPicked: (AvatarInput, Bitmap) -> Unit, onProblem: (String) -> Unit): () -> Unit {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBounded(MAX_AVATAR_BYTES) } }
-            }
-            val data = bytes.getOrNull()
-            val preview = data?.takeIf { it.isNotEmpty() }
-                ?.let { withContext(Dispatchers.Default) { previewBitmap(it) } }
-            when {
-                bytes.isFailure -> onProblem("That picture could not be read.")
-                data == null -> onProblem("That picture is larger than 8 MB.")
-                preview == null -> onProblem("That picture format is not supported.")
-                else -> onPicked(AvatarInput(data), preview)
-            }
-        }
-    }
-    return { launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 }

@@ -385,6 +385,14 @@ class RoomChatEngine(
         }
     }
 
+    override suspend fun avatarSource(ref: AvatarRef): AvatarSource? = withContext(io) {
+        try {
+            runtime.pictures.source(ref.value)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // Observation
 
     override fun contact(id: ContactId): Flow<Load<ContactView>> = observe(
@@ -741,7 +749,7 @@ class RoomChatEngine(
                 group { runtime.groupChats.messages.setMuted(it, command.conversation.value.toString(), command.muted) }
             is Command.SetOwnName -> runtime.lifecycle.setOwnName(command.name).also { if (it is Admission.Accepted) kick() }
             is Command.SetOwnAvatar ->
-                runtime.pictures.setOwn(command.avatar).also { if (it is Admission.Accepted) kick() }
+                runtime.pictures.setOwn(command.avatar, command.adjusted).also { if (it is Admission.Accepted) kick() }
             Command.ShareAvatar -> runtime.pictures.shareOwn().also { if (it is Admission.Accepted) kick() }
             is Command.SetContactAvatar ->
                 runtime.pictures.setContact(command.contact.value.toString(), command.avatar)

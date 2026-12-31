@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -41,14 +42,17 @@ fun ContactScreen(model: AppViewModel, id: ContactId) {
     val contact = (load as? Load.Data)?.value ?: return SettingsPage("Contact", model::back) {
         if (load is Load.Loading) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text("This contact is no longer available.")
     }
+    WithPictureEditor(model, id.value.toString(), contact.label) { pick -> ContactPage(model, contact, pick) }
+}
+
+@Composable
+private fun ContactPage(model: AppViewModel, contact: ContactView, pick: () -> Unit) {
+    val id = contact.id
+    val context = LocalContext.current
     var ask by remember { mutableStateOf<Ask?>(null) }
     val saved = contact.nickname.orEmpty()
     var nickname by rememberSaveable(saved) { mutableStateOf(saved) }
     var refused by remember { mutableStateOf<String?>(null) }
-    val pick = rememberPicturePicker(
-        { input, _ -> model.submit(Command.SetContactAvatar(contact.id, input)) { model.message = "Picture saved." } },
-        { model.message = it },
-    )
     fun saveNickname(value: String?) = model.submitHandling(Command.SetNickname(id, value)) { refused = errorText(it) }
     SettingsPage("Contact", rememberLeave(model, nickname.trim() != saved) { nickname = saved }) {
         BigAvatar(contact.avatar, contact.label)
@@ -75,10 +79,12 @@ fun ContactScreen(model: AppViewModel, id: ContactId) {
             if (contact.nickname != null) row {
                 ActionRow("Clear nickname", icon = Icons.AutoMirrored.Outlined.Backspace) { saveNickname(null) }
             }
-            row {
-                ActionRow(if (contact.avatar == null) "Set local picture" else "Change local picture", icon = Icons.Outlined.PhotoCamera, onClick = pick)
+            val own = contact.avatar.takeIf { contact.ownChoice }
+            if (own != null) row {
+                ActionRow("Adjust picture", icon = Icons.Outlined.Crop) { model.pictures.adjust(context, own, id.value.toString()) }
             }
-            if (contact.avatar != null) row {
+            row { ActionRow(if (own == null) "Set local picture" else "Change local picture", icon = Icons.Outlined.PhotoCamera, onClick = pick) }
+            if (own != null) row {
                 ActionRow("Clear picture", icon = Icons.Outlined.HideImage) { model.submit(Command.SetContactAvatar(id, null)) }
             }
         }

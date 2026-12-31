@@ -28,7 +28,8 @@ sealed interface Command<T> {
     data object ConnectAgain : Command<OperationId>
     data object ConfirmReset : Command<OperationId>
     data class SetOwnName(val name: String) : Command<Unit>
-    data class SetOwnAvatar(val avatar: AvatarInput?) : Command<Unit>
+    /** Choosing a picture is the consent to share it. [adjusted]: another part of the present one, which leaves that as it is. */
+    data class SetOwnAvatar(val avatar: AvatarInput?, val adjusted: Boolean = false) : Command<Unit>
     /** The one-time confirmation that the current own picture may be sent to contacts. */
     data object ShareAvatar : Command<Unit>
     data class UpdatePreferences(val preferences: Preferences) : Command<Unit>

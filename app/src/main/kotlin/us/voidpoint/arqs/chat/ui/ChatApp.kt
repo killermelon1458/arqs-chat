@@ -22,6 +22,7 @@ fun ChatApp(model: AppViewModel) {
     val installation by model.engine.installation.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val playback = remember(context) { Playback.of(context) }
+    LaunchedEffect(model) { model.pictures.tidy(context) }
     SideEffect {
         playback.showNames = preferences.notificationPreviews
         model.onDeleted = {

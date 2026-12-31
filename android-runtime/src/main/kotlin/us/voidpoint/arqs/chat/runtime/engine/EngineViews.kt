@@ -98,6 +98,7 @@ internal class EngineViews(
                 routeOrigin = server?.origin,
                 blocked = contact.blocked,
                 muted = contact.muted,
+                ownChoice = contact.avatarRef != null,
             ),
         )
     }

@@ -57,6 +57,9 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         attachments[id] = attachments[id].orEmpty() + item
     }
 
+    /** The picture being chosen or adjusted. */
+    val pictures = PictureDesk(engine, saved, viewModelScope) { message = it }
+
     fun isAttached(id: ConversationId, item: UUID) = attachments[id].orEmpty().any { it.id == item }
 
     /** Puts [result] in the place of [item], or takes the item away for null. False when the user already did. */

@@ -1046,7 +1046,7 @@ class ChatRuntime(private val deps: RuntimeDependencies) {
         val frame = avatarFrame?.takeIf { it.first == own.avatarRevision }?.second ?: run {
             val content = when (val ref = own.avatarRef) {
                 null -> ByteArray(0) // removed: tell contacts to drop it
-                else -> pictures.file(ref)?.readBytes()?.let { prepareSharedAvatar(it, SHARED_AVATAR_MAX_BYTES) }
+                else -> pictures.file(ref)?.readBytes()?.let { prepareSharedAvatar(it, SHARED_AVATAR_MAX_BYTES, square = true) }
             } ?: return 0
             FileFrame.encodeAvatar(AvatarFrame(own.avatarRevision, content))
                 .also { avatarFrame = own.avatarRevision to it }
