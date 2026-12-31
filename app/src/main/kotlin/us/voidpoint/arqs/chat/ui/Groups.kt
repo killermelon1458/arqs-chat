@@ -9,6 +9,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ExitToApp
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.GroupAdd
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
@@ -34,7 +41,7 @@ import us.voidpoint.arqs.chat.ui.logic.*
 val LocalMemberNames = compositionLocalOf<Map<String, String>> { emptyMap() }
 
 @Composable
-private fun groupView(model: AppViewModel, id: ConversationId): GroupView? {
+internal fun groupView(model: AppViewModel, id: ConversationId): GroupView? {
     val groups by model.engine.groups.collectAsStateWithLifecycle()
     return groups.find { it.conversation == id }
 }
@@ -70,7 +77,6 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
     LaunchedEffect(screen.id) { TransferService.clearEnded(context.applicationContext, screen.id.value.toString()) }
     var delete by remember { mutableStateOf<Message?>(null) }
     var resending by remember { mutableStateOf<Message?>(null) }
-    var menu by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     val selectedText = remember { mutableStateOf<MessageId?>(null) }
@@ -108,7 +114,7 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                 colors = barColors(),
                 title = {
                     Row(
-                        Modifier.fillMaxWidth().clickable(onClickLabel = "Group details") {
+                        Modifier.fillMaxWidth().clickable(onClickLabel = "Open the group page") {
                             model.navigate(Screen.GroupDetails(screen.id))
                         }.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -119,17 +125,7 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
                     }
                 },
                 navigationIcon = { BackButton(model::back) },
-                actions = {
-                    IconButton(onClick = { menu = true }, Modifier.size(48.dp)) {
-                        Icon(Icons.Default.MoreVert, "Chat options")
-                    }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem({ Label("Group details") }, {
-                            menu = false
-                            model.navigate(Screen.GroupDetails(screen.id))
-                        })
-                    }
-                },
+                actions = { SettingsButton("Group settings") { model.navigate(Screen.GroupSettings(screen.id)) } },
             )
         },
         bottomBar = {
@@ -319,122 +315,135 @@ private fun GroupChat(model: AppViewModel, screen: Screen.Group, view: GroupView
     }
 }
 
-private enum class GroupAsk { Decline, Cancel, Leave, History, Delete }
+internal enum class GroupAsk { Decline, Cancel, Leave, History, Delete }
 
-/** The setup of a pending group, and the details of one that has a chat. */
+/** The name and the people of a group, and its setup while that is pending. What applies to the chat is in the group settings. */
 @Composable
 fun GroupDetailsScreen(model: AppViewModel, id: ConversationId) {
     val view = groupView(model, id)
+        ?: return SettingsPage("Group", model::back) { Text("This group is not on this device.") }
     val conversations by model.engine.conversations.collectAsStateWithLifecycle()
-    Page(if (view != null && !hasChat(view.state)) "Group" else "Group details", model::back) { modifier ->
-        if (view == null) {
-            Text("This group is not on this device.", modifier.padding(20.dp))
-            return@Page
-        }
-        var ask by remember { mutableStateOf<GroupAsk?>(null) }
-        var name by remember(view.localName) { mutableStateOf(view.localName ?: view.title) }
-        val pending = view.state == GroupState.Invited || view.state == GroupState.Waiting
-        Column(
-            modifier.verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ConnectionNotice(model)
-            Heading(view.title)
+    var ask by remember { mutableStateOf<GroupAsk?>(null) }
+    val saved = view.localName ?: view.title
+    var name by rememberSaveable(saved) { mutableStateOf(saved) }
+    val pending = view.state == GroupState.Invited || view.state == GroupState.Waiting
+    SettingsPage(
+        "Group", rememberLeave(model, name.trim() != saved) { name = saved },
+        // Without a chat this page is the first one, so its settings open from here.
+        { if (!hasChat(view.state)) SettingsButton("Group settings") { model.navigate(Screen.GroupSettings(id)) } },
+    ) {
+        ConnectionNotice(model)
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(view.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             groupStateText(view)?.let { Text(it) }
             if (view.state == GroupState.Invited) {
                 val creator = view.members.find { it.isCreator }?.label.orEmpty()
                 Text("$creator invites you. Everyone listed must accept before anyone can write.")
             }
-            view.expiresAt?.takeIf { pending }?.let {
-                Note("The invitation expires ${timeLabel(it, java.time.Instant.now())}.")
+            view.expiresAt?.takeIf { pending }?.let { Note("The invitation expires ${timeLabel(it, java.time.Instant.now())}.") }
+        }
+        Tiles("${view.members.size} people") {
+            view.members.forEach { member -> row { Member(model, view, member, pending) } }
+        }
+        if (view.state == GroupState.Invited) Tiles(
+            note = if (view.canAccept) null else "Accept becomes available once you are paired with everyone listed.",
+        ) {
+            row {
+                ContentRow {
+                    WideButton("Accept", enabled = view.canAccept) { model.submit(Command.AcceptGroup(id)) }
+                    WideOutlinedButton("Decline") { ask = GroupAsk.Decline }
+                }
             }
-
-            Heading("${view.members.size} people")
-            view.members.forEach { member ->
-                Column(
-                    Modifier.fillMaxWidth().let { row ->
-                        val contact = member.contact
-                        if (contact == null) row
-                        else row.clickable(onClickLabel = "Contact details") { model.navigate(Screen.Contact(contact)) }
-                    }.padding(vertical = 4.dp),
-                ) {
-                    Text(
-                        member.label + (if (member.isSelf) " (you)" else "") +
-                            (if (member.isCreator) " · creator" else ""),
-                    )
-                    member.invitedName?.let { Note("The creator calls them “$it”. Not confirmed.") }
-                    Note(memberStatus(view, member))
-                    if (member.contact == null && !member.isSelf) Note("Fingerprint: ${member.fingerprint}")
-                    if (pending && member.requirement == GroupRequirement.NotPaired && !member.isSelf) {
-                        TextButton(onClick = { model.navigate(Screen.NewChat) }) { Label("Pair with them") }
+        }
+        val sending = view.members.any { it.sending }
+        if (view.state == GroupState.Waiting || sending) Tiles {
+            if (sending) row { ActionRow("Send again", icon = Icons.Outlined.Refresh) { model.submit(Command.RetryGroup(id)) } }
+            if (view.state == GroupState.Waiting) row {
+                ActionRow("Cancel this group", icon = Icons.Outlined.Close) { ask = GroupAsk.Cancel }
+            }
+        }
+        Tiles("Only on this device") {
+            row {
+                ContentRow {
+                    SettingsField("Name on this device", name, groupNameProblem(name)) { name = it }
+                    WideOutlinedButton(
+                        "Save name", enabled = name.isNotBlank() && name.trim() != view.title && groupNameProblem(name) == null,
+                    ) { model.submit(Command.RenameGroup(id, name.trim())) }
+                }
+            }
+            if (view.localName != null) row {
+                ActionRow("Use the original name", icon = Icons.AutoMirrored.Outlined.Undo) { model.submit(Command.RenameGroup(id, null)) }
+            }
+        }
+        if (!pending) {
+            val others = view.members.mapNotNull { it.contact.takeIf { _ -> !it.isSelf } }
+            Tiles {
+                row {
+                    ActionRow("New group with these people", icon = Icons.Outlined.GroupAdd, enabled = others.isNotEmpty()) {
+                        model.navigate(Screen.NewGroup(others.filter { c -> conversations.any { it.contact == c } }))
                     }
                 }
             }
-
-            if (view.state == GroupState.Invited) {
-                if (!view.canAccept) Note("Accept becomes available once you are paired with everyone listed.")
-                WideButton("Accept", enabled = view.canAccept) { model.submit(Command.AcceptGroup(id)) }
-                WideOutlinedButton("Decline") { ask = GroupAsk.Decline }
-            }
-            if (view.state == GroupState.Waiting) WideOutlinedButton("Cancel this group") { ask = GroupAsk.Cancel }
-            if (view.members.any { it.sending }) WideOutlinedButton("Send again") { model.submit(Command.RetryGroup(id)) }
-
-            HorizontalDivider()
-            OutlinedTextField(
-                name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Label("Name on this device") }, isError = groupNameProblem(name) != null,
-                supportingText = groupNameProblem(name)?.let { problem -> { Text(problem) } },
-            )
-            WideOutlinedButton(
-                "Save name",
-                enabled = name.isNotBlank() && name.trim() != view.title && groupNameProblem(name) == null,
-            ) { model.submit(Command.RenameGroup(id, name.trim())) }
-            if (view.localName != null) {
-                TextButton(onClick = { model.submit(Command.RenameGroup(id, null)) }) { Label("Use the original name") }
-            }
-            SwitchRow("Mute notifications", view.muted) { model.submit(Command.SetGroupMute(id, it)) }
-            if (BuildConfig.GROUP_FILES && view.state == GroupState.Active) {
-                WideOutlinedButton("Automatic downloads") { model.navigate(Screen.Downloads(id, true)) }
-            }
-            if (!pending) {
-                val others = view.members.mapNotNull { it.contact.takeIf { _ -> !it.isSelf } }
-                WideOutlinedButton("New group with these people", enabled = others.isNotEmpty()) {
-                    model.navigate(Screen.NewGroup(others.filter { c -> conversations.any { it.contact == c } }))
-                }
-            }
-            if (view.state == GroupState.Active) WideOutlinedButton("Leave group") { ask = GroupAsk.Leave }
-            if (hasChat(view.state)) WideOutlinedButton("Delete local history") { ask = GroupAsk.History }
-            if (isOver(view.state)) WideOutlinedButton("Delete group") { ask = GroupAsk.Delete }
         }
-        val dismiss = { ask = null }
-        when (ask) {
-            null -> Unit
-            GroupAsk.Decline -> Confirm(
-                "Decline?", "The group is not created for anyone. The others are told you declined.",
-                "Decline", { model.submit(Command.DeclineGroup(id)) }, dismiss,
-            )
-            GroupAsk.Cancel -> Confirm(
-                "Cancel this group?", "The setup ends for everyone who receives the notice.",
-                "Cancel group", { model.submit(Command.CancelGroup(id)) }, dismiss, dismiss = "Keep",
-            )
-            GroupAsk.Leave -> Confirm(
-                "Leave this group?",
-                "You stop receiving it and cannot rejoin. The others carry on and see that you left. " +
-                    "Your history stays on this device.",
-                "Leave", { model.submit(Command.LeaveGroup(id)) }, dismiss,
-            )
-            GroupAsk.History -> Confirm(
-                "Delete local history?",
-                "This deletes only your copy on this device. You stay " +
-                    (if (view.state == GroupState.Active) "in the group." else "out of the group."),
-                "Delete", { model.submit(Command.ConfirmDelete(id, null)) }, dismiss,
-            )
-            GroupAsk.Delete -> Confirm(
-                "Delete this group?",
-                "It leaves your chat list and its history is deleted from this device. Nobody is told.",
-                "Delete", { model.submit(Command.DeleteGroup(id)) { model.home() } }, dismiss,
-            )
+        if (view.state == GroupState.Active || isOver(view.state) && !hasChat(view.state)) {
+            Spacer(Modifier.height(12.dp))
+            Tiles {
+                if (view.state == GroupState.Active) row {
+                    ActionRow("Leave group", icon = Icons.AutoMirrored.Outlined.ExitToApp, destroys = true) { ask = GroupAsk.Leave }
+                } else row { DeleteGroup { ask = GroupAsk.Delete } }
+            }
         }
+    }
+    GroupQuestion(model, view, ask) { ask = null }
+}
+
+@Composable
+private fun Member(model: AppViewModel, view: GroupView, member: GroupMemberView, pending: Boolean) {
+    val name = member.label + (if (member.isSelf) " (you)" else "") + (if (member.isCreator) " · creator" else "")
+    val contact = member.contact
+    val invited = member.invitedName?.let { "The creator calls them “$it”. Not confirmed." }
+    val leading: @Composable () -> Unit = { Initials(member.label) }
+    if (contact != null) return NavRow(name, invited, memberStatus(view, member), leading = leading, opens = "Open the contact") {
+        model.navigate(Screen.Contact(contact))
+    }
+    val pair = pending && member.requirement == GroupRequirement.NotPaired && !member.isSelf
+    InfoRow(
+        name, invited, memberStatus(view, member), if (member.isSelf) null else "Fingerprint: ${member.fingerprint}", leading = leading,
+        action = if (!pair) null else { { TextButton({ model.navigate(Screen.NewChat) }) { Label("Pair with them") } } },
+    )
+}
+
+/** Asks before what cannot be taken back, for the group page and the group settings. */
+@Composable
+internal fun GroupQuestion(model: AppViewModel, view: GroupView, ask: GroupAsk?, dismiss: () -> Unit) {
+    val id = view.conversation
+    when (ask) {
+        null -> Unit
+        GroupAsk.Decline -> Confirm(
+            "Decline?", "The group is not created for anyone. The others are told you declined.",
+            "Decline", { model.submit(Command.DeclineGroup(id)) }, dismiss,
+        )
+        GroupAsk.Cancel -> Confirm(
+            "Cancel this group?", "The setup ends for everyone who receives the notice.",
+            "Cancel group", { model.submit(Command.CancelGroup(id)) }, dismiss, dismiss = "Keep",
+        )
+        GroupAsk.Leave -> Confirm(
+            "Leave this group?",
+            "You stop receiving it and cannot rejoin. The others carry on and see that you left. " +
+                "Your history stays on this device.",
+            "Leave", { model.submit(Command.LeaveGroup(id)) }, dismiss,
+        )
+        GroupAsk.History -> Confirm(
+            "Delete local history?",
+            "This deletes only your copy on this device. You stay " +
+                (if (view.state == GroupState.Active) "in the group." else "out of the group."),
+            "Delete", { model.submit(Command.ConfirmDelete(id, null)) }, dismiss,
+        )
+        GroupAsk.Delete -> Confirm(
+            "Delete this group?",
+            "It leaves your chat list and its history is deleted from this device. Nobody is told.",
+            "Delete", { model.submit(Command.DeleteGroup(id)) { model.home() } }, dismiss,
+        )
     }
 }
 

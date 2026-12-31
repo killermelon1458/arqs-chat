@@ -63,6 +63,23 @@ fun routeContext(trust: Trust, route: Route): String? = when {
     else -> "Disconnected"
 }
 
+/** The page where what stops a chat can be solved. */
+fun solve(help: RouteHelp, contact: ContactId): Screen = when (help) {
+    RouteHelp.FixLink -> Screen.FixLink(contact)
+    RouteHelp.ReviewTrust -> Screen.ChatConnection(contact)
+    RouteHelp.Unblock, RouteHelp.None -> Screen.Contact(contact)
+}
+
+fun trustText(trust: Trust) = when (trust) {
+    Trust.Unverified -> "Not verified"
+    Trust.Verified -> "Verified by you"
+    Trust.ReplacementRequired -> "Identity change needs review"
+    Trust.Revoked -> "Revoked"
+}
+
+/** A new pairing is needed without trust, and unblocking comes first. */
+fun canFixLink(contact: ContactView) = contact.trust == Trust.Verified && !contact.blocked
+
 fun routeDescription(route: Route) = when (route) {
     Route.Missing -> "No link"
     Route.Pending -> "Link pending, not confirmed"

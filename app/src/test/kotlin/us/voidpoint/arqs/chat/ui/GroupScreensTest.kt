@@ -65,6 +65,7 @@ class GroupScreensTest {
             when (val current = model.screen) {
                 is Screen.Group -> GroupScreen(model, current)
                 is Screen.GroupDetails -> GroupDetailsScreen(model, current.id)
+                is Screen.GroupSettings -> GroupSettingsScreen(model, current.id)
                 is Screen.NewGroup -> NewGroupScreen(model, current.preselected)
                 else -> ConversationsScreen(model)
             }
@@ -223,7 +224,7 @@ class GroupScreensTest {
         val model = show(engine, Screen.Group(id))
         compose.onNodeWithText("You left this group. It is read-only.").assertExists()
         compose.onNodeWithContentDescription("Send").assertDoesNotExist()
-        compose.onNodeWithText("Trip").performClick()
+        compose.onNodeWithContentDescription("Group settings").performClick()
         compose.onNodeWithText("Delete group").performScrollTo().performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.waitForIdle()

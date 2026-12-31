@@ -48,6 +48,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -103,6 +104,12 @@ fun barColors() = MaterialTheme.colorScheme.surfaceContainerHigh.let { TopAppBar
 @Composable
 fun BackButton(onBack: () -> Unit) {
     IconButton(onClick = onBack, Modifier.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+}
+
+/** In the bar of a chat. A gear, as it opens a page and not a menu. */
+@Composable
+fun SettingsButton(description: String, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.size(48.dp)) { Icon(Icons.Default.Settings, description) }
 }
 
 @Composable
@@ -214,7 +221,14 @@ fun Initials(name: String, size: Int = 40) {
         Modifier.size(size.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
             .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
-    ) { Text(initials(name), color = MaterialTheme.colorScheme.onSecondaryContainer) }
+    ) {
+        // As large as the circle, not as the text around it, so that it is never cut off.
+        val letters = with(LocalDensity.current) { (size * .4f).dp.toSp() }
+        Text(
+            initials(name), color = MaterialTheme.colorScheme.onSecondaryContainer,
+            style = LocalTextStyle.current.copy(fontSize = letters, lineHeight = letters * 1.2f),
+        )
+    }
 }
 
 @Composable

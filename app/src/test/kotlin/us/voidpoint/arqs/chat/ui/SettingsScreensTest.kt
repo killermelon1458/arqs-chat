@@ -14,6 +14,7 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -42,7 +43,26 @@ class SettingsScreensTest {
     )
     private val look = MutableStateFlow(Preferences(Appearance.Dark, DEFAULT_THEME, true, true))
     private val state = MutableStateFlow(Diagnostics(EnrollmentStatus.Active, null, null))
+    private val sam = ContactId(UUID(1, 1))
+    private val chat = ConversationId(UUID(1, 2))
+    private val trip = ConversationId(UUID(1, 3))
+    private val person = MutableStateFlow(
+        ContactView(sam, chat, "Samuel", "Sam", AvatarRef("sam"), print, Trust.Verified, Route.Active, "https://arqs.voidpoint.us", false, false),
+    )
+    private val teams = MutableStateFlow(listOf(group(GroupState.Active)))
+
+    private fun member(name: String, contact: ContactId?, self: Boolean = false, requirement: GroupRequirement = GroupRequirement.Ready, sending: Boolean = false) =
+        GroupMemberView(name.first().lowercase().repeat(64), contact, name, null, self, name == "Sam", GroupAnswer.Accepted, requirement, sending)
+
+    private fun group(
+        state: GroupState, localName: String? = null, canAccept: Boolean = false,
+        members: List<GroupMemberView> = listOf(member("Me", null, true), member("Sam", sam), member("Kim", ContactId(UUID(1, 4)))),
+    ) = GroupView(trip, localName ?: "Trip", localName, state, false, members, null, canAccept, false, 0, canSend = true, updatedAt = at)
+
     private val engine = object : ChatEngine by ScenarioEngine() {
+        override val groups = teams
+        override fun contact(id: ContactId) =
+            person.map { if (id == it.id) Load.Data(it) else Load.Failed(ChatError(ErrorCode.Invalid, false, NextAction.None)) }
         override val installation = setup
         override val preferences = look
         override val diagnostics = state
@@ -50,7 +70,7 @@ class SettingsScreensTest {
         override suspend fun <T> submit(command: Command<T>): Admission<T> {
             commands += command
             if (command is Command.UpdatePreferences) look.value = command.preferences
-            return Admission.Accepted(Unit) as Admission<T>
+            return Admission.Accepted(if (command is Command.ConfirmRemove) OperationId(UUID(0, 1)) else Unit) as Admission<T>
         }
     }
     private val model = AppViewModel(engine)
@@ -72,6 +92,13 @@ class SettingsScreensTest {
         Screen.Settings -> SettingsScreen(model)
         is Screen.SettingsOf -> SettingsSection(model, screen.section)
         is Screen.Downloads -> DownloadsScreen(model, screen)
+        is Screen.Chat -> ChatScreen(model, screen)
+        is Screen.Contact -> ContactScreen(model, screen.id)
+        is Screen.ChatSettings -> ChatSettingsScreen(model, screen.contact)
+        is Screen.ChatConnection -> ChatConnectionScreen(model, screen.contact)
+        is Screen.Group -> GroupScreen(model, screen)
+        is Screen.GroupDetails -> GroupDetailsScreen(model, screen.id)
+        is Screen.GroupSettings -> GroupSettingsScreen(model, screen.id)
         else -> Text("elsewhere")
     }
 
@@ -214,6 +241,124 @@ class SettingsScreensTest {
         tap("Reset to default"); assertEquals(Command.SetLimits(null, null), last())
     }
 
+    private fun at(screen: Screen) { compose.waitForIdle(); assertEquals(screen, model.screen) }
+    private fun back() = compose.onNodeWithContentDescription("Back").performClick()
+
+    @Test fun theChatOpensItsSettingsAndTheContact() {
+        val here = Screen.Chat(chat, sam)
+        show(here)
+        compose.onNodeWithContentDescription("Chat settings").assertHeightIsAtLeast(48.dp).performClick(); at(Screen.ChatSettings(sam))
+        back(); at(here)
+        compose.onNodeWithText("Sam").performClick(); at(Screen.Contact(sam))
+        back(); at(here)
+        // Every way out of a chat that cannot be written to leads to where it is solved.
+        for ((contact, button, screen) in listOf(
+            Triple(person.value.copy(blocked = true), "Unblock", Screen.Contact(sam)),
+            Triple(person.value.copy(route = Route.Missing), "Fix link", Screen.FixLink(sam)),
+            Triple(person.value.copy(trust = Trust.Revoked), "Details", Screen.ChatConnection(sam)),
+        )) {
+            person.value = contact
+            compose.waitForIdle()
+            compose.onNodeWithText(button).performClick(); at(screen)
+            compose.runOnUiThread { model.back() }; at(here)
+        }
+    }
+
+    @Test fun chatSettings() {
+        show(Screen.ChatSettings(sam))
+        see("Verified by you"); see("Linked"); see("Same as all chats")
+        compose.onNodeWithText("Fix link").assertDoesNotExist()
+        tap("Mute notifications"); assertEquals(Command.SetMute(sam, true), last())
+        tap("Delete local history")
+        assertEquals(1, commands.size)
+        compose.onNodeWithText("Delete").performClick(); assertEquals(Command.ConfirmDelete(chat, null), last())
+        tap("Automatic downloads"); at(Screen.Downloads(chat, false)); back()
+        tap("Sam"); at(Screen.Contact(sam)); back()
+        compose.onNode(hasText("Linked") and hasClickAction()).performScrollTo().performClick(); at(Screen.ChatConnection(sam)); back()
+        state.value = state.value.copy(chatDownloads = mapOf(chat to DownloadLimits(0, DownloadLimits.NO_LIMIT)))
+        see("Wi-Fi never · Mobile no limit")
+        person.value = person.value.copy(route = Route.Unavailable)
+        compose.onAllNodes(hasClickAction() and hasText("Fix link")).assertCountEquals(1)
+        tap("Fix link"); at(Screen.FixLink(sam))
+    }
+
+    @Test fun connection() {
+        show(Screen.ChatConnection(sam))
+        see("Status: Linked"); see("Server: https://arqs.voidpoint.us")
+        tap("Disconnect"); compose.onAllNodesWithText("Disconnect").onLast().performClick(); assertEquals(Command.Disconnect(sam), last())
+        person.value = person.value.copy(route = Route.CleanupPending)
+        tap("Retry server cleanup"); assertEquals(Command.RetryCleanup(sam), last())
+        compose.onNodeWithText("Disconnect").assertDoesNotExist()
+        tap("Fix link"); at(Screen.FixLink(sam)); compose.runOnUiThread { model.back() }
+        person.value = person.value.copy(trust = Trust.Revoked)
+        see("pair with them again with New contact")
+        compose.onNodeWithText("Fix link").assertDoesNotExist()
+    }
+
+    @Test fun contact() {
+        show(Screen.Contact(sam))
+        see("Name they share: Samuel"); see("Trust: Verified by you"); see(print)
+        tap("Copy fingerprint"); assertEquals(print, copied())
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("Sammy")
+        back(); compose.onNodeWithText("Keep editing").performClick()
+        tap("Save nickname"); assertEquals(Command.SetNickname(sam, "Sammy"), last())
+        tap("Clear nickname"); assertEquals(Command.SetNickname(sam, null), last())
+        tap("Clear picture"); assertEquals(Command.SetContactAvatar(sam, null), last())
+        compose.onNodeWithText("Change local picture").assertHasClickAction()
+        tap("Block"); compose.onNodeWithText("You will also leave: Trip.", substring = true).assertExists()
+        compose.onAllNodesWithText("Block").onLast().performClick(); assertEquals(Command.SetBlocked(sam, true), last())
+        person.value = person.value.copy(blocked = true)
+        tap("Unblock"); assertEquals(Command.SetBlocked(sam, false), last())
+        tap("Remove contact"); tap2("Also delete local history"); compose.onNodeWithText("Remove and delete history").performClick()
+        assertEquals(Command.ConfirmRemove(sam, true), last()); at(Screen.Conversations)
+    }
+
+    /** In a dialog, where nothing scrolls. */
+    private fun tap2(text: String) = compose.onNode(hasText(text) and hasClickAction()).performClick()
+
+    @Test fun groupPageAndSettings() {
+        show(Screen.Group(trip))
+        compose.onNodeWithContentDescription("Group settings").performClick(); at(Screen.GroupSettings(trip))
+        see("3 people")
+        tap("Mute notifications"); assertEquals(Command.SetGroupMute(trip, true), last())
+        if (BuildConfig.GROUP_FILES) { see("Same as all groups"); tap("Automatic downloads"); at(Screen.Downloads(trip, true)); back() }
+        tap("Delete local history"); compose.onNodeWithText("Delete").performClick(); assertEquals(Command.ConfirmDelete(trip, null), last())
+        compose.onNodeWithText("Delete group").assertDoesNotExist()
+        tap("Trip"); at(Screen.GroupDetails(trip))
+        compose.onNodeWithContentDescription("Group settings").assertDoesNotExist()
+        tap("Sam · creator"); at(Screen.Contact(sam)); back()
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("Hike")
+        tap("Save name"); assertEquals(Command.RenameGroup(trip, "Hike"), last())
+        teams.value = listOf(group(GroupState.Active, localName = "Hike"))
+        tap("Use the original name"); assertEquals(Command.RenameGroup(trip, null), last())
+        tap("New group with these people"); compose.waitForIdle(); assertTrue(model.screen is Screen.NewGroup); compose.runOnUiThread { model.back() }
+        tap("Leave group"); compose.onNodeWithText("Leave").performClick(); assertEquals(Command.LeaveGroup(trip), last())
+        teams.value = listOf(group(GroupState.Left))
+        compose.onNodeWithText("Leave group").assertDoesNotExist()
+        back(); tap("Delete group"); compose.onNodeWithText("Delete").performClick(); assertEquals(Command.DeleteGroup(trip), last())
+        at(Screen.Conversations)
+    }
+
+    @Test fun aGroupBeingSetUp() {
+        val people = listOf(
+            member("Me", null, true), member("Sam", sam, sending = true), member("Kim", null, requirement = GroupRequirement.NotPaired),
+        )
+        teams.value = listOf(group(GroupState.Waiting, members = people))
+        show(Screen.Group(trip))
+        tap("Send again"); assertEquals(Command.RetryGroup(trip), last())
+        tap("Cancel this group"); compose.onNodeWithText("Cancel group").performClick(); assertEquals(Command.CancelGroup(trip), last())
+        see("Fingerprint: " + "k".repeat(64)); tap("Pair with them"); at(Screen.NewChat); compose.runOnUiThread { model.back() }
+        compose.onNodeWithContentDescription("Group settings").performClick()
+        tap("Mute notifications"); assertEquals(Command.SetGroupMute(trip, true), last())
+        back()
+        teams.value = listOf(group(GroupState.Invited, canAccept = true))
+        tap("Accept"); assertEquals(Command.AcceptGroup(trip), last())
+        tap("Decline"); compose.onAllNodesWithText("Decline").onLast().performClick(); assertEquals(Command.DeclineGroup(trip), last())
+        teams.value = listOf(group(GroupState.Expired))
+        see("Invitation expired")
+        tap("Delete group"); compose.onNodeWithText("Delete").performClick(); assertEquals(Command.DeleteGroup(trip), last())
+    }
+
     @Test fun diagnosticsKeepsEverything() {
         val problem = DeliveryProblem("Sending", "no answer", at)
         state.value = state.value.copy(
@@ -245,7 +390,8 @@ class SettingsScreensTest {
     @Test fun placesSurviveAndUnknownOnesDoNotCrash() {
         val id = ConversationId(UUID(0, 9))
         val screens = Section.entries.map(Screen::SettingsOf) +
-            listOf(Screen.Settings, Screen.Downloads(null, true), Screen.Downloads(null, false), Screen.Downloads(id, true), Screen.Downloads(id, false))
+            listOf(Screen.Settings, Screen.Downloads(null, true), Screen.Downloads(null, false), Screen.Downloads(id, true), Screen.Downloads(id, false),
+                Screen.ChatSettings(sam), Screen.ChatConnection(sam), Screen.GroupSettings(trip))
         for (screen in screens) assertEquals(screen, decode(encode(screen)))
         assertEquals(Screen.Settings, decode("settings/SomethingLater"))
         assertNull(decode("downloads"))
@@ -259,7 +405,10 @@ class SettingsScreensTest {
     @Test fun everyPageFitsAndCanBeDrawn() {
         val folder = System.getenv("ARQS_PICTURES")?.let { File(it).apply { mkdirs() } }
         show()
-        for (dark in listOf(true, false)) for (large in listOf(1f, 2f)) for (screen in listOf(Screen.Settings, Screen.Downloads(null, false)) + Section.entries.map(Screen::SettingsOf)) {
+        for (dark in listOf(true, false)) for (large in listOf(1f, 2f)) for (screen in listOf(
+            Screen.Settings, Screen.Downloads(null, false), Screen.Downloads(chat, false), Screen.ChatSettings(sam), Screen.ChatConnection(sam),
+            Screen.Contact(sam), Screen.GroupDetails(trip), Screen.GroupSettings(trip), Screen.Chat(chat, sam), Screen.Group(trip),
+        ) + Section.entries.map(Screen::SettingsOf)) {
             compose.runOnUiThread {
                 look.value = look.value.copy(appearance = if (dark) Appearance.Dark else Appearance.Light)
                 font = large
@@ -273,7 +422,7 @@ class SettingsScreensTest {
                 File(folder, "${if (dark) "dark" else "light"}-$large-${encode(screen).replace('/', '-')}.png").outputStream()
                     .use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
-            compose.onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp(durationMillis = 50) }
+            if (screen !is Screen.Chat && screen !is Screen.Group) compose.onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp(durationMillis = 50) }
             compose.waitForIdle()
         }
     }

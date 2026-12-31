@@ -76,7 +76,6 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<Message?>(null) }
     var resending by remember { mutableStateOf<Message?>(null) }
-    var menu by remember { mutableStateOf(false) }
     // The message whose menu is open and where its bubble was.
     var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
@@ -117,7 +116,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 colors = barColors(),
                 title = {
                     Row(
-                        Modifier.fillMaxWidth().clickable(onClickLabel = "Contact details") {
+                        Modifier.fillMaxWidth().clickable(onClickLabel = "Open the contact") {
                             model.navigate(Screen.Contact(screen.contact))
                         }.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -128,15 +127,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     }
                 },
                 navigationIcon = { BackButton(model::back) },
-                actions = {
-                    IconButton(onClick = { menu = true }, Modifier.size(48.dp)) { Icon(Icons.Default.MoreVert, "Chat options") }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem({ Label("Contact details") }, {
-                            menu = false
-                            model.navigate(Screen.Contact(screen.contact))
-                        })
-                    }
-                },
+                actions = { SettingsButton("Chat settings") { model.navigate(Screen.ChatSettings(screen.contact)) } },
             )
         },
         bottomBar = {
@@ -144,11 +135,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 gate.reason?.let { reason ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(reason, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                        val fix = gate.help == RouteHelp.FixLink
-                        TextButton(onClick = {
-                            model.navigate(if (fix) Screen.FixLink(screen.contact) else Screen.Contact(screen.contact))
-                        }) {
-                            Label(if (fix) "Fix link" else if (gate.help == RouteHelp.Unblock) "Unblock" else "Details")
+                        TextButton(onClick = { model.navigate(solve(gate.help, screen.contact)) }) {
+                            Label(if (gate.help == RouteHelp.FixLink) "Fix link" else if (gate.help == RouteHelp.Unblock) "Unblock" else "Details")
                         }
                     }
                 }
@@ -205,7 +193,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     highlighted = highlighted == message.order.toString(),
                                     sendAllowed = gate.live,
                                     onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
-                                    onRepair = { model.navigate(if (gate.help == RouteHelp.FixLink) Screen.FixLink(screen.contact) else Screen.Contact(screen.contact)) },
+                                    onRepair = { model.navigate(solve(gate.help, screen.contact)) },
                                     onJump = { jumpTo = it.value.toString() },
                                     onMenu = { held = key to it },
                                     onRemoveReaction = {
