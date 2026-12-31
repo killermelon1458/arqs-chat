@@ -10,7 +10,7 @@ Ordinary photos show by themselves. Work that takes long or much storage happens
 |---|---|
 | JPEG | 210 megapixels and 100 MB |
 | JPEG, progressive | the same, if unpacking it takes at most 320 MB |
-| HEIC | 210 megapixels and 100 MB, from Android 9 |
+| HEIC | 210 megapixels and 100 MB, from Android 9, and above 24 megapixels only with enough free memory on the phone (four bytes for each pixel and 400 MB) |
 | PNG, WebP, GIF | 100 megapixels and 100 MB; interlaced PNG 80 MB unpacked |
 | DNG | the picture that the camera stored inside, up to 32 MB |
 

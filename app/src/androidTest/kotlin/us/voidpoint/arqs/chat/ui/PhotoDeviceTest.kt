@@ -70,6 +70,20 @@ class PhotoDeviceTest {
     }
 
     /** For the files in the cache folder "lab", which may be private: only sizes and times are told. */
+    /** Given a very large HEIC in the lab. */
+    @Test fun aLargeHeicStaysAFileWhileThePhoneHasLittleMemory() {
+        val file = File(instrumentation.targetContext.cacheDir, "lab").listFiles().orEmpty().firstOrNull { "cam150" in it.name }
+        org.junit.Assume.assumeTrue(file != null && android.os.Build.VERSION.SDK_INT >= 28)
+        val real = PhotoFile.freeMemory
+        try {
+            PhotoFile.freeMemory = { 900_000_000 }
+            PhotoFile.of(file!!)!!.use { org.junit.Assert.assertNull(it.whole(1024)) }
+            PhotoFile.freeMemory = real
+            say("free by its own account: ${real() / 1_000_000} MB")
+            PhotoFile.of(file)!!.use { org.junit.Assert.assertNotNull(it.whole(1024)) }
+        } finally { PhotoFile.freeMemory = real }
+    }
+
     @Test fun filesOfTheLab() {
         for (file in File(instrumentation.targetContext.cacheDir, "lab").listFiles().orEmpty().sorted()) {
             val kept = File(folder, "kept-${file.name}")

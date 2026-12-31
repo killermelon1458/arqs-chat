@@ -58,6 +58,7 @@ class PhotoFile private constructor(
     private var parts: BitmapRegionDecoder? = null
 
     override fun whole(longest: Int): Bitmap? {
+        if (!enough()) return null
         var sample = 1
         while (maxOf(stored.width, stored.height) / sample > longest) sample *= 2
         val bitmap = (if (inStrips) strips(sample) else null) ?: decode(sample) ?: return null
@@ -65,6 +66,7 @@ class PhotoFile private constructor(
     }
 
     override fun part(part: Part, width: Int, height: Int, going: () -> Boolean): Bitmap? {
+        if (!enough()) return null
         val decoder = parts ?: open()?.also { parts = it } ?: return null
         val place = part.stored(orientation)
         val rect = Rect(
@@ -84,6 +86,12 @@ class PhotoFile private constructor(
         parts?.recycle()
         parts = null
     }
+
+    /**
+     * A large HEIC takes four bytes for each pixel while any of it is decoded, outside of the app's own memory. With
+     * little left, Android would end apps to get it.
+     */
+    private fun enough() = !inStrips || freeMemory() >= stored.width.toLong() * stored.height * 4 + SPARE_MEMORY
 
     private fun options(sample: Int) = BitmapFactory.Options().apply { inSampleSize = sample }
 
@@ -124,6 +132,16 @@ class PhotoFile private constructor(
         /** Read at no less than this part of what the screen can show. */
         internal const val ENOUGH = 0.8f
         private const val STRIP = 2048
+        private const val SPARE_MEMORY = 400L * 1024 * 1024
+
+        /** What the phone could give at once. Replaced in tests. */
+        internal var freeMemory: () -> Long = {
+            runCatching {
+                File("/proc/meminfo").useLines { lines ->
+                    lines.first { it.startsWith("MemAvailable:") }.filter(Char::isDigit).toLong() * 1024
+                }
+            }.getOrDefault(Long.MAX_VALUE)
+        }
 
         /** The most that is shown by itself. On the slowest phone tried, a preview of that takes three seconds, once. */
         const val MOST_PIXELS = 210_000_000L
