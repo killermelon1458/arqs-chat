@@ -18,6 +18,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import us.voidpoint.arqs.chat.files.PhotoCleaner
 import us.voidpoint.arqs.chat.ui.PairingScannerActivity
 import us.voidpoint.arqs.chat.ui.logic.PairingCodeReader
 import us.voidpoint.arqs.chat.ui.logic.pairingCodes
@@ -677,6 +678,28 @@ class GroupDeviceTest {
                 val source = engine.avatarSource(await("own picture") { engine.installation.value.avatar })!!
                 report("part=${source.part} whole=${source.picture.size}")
                 delay(15_000)
+            }
+            // A real photo that the host put into cache/lab, cleaned as the app cleans it, to the one peer named.
+            "photoSend" -> {
+                val contact = await("contact") { contacts()[peers.single()] }
+                val name = arguments.getString("file")!!
+                val cleaned = File(context.cacheDir, "photo-to-send")
+                val started = System.currentTimeMillis()
+                us.voidpoint.arqs.chat.ui.PhotoFile.source(File(context.cacheDir, "lab/$name")) { source ->
+                    cleaned.outputStream().buffered().use { PhotoCleaner.clean(source)!!.writeTo(it) }
+                }
+                report("cleaned in ${System.currentTimeMillis() - started} ms, size=${cleaned.length()} sha256=${sha256(cleaned)}")
+                val id = engine.sendFile(
+                    SendFile(
+                        UUID.randomUUID(), contact.conversation, name, arguments.getString("type") ?: "image/jpeg", ByteArray(0),
+                        source = cleaned, mobileData = true,
+                    ),
+                ).ok()
+                cleaned.delete()
+                await("sent", arguments.getString("limit")?.toInt() ?: 900) {
+                    history(contact.conversation).single { it.id == id }.attachment?.transfer?.takeIf { it.phase == TransferPhase.Done }
+                }
+                report("sent in ${(System.currentTimeMillis() - started) / 1000} s")
             }
             "state" -> report(state())
             // Removes only what the test made: the named group and the named peers.

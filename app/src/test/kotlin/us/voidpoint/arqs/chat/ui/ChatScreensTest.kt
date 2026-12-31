@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.Icons
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.LocalUriHandler
@@ -251,6 +253,54 @@ class ChatScreensTest {
         }
         compose.onNodeWithText("Delete from this device").assertExists()
         shot("menu-light")
+    }
+
+    @Test fun aVeryLargePictureIsPreparedStoppedAndFreedBelowItsMessage() {
+        val told = mutableListOf<String>()
+        val offer = LargeState.Offered(45_680, 28_406, 49_000_000)
+        var state by mutableStateOf<LargeState>(offer)
+        val nebula = message("nebula.jpg", false, Attachment("nebula.jpg", "image/jpeg", 1_297_636_842, true))
+        fun slot() = LargeSlot(state, { told += "view" }, { told += "cancel" }, { told += "free" })
+        show(true) { MessageBubble(nebula, false, true, {}, {}, {}, {}, large = slot()) }
+        fun menu() = messageActions(nebula, true, {}, {}, {}, {}, {}, {}, {}, large = slot()).map { it.label }
+
+        compose.onNodeWithText("45,680 × 28,406 pixels. Viewing it takes about 46.7 MB of storage.").assertExists()
+        compose.onNodeWithText("View picture").performClick()
+        assertTrue("View picture" in menu())
+        shot("large-offered")
+
+        state = LargeState.Waiting(offer)
+        compose.onNodeWithText("Waiting for another picture").assertExists()
+        state = LargeState.Preparing(offer, .43f)
+        compose.onNodeWithText("Preparing the picture, 43%").assertExists()
+        compose.onNodeWithText("View picture").assertDoesNotExist()
+        compose.onNodeWithText("Cancel").performClick()
+        assertTrue("Stop preparing the picture" in menu())
+        shot("large-preparing")
+
+        state = LargeState.Ready(34_000_000)
+        compose.onNodeWithText("Free up 32.4 MB").performClick()
+        assertTrue("Free up 32.4 MB" in menu())
+        assertEquals(listOf("view", "cancel", "free"), told)
+    }
+
+    @Test fun enlargingAVeryLargePictureShowsSomethingBeforeItIsSharp() {
+        val order = mutableListOf<String>()
+        val picture = picture(400, 300).asImageBitmap()
+        show(false) {
+            PhotoViewerContent(
+                picture, "nebula.jpg", 100, true, {}, PhotoActions({}, {}, {}, {}), {},
+                { order += "sharp"; picture }, androidx.compose.ui.unit.IntSize(45_680, 28_406),
+                large = Triple("Free up 32.4 MB", Icons.Default.Info) { order += "free" }, first = { order += "first"; picture },
+            )
+        }
+        compose.onNodeWithText("Free up 32.4 MB").assertExists()
+        assertTrue(order.isEmpty())
+        compose.onNodeWithTag("photo").performTouchInput { doubleClick() }
+        repeat(3) { compose.waitForIdle(); compose.mainClock.advanceTimeBy(500) }
+        assertEquals(listOf("first", "sharp"), order.take(2))
+        compose.onNodeWithText("Free up 32.4 MB").performClick()
+        assertEquals("free", order.last())
     }
 
     @Test fun aPhotoWhoseLocationCannotBeRemovedWaitsForAnAnswer() {

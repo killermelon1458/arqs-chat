@@ -478,4 +478,12 @@ class SettingsScreensTest {
     @Test @Config(qualifiers = "w800dp-h1280dp-hdpi") fun onATabletUpright() = everyPage("tablet", listOf(DEFAULT_THEME), listOf(1f))
     @Test @Config(qualifiers = "w1280dp-h800dp-land-hdpi") fun onATabletOnItsSide() = everyPage("side", listOf(DEFAULT_THEME), listOf(1f, 2f))
     @Test fun inEveryTheme() = everyPage("phone", themeChoices().map { it.second }, listOf(1f))
+
+    @Test fun preparedPicturesAreFreedInOneTap() {
+        var bytes by androidx.compose.runtime.mutableStateOf(1_300_000_000L)
+        compose.setContent { androidx.compose.material3.MaterialTheme { PreparedPictures(bytes) { bytes = 0 } } }
+        compose.onNodeWithText("Free up 1.2 GB").performClick()
+        compose.onNodeWithText("None").assertExists()
+        compose.onNodeWithText("Free up 1.2 GB").assertDoesNotExist()
+    }
 }
