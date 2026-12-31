@@ -66,8 +66,9 @@ fun UpdateNotice(state: UpdateState, onUpdate: (Release) -> Unit, onNotNow: () -
             Text("ARQS Chat ${release.version} is available: ${kindsText(state.kinds)}.")
             if (UpdateKind.Major in state.kinds) Text(MAJOR_TEXT)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { onUpdate(release) }) { Label("Update") }
-                TextButton(onClick = onNotNow) { Label("Not now") }
+                val colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onTertiaryContainer)
+                TextButton({ onUpdate(release) }, colors = colors) { Label("Update") }
+                TextButton(onNotNow, colors = colors) { Label("Not now") }
             }
         }
     }

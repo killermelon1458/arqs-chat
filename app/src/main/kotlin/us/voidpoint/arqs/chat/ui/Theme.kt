@@ -122,12 +122,6 @@ fun colors(palette: Palette, dark: Boolean): ColorScheme {
     }
 }
 
-class ReadColors(val badge: Color, val mark: Color)
-
-/** The read badge is fixed, so that no theme can make it look like plain marks. */
-fun readColors(dark: Boolean) =
-    if (dark) ReadColors(Color(0xFF33B5FF), Color(0xFF00131F)) else ReadColors(Color(0xFF0057D9), Color.White)
-
 /** The last look, for the moments before the app's data is open. */
 class LastLook(context: Context) {
     private val saved = context.applicationContext.getSharedPreferences("arqs-chat-look", Context.MODE_PRIVATE)

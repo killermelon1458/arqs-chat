@@ -4,6 +4,10 @@ import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -18,6 +22,7 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -26,7 +31,7 @@ import us.voidpoint.arqs.chat.ui.logic.Screen
 
 /**
  * Takes pictures of the screens with made-up content, for a person to look at. Only with `-e look Plum,Forest`;
- * they are in the app's files folder, under "look". It never touches the app's own data.
+ * they are in the app's files folder, under "look". It touches none of the app's data but the colors of the next start.
  */
 class LookDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -52,6 +57,19 @@ class LookDeviceTest {
     private fun member(name: String, self: Boolean = false) = GroupMemberView(
         print(name), if (self) null else contact(name).id, name, null, self, self, GroupAnswer.Accepted, GroupRequirement.Ready, false,
     )
+
+    @Test fun theReadBadgeIsClearInThePhonesOwnColors() {
+        assumeTrue(phoneHasColors)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun contrast(a: Color, b: Color) = (maxOf(a.luminance(), b.luminance()) + .05f) / (minOf(a.luminance(), b.luminance()) + .05f)
+        for (scheme in listOf(dynamicDarkColorScheme(context), dynamicLightColorScheme(context))) {
+            val grounds = listOf(scheme.primaryContainer, scheme.tertiaryContainer, scheme.background).map { contrast(scheme.primary, it) }
+            val marks = contrast(scheme.onPrimary, scheme.primary)
+            println("read badge on own, highlight, chat: $grounds, marks: $marks")
+            assertTrue("$grounds", grounds.all { it >= 3 })
+            assertTrue("$marks", marks >= 4.5f)
+        }
+    }
 
     @Test fun pictures() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -119,6 +137,7 @@ class LookDeviceTest {
             compose.onNodeWithContentDescription("New contact or group").performClick(); shot("2plus")
             compose.onNodeWithContentDescription("Close menu").performClick()
             open(Screen.Chat(sam.conversation, sam.id)); shot("3chat")
+            compose.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasText("Yes, I'll bring the map.")); shot("3top")
             open(Screen.Group(trip)); shot("4group")
             open(Screen.Pairing(session)); shot("5pairing")
             open(Screen.NewChat); shot("6new")

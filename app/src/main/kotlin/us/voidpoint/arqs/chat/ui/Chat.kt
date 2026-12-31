@@ -21,7 +21,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -362,10 +361,9 @@ fun DeliveryIcon(delivery: Delivery, described: Boolean = true) {
     }
     val description = delivery.label.takeIf { described }
     if (delivery.mark == DeliveryMark.Read) {
-        // A filled badge, so that read differs from delivered by shape as well as by color.
-        val colors = readColors(MaterialTheme.colorScheme.surface.luminance() < .5f)
-        Box(Modifier.background(colors.badge, CircleShape).padding(horizontal = 4.dp, vertical = 1.dp)) {
-            Icon(icon, description, Modifier.size(20.dp), tint = colors.mark)
+        // Only read has a filled badge. That is what tells it from delivered, so nothing else may have one.
+        Box(Modifier.background(MaterialTheme.colorScheme.primary, CircleShape).padding(horizontal = 4.dp, vertical = 1.dp)) {
+            Icon(icon, description, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary)
         }
         return
     }

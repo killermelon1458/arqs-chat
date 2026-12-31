@@ -5,6 +5,8 @@ import android.content.res.Configuration
 import android.view.ContextThemeWrapper
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -60,7 +62,6 @@ class ThemeTest {
                 need("on tertiary", onTertiary, tertiary)
                 need("on error", onError, error)
                 need("on error container", onErrorContainer, errorContainer)
-                need("button on highlight", primary, tertiaryContainer, 4f)
                 need("on inverse", inverseOnSurface, inverseSurface)
                 need("button on inverse", inversePrimary, inverseSurface)
             }
@@ -68,7 +69,7 @@ class ThemeTest {
         assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
     }
 
-    @Test fun controlsAndTheReadBadgeAreClear() {
+    @Test fun controlsAreClear() {
         val wrong = mutableListOf<String>()
         each { name, scheme, dark ->
             fun need(what: String, on: Color, ground: Color) {
@@ -76,11 +77,27 @@ class ThemeTest {
                 if (found < 3) wrong += "$name: $what %.2f".format(found)
             }
             for ((where, ground) in scheme.grounds() - "own" - "selection") need("outline on $where", scheme.outline, ground)
-            val read = readColors(dark)
-            need("read badge on own", read.badge, scheme.primaryContainer)
-            need("read badge on highlight", read.badge, scheme.tertiaryContainer)
-            need("mark in the read badge", read.mark, read.badge)
         }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+    }
+
+    /**
+     * Also with the phone's own colors, here made from Android 12's tones. From Android 14 on, this computer has only
+     * placeholders for them; LookDeviceTest looks at a real phone's.
+     */
+    @Test @Config(sdk = [31]) fun theReadBadgeIsClear() {
+        val wrong = mutableListOf<String>()
+        fun check(name: String, scheme: ColorScheme) {
+            val grounds = mapOf(
+                "own" to scheme.primaryContainer, "highlight" to scheme.tertiaryContainer, "chat" to scheme.background, "surface" to scheme.surface,
+            )
+            for ((where, ground) in grounds) contrast(scheme.primary, ground).let { if (it < 3) wrong += "$name: badge on $where %.2f".format(it) }
+            contrast(scheme.onPrimary, scheme.primary).let { if (it < 4.5f) wrong += "$name: marks in the badge %.2f".format(it) }
+        }
+        each { name, scheme, _ -> check(name, scheme) }
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        check("phone dark", dynamicDarkColorScheme(context))
+        check("phone light", dynamicLightColorScheme(context))
         assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
     }
 
