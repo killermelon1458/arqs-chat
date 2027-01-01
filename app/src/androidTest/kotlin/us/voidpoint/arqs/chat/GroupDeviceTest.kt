@@ -163,6 +163,44 @@ class GroupDeviceTest {
         }
     }
 
+    /** What the threads that are running are doing, by our own innermost frames: a sample every 50 ms. */
+    private fun profile(into: File): () -> Unit {
+        val within = HashMap<String, Int>()
+        val seen = HashMap<String, Int>(); var on = true; var rounds = 0
+        val cpu = java.util.TreeMap<String, Long>()
+        val thread = kotlin.concurrent.thread(name = "profile") {
+            while (on) {
+                rounds++
+                for ((t, stack) in Thread.getAllStackTraces()) {
+                    if (t.state != Thread.State.RUNNABLE || t.name == "profile" || stack.isEmpty()) continue
+                    val top = stack.first().let { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+                    if (top in setOf("MessageQueue.nativePollOnce", "Linux.poll", "SocketInputStream.socketRead0", "NativeCrypto.SSL_read", "Linux.recvfrom")) continue
+                    val own = stack.filter { it.className.startsWith("us.voidpoint") || it.className.startsWith("org.tacr") }.take(5)
+                        .joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                    val key = "${t.name.takeWhile { c -> !c.isDigit() }} | $top | $own"
+                    seen[key] = (seen[key] ?: 0) + 1
+                    // And everything of ours that it was inside of.
+                    stack.filter { it.className.startsWith("us.voidpoint") }.map { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                        .toSet().forEach { within[it] = (within[it] ?: 0) + 1 }
+                }
+                Thread.sleep(50)
+            }
+        }
+        return {
+            on = false; thread.join()
+            File("/proc/self/task").listFiles().orEmpty().forEach { task ->
+                runCatching {
+                    val f = File(task, "stat").readText(); val rest = f.substringAfterLast(") ").split(' ')
+                    val name = f.substringAfter('(').substringBeforeLast(')')
+                    cpu[name] = (cpu[name] ?: 0) + rest[11].toLong() + rest[12].toLong()
+                }
+            }
+            into.appendText("== $rounds rounds\n" + cpu.entries.sortedByDescending { it.value }.take(12).joinToString("\n") { "cpu ${it.value * 10}ms ${it.key}" } + "\n" +
+                seen.entries.sortedByDescending { it.value }.take(45).joinToString("\n") { "${it.value} ${it.key}" } + "\n" +
+                within.entries.sortedByDescending { it.value }.take(110).joinToString("\n") { "in ${it.value} ${it.key}" } + "\n")
+        }
+    }
+
     private fun reportMemory() =
         report("memory peakPssMb=${peakPssKb shr 10} peakHeapMb=${peakHeapKb shr 10} maxHeapMb=${Runtime.getRuntime().maxMemory() shr 20}")
 
@@ -534,6 +572,7 @@ class GroupDeviceTest {
                 val to = await("contact") { contacts()[peers.single()] }.conversation
                 val mib = arguments.getString("mib")!!.toInt()
                 val lan = arguments.getString("lan")!!
+                val stop = if (arguments.getString("prof") != null) profile(File(context.filesDir, "profile.txt")) else null
                 for (line in arguments.getString("plan")!!.split(',')) {
                     val (run, packet, parallel, ahead, sends) = line.split(':')
                     val name = "$run.bin"
@@ -578,6 +617,7 @@ class GroupDeviceTest {
                     }
                     named(to, name).forEach { engine.submit(Command.ConfirmDelete(to, it.id, it.order)).ok() }
                 }
+                stop?.invoke()
                 delay(8_000)
             }
             // A measured file to the one peer named, with texts timed before and during it.
