@@ -124,19 +124,21 @@ Owner update 2026-12-25 to the amendment's live limits (file transfer testing on
 
 ## Countdown, read names and settings (2026-12-31)
 
-After the public beta 0.37.5. Not merged and not released; both need the owner's approval.
+After the public beta 0.37.5. Released with 0.43.5.
 
 - `task/COUNTDOWN` (0.38.0, `8d65996`): countdown while pairing, optional `ends` in the unsigned wrapper, names in group read receipts, database version 10.
 - `task/SETTINGS` (0.39.0 to 0.40.1, `35f7398`), on top of it: the settings rework. Rows are in `ui/Rows.kt`, main settings in `ui/Settings.kt`, chat and group settings in `ui/ChatSettings.kt`. `SettingsScreensTest` covers every control at its place.
 - Reports: Agent Exchange `responses/2026-12-31-claude-gateway-countdown-and-read-names.md` and `responses/2026-12-31-claude-gateway-settings-rework.md`.
-- For the next release: bring `THIRD-PARTY-NOTICES.txt` up to date, since About now shows it.
 
-## Picture editor, photos and the next release (2026-12-31)
+## Picture editor, photos and release 0.43.5 (2026-12-31 and 2027-01-01)
+
+**0.43.5 is published as a beta: https://github.com/killermelon1458/arqs-chat/releases/tag/v0.43.5.** The owner signed it on 2027-01-01 and approved the merge of `task/PHOTOS` into `main` and the release.
+
 
 - `task/PICTURE` (0.41.0 and 0.41.1, `90a205c`): the picture editor.
 - `task/PHOTOS` (0.42.0 to 0.43.5, tag `v0.43.5` is `4c679cb`), on top of it: large and raw photos, and **View picture** for very large JPEGs behind `-PlargePictures`. Design in `docs/implementation/PHOTO_DESIGN.md` on that branch.
 - One Claude review of `v0.37.5..v0.43.1` found two blockers, one important and six minor points; all are fixed in 0.43.2 and 0.43.3 and were checked once by the reviewer.
 - 0.43.4 and 0.43.5 make the photo viewer zoom about the fingers, after the owner's test of 0.43.3. **0.43.3 is not to be signed.**
-- The update from 0.37.5 to 0.43.5 was tried on S7 and S21 with a throwaway key: contacts, chats, a photo, files and a group stayed, and messages went both ways.
-- Waiting for the owner: their own test, the signature (checkout `arqs-chat-RELEASE43`, unsigned APK in `~/arqs-chat-builds/release/unsigned-0.43.5`), and the approval to merge and publish. After signing, try the signed update over the published 0.37.5.
+- The update from 0.37.5 to 0.43.5 was tried with a throwaway key on S7 and S21, and with both signed versions on the S21: chats, a group, photo, files, trust and settings stayed, and messages went both ways.
+- From now on updates are tried from 0.37.5 and from 0.43.5.
 - `task/SPEEDTEST` holds a build that only measures file transfers. It is never released or given out.
