@@ -588,6 +588,8 @@ class GroupDeviceTest {
                         val sha = writeLarge(source, mib)
                         report("$run plain ${plain(lan)}")
                         ping(to, "ready $run")
+                        // The other side measures its Wi-Fi before the file is offered: it may download by itself.
+                        await("go $run", 240) { page(to, null, 20).messages.firstOrNull { it.direction == Direction.Incoming && it.text == "go $run" } }
                         val memory = sampleMemory()
                         Meter.mark("run", "$line begin", Meter.now())
                         val began = android.os.Process.getElapsedCpuTime()
@@ -599,12 +601,14 @@ class GroupDeviceTest {
                         texts.cancel(); memory.cancel()
                         report("$run cpu=${android.os.Process.getElapsedCpuTime() - began}ms pss=${peakPssKb shr 10} heap=${peakHeapKb shr 10} sha256=$sha")
                     } else {
+                        await("ready $run", 240) { page(to, null, 20).messages.firstOrNull { it.direction == Direction.Incoming && it.text == "ready $run" } }
+                        report("$run plain ${plain(lan)}")
+                        Meter.mark("run", "$line begin", Meter.now())
+                        ping(to, "go $run")
                         val offer = await("offer of $name", 240) {
                             history(to).lastOrNull { it.direction == Direction.Incoming && it.attachment?.name == name }
                         }
-                        report("$run plain ${plain(lan)}")
                         val memory = sampleMemory()
-                        Meter.mark("run", "$line begin", Meter.now())
                         val began = android.os.Process.getElapsedCpuTime()
                         engine.submit(Command.DownloadFile(to, offer.id))
                         val texts = pings(to, "$run in")
