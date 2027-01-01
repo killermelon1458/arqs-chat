@@ -50,6 +50,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -247,16 +249,17 @@ fun PhotoViewerContent(
     first: (suspend (SvgPart) -> ImageBitmap?)? = null,
 ) {
     var area by remember { mutableStateOf(IntSize.Zero) }
-    val most = if (pixels == null) if (sharpen == null) 8f else 20f else mostZoom(area, pixels)
+    val most by rememberUpdatedState(if (pixels == null) if (sharpen == null) 8f else 20f else mostZoom(area, pixels))
+    // As it was fitted into the window. A better picture that arrives meanwhile does not interrupt the fingers.
+    val ratio by rememberUpdatedState(photo?.let { it.width.toFloat() / it.height })
     var sharp by remember { mutableStateOf<Pair<Rect, ImageBitmap>?>(null) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var zoom by remember { mutableStateOf(Zoom()) }
     val tap by rememberUpdatedState(onTap)
     var tooSlow by remember { mutableStateOf(false) }
-    if (sharpen != null && photo != null && !tooSlow) LaunchedEffect(scale, offset, area, photo) {
+    if (sharpen != null && photo != null && !tooSlow) LaunchedEffect(zoom, area, photo) {
         // Not while fingers are still moving.
         delay(150)
-        val seen = seenPart(area, photo.width.toFloat() / photo.height, scale, offset) ?: return@LaunchedEffect
+        val seen = seenPart(area, photo.width.toFloat() / photo.height, zoom.scale, zoom.offset, pixels) ?: return@LaunchedEffect
         // One part that fails is enough: the enlarged picture stays, without another wait at each movement.
         first?.invoke(seen.second)?.let { sharp = seen.first to it }
         val part = sharpen(seen.second)
@@ -267,24 +270,24 @@ fun PhotoViewerContent(
     val insets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
-            Modifier.fillMaxSize().clipToBounds().testTag("photo").onSizeChanged { area = it }
-                .pointerInput(most) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, most)
-                        val limit = Offset(this.size.width * (scale - 1) / 2f, this.size.height * (scale - 1) / 2f)
-                        offset = Offset(
-                            (offset.x + pan.x).coerceIn(-limit.x, limit.x),
-                            (offset.y + pan.y).coerceIn(-limit.y, limit.y),
-                        )
+            Modifier.fillMaxSize().clipToBounds().testTag("photo")
+                .onSizeChanged { new ->
+                    // The same place stays in the middle when the device is turned.
+                    ratio?.let { zoom = zoom.turned(area, new, it, most) }
+                    if (new != area) sharp = null // Its place was in the window as it was.
+                    area = new
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { centroid, pan, by, _ ->
+                        ratio?.let { zoom = zoom.moved(area, it, most, centroid, pan, by) }
                     }
                 }
                 // Cancelled by a drag or a pinch, which the detector above consumes.
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { tap() },
-                        onDoubleTap = {
-                            scale = if (scale > 1f) 1f else 3f
-                            offset = Offset.Zero
+                        onDoubleTap = { place ->
+                            ratio?.let { zoom = if (zoom.scale > 1f) Zoom() else zoom.moved(area, it, most, place, by = 3f) }
                         },
                     )
                 },
@@ -294,14 +297,14 @@ fun PhotoViewerContent(
             else Image(
                 photo, "Picture: $name",
                 Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
+                    scaleX = zoom.scale
+                    scaleY = zoom.scale
+                    translationX = zoom.offset.x
+                    translationY = zoom.offset.y
                 }.drawWithContent {
                     drawContent()
                     val (place, picture) = sharp ?: return@drawWithContent
-                    if (scale > 1f) withTransform({
+                    if (zoom.scale > 1f) withTransform({
                         translate(place.left, place.top)
                         scale(place.width / picture.width, place.height / picture.height, Offset.Zero)
                     }) { drawImage(picture) }
@@ -343,26 +346,70 @@ internal fun mostZoom(area: IntSize, pixels: IntSize): Float {
     return (2 * pixels.width / fitted).coerceIn(8f, 200f)
 }
 
+/** How large a picture with this [ratio] is when it just fits into [area]. */
+private fun fitted(area: IntSize, ratio: Float): Size {
+    val width = minOf(area.width.toFloat(), area.height * ratio)
+    return Size(width, width / ratio)
+}
+
+/** A picture that was fitted into a window, then enlarged about its middle by [scale] and moved by [offset]. */
+internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero) {
+    /**
+     * Enlarged [by] about the place [at] in the [area] and moved by [pan]: what was seen at [at] is then at [at] + [pan],
+     * except where the picture would leave empty space that it can fill.
+     */
+    fun moved(area: IntSize, ratio: Float, most: Float, at: Offset, pan: Offset = Offset.Zero, by: Float = 1f): Zoom {
+        if (area.width <= 0 || area.height <= 0) return this
+        val next = (scale * by).coerceIn(1f, most)
+        val from = at - Offset(area.width / 2f, area.height / 2f)
+        return Zoom(next, from + pan - (from - offset) * (next / scale)).within(area, ratio)
+    }
+
+    /** The same place in the middle of a window that has become [new]. */
+    fun turned(old: IntSize, new: IntSize, ratio: Float, most: Float): Zoom {
+        if (old.width <= 0 || old.height <= 0 || new.width <= 0 || new.height <= 0) return this
+        return Zoom(scale.coerceAtMost(most), offset * (fitted(new, ratio).width / fitted(old, ratio).width)).within(new, ratio)
+    }
+
+    /** Each edge can be reached and none is passed. A side that fits into the window stays in the middle. */
+    private fun within(area: IntSize, ratio: Float): Zoom {
+        val shown = fitted(area, ratio) * scale
+        val x = ((shown.width - area.width) / 2).coerceAtLeast(0f)
+        val y = ((shown.height - area.height) / 2).coerceAtLeast(0f)
+        return copy(offset = Offset(offset.x.coerceIn(-x, x), offset.y.coerceIn(-y, y)))
+    }
+}
+
 /**
  * What an [area] shows of a picture with this [ratio] that was fitted into it and then enlarged about
- * its middle: its place in the area before enlarging, and the same part for drawing it anew.
+ * its middle: its place in the area before enlarging, and the same part for drawing it anew. Of a photo with so
+ * many [pixels] it is made of whole ones, as only those can be cut out: otherwise it would move a little when it is sharp.
  */
-internal fun seenPart(area: IntSize, ratio: Float, scale: Float, offset: Offset): Pair<Rect, SvgPart>? {
+internal fun seenPart(area: IntSize, ratio: Float, scale: Float, offset: Offset, pixels: IntSize? = null): Pair<Rect, SvgPart>? {
     if (scale <= 1f || area.width <= 0 || area.height <= 0) return null
-    val width = minOf(area.width.toFloat(), area.height * ratio)
-    val height = width / ratio
+    val (width, height) = fitted(area, ratio)
     val middle = Offset(area.width / 2f, area.height / 2f)
     val whole = Rect(middle - Offset(width / 2, height / 2), Size(width, height))
     val corner = middle - (middle + offset) / scale
     val seen = whole.intersect(Rect(corner, Size(area.width / scale, area.height / scale)))
     if (seen.width <= 0 || seen.height <= 0) return null
-    return seen to SvgPart(
-        (seen.left - whole.left) / width, (seen.top - whole.top) / height,
-        (seen.right - whole.left) / width, (seen.bottom - whole.top) / height,
-        (seen.width * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
-        (seen.height * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
+    val exact = pixels?.let {
+        val one = Size(width / it.width, height / it.height)
+        fun column(x: Float, round: (Float) -> Float) = whole.left + round((x - whole.left) / one.width).coerceIn(0f, it.width.toFloat()) * one.width
+        fun row(y: Float, round: (Float) -> Float) = whole.top + round((y - whole.top) / one.height).coerceIn(0f, it.height.toFloat()) * one.height
+        Rect(column(seen.left, ::floor), row(seen.top, ::floor), column(seen.right, ::ceil), row(seen.bottom, ::ceil))
+    } ?: seen
+    // A little inside of those pixels, so that rounding does not add the next ones.
+    val inside = if (pixels == null) Offset.Zero else Offset(INSIDE / pixels.width, INSIDE / pixels.height)
+    return exact to SvgPart(
+        (exact.left - whole.left) / width + inside.x, (exact.top - whole.top) / height + inside.y,
+        (exact.right - whole.left) / width - inside.x, (exact.bottom - whole.top) / height - inside.y,
+        (exact.width * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
+        (exact.height * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
     )
 }
+
+private const val INSIDE = .1f
 
 @Composable
 internal fun RowScope.Control(label: String, icon: ImageVector, onClick: () -> Unit) {

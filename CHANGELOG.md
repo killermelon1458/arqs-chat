@@ -2,7 +2,11 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
-## 0.43.3 (2026-12-31)
+## 0.43.4 (2026-12-31)
+
+- In the photo viewer two fingers enlarge what is between them, and a double tap the place that was tapped. The picture can be moved to each of its edges and not past them.
+
+## 0.43.3 (2026-12-31, `4c3e71e`)
 
 - Quotation marks inside a name can no longer make one reader look like several.
 
