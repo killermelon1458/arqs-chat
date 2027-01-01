@@ -37,11 +37,11 @@ class ZoomTest {
 
     @Test fun thePlaceBetweenTheFingersStaysBetweenThem() {
         // As high as the window, so that it can move both ways.
-        var zoom = Zoom().moved(area, .5f, 50f, Offset(500f, 1000f), by = 4f)
+        var zoom = Zoom().pinched(area, .5f, 50f, Offset(500f, 1000f), by = 4f)
         var at = Offset(300f, 1500f)
         val place = zoom.under(at)
         for ((by, pan) in listOf(1.3f to Offset.Zero, 1.1f to Offset(40f, -25f), .8f to Offset(-10f, 5f), 3f to Offset(7f, 90f), .5f to Offset(0f, -60f))) {
-            zoom = zoom.moved(area, .5f, 50f, at, pan, by)
+            zoom = zoom.pinched(area, .5f, 50f, at, pan, by)
             at += pan
             same("$by $pan", place, zoom.under(at))
         }
@@ -49,32 +49,57 @@ class ZoomTest {
 
     @Test fun aTapEnlargesThePlaceThatWasTapped() {
         val at = Offset(200f, 1700f)
-        val zoom = Zoom().moved(area, .5f, 8f, at, by = 3f)
+        val zoom = Zoom().pinched(area, .5f, 8f, at, by = 3f)
         assertEquals(3f, zoom.scale, 0f)
         same("tapped", Zoom().under(at), zoom.under(at))
     }
 
     @Test fun atTheEndsOfTheZoomNothingMoves() {
-        val most = Zoom().moved(area, .5f, 8f, Offset(100f, 100f), by = 20f)
+        val most = Zoom().pinched(area, .5f, 8f, Offset(100f, 100f), by = 20f)
         assertEquals(8f, most.scale, 0f)
-        same("still at the most", most.offset, most.moved(area, .5f, 8f, Offset(900f, 1900f), by = 2f).offset)
-        assertEquals("back in the middle", Zoom(), most.moved(area, .5f, 8f, Offset(900f, 1900f), Offset(50f, 50f), .01f))
-        assertEquals("no window yet", Zoom(), Zoom().moved(IntSize.Zero, .5f, 8f, Offset.Zero, by = 3f))
+        same("still at the most", most.offset, most.pinched(area, .5f, 8f, Offset(900f, 1900f), by = 2f).offset)
+        assertEquals("back in the middle", Zoom(), most.pinched(area, .5f, 8f, Offset(900f, 1900f), Offset(50f, 50f), .01f))
+        assertEquals("no window yet", Zoom(), Zoom().pinched(IntSize.Zero, .5f, 8f, Offset.Zero, by = 3f))
+    }
+
+    /** A wide photo on a phone that is held upright, the most common case: 1000 by 500 in the middle of the window. */
+    @Test fun besideEmptySpaceThePlaceStaysBetweenTheFingersToo() {
+        for (y in listOf(760f, 900f, 1240f)) {
+            val at = Offset(300f, y)
+            var zoom = Zoom()
+            val place = zoom.under(at)
+            repeat(40) { zoom = zoom.pinched(area, 2f, 20f, at, by = 1.07f); same("$y in $it", place, zoom.under(at)) }
+            repeat(39) { zoom = zoom.pinched(area, 2f, 20f, at, by = 1 / 1.07f); same("$y out $it", place, zoom.under(at)) }
+            zoom.pinched(area, 2f, 20f, at, by = .5f).let { assertEquals(1f, it.scale, 0f); same("back in the middle", Offset.Zero, it.offset, 0f) }
+            same("tapped", place, Zoom().pinched(area, 2f, 20f, at, by = 3f).under(at))
+        }
     }
 
     @Test fun eachEdgeIsReachedAndNoneIsPassed() {
         // A wide picture in a tall window: 1000 by 500, so twice as large it is still lower than the window.
-        val wide = Zoom().moved(area, 2f, 20f, Offset(500f, 1000f), by = 2f)
-        val moved = wide.moved(area, 2f, 20f, Offset.Zero, Offset(9_000f, 9_000f))
+        val wide = Zoom().pinched(area, 2f, 20f, Offset(500f, 1000f), by = 2f)
+        val moved = wide.dragged(area, 2f, Offset(9_000f, 9_000f))
         assertEquals("its left edge at the window's, and in the middle of the height", Offset(500f, 0f), moved.offset)
         // Eight times as large it is 8000 by 4000.
-        val large = Zoom().moved(area, 2f, 20f, Offset(500f, 1000f), by = 8f)
-        assertEquals(Offset(3_500f, 1_000f), large.moved(area, 2f, 20f, Offset.Zero, Offset(9_000f, 9_000f)).offset)
-        assertEquals(Offset(-3_500f, -1_000f), large.moved(area, 2f, 20f, Offset.Zero, Offset(-9_000f, -9_000f)).offset)
+        val large = Zoom().pinched(area, 2f, 20f, Offset(500f, 1000f), by = 8f)
+        assertEquals(Offset(3_500f, 1_000f), large.dragged(area, 2f, Offset(9_000f, 9_000f)).offset)
+        assertEquals(Offset(-3_500f, -1_000f), large.dragged(area, 2f, Offset(-9_000f, -9_000f)).offset)
+        assertEquals("not enlarged", Zoom(), Zoom().dragged(area, 2f, Offset(50f, 50f)))
+    }
+
+    @Test fun oneFingerNeverAddsEmptySpaceAndNothingJumps() {
+        // Enlarged at its upper edge, which stays there with the empty space above it.
+        val zoom = Zoom().pinched(area, 2f, 20f, Offset(500f, 750f), by = 8f)
+        assertEquals(1_750f, zoom.offset.y, .01f)
+        assertEquals("not further down", zoom.offset, zoom.dragged(area, 2f, Offset(0f, 30f)).offset)
+        val up = zoom.dragged(area, 2f, Offset(0f, -30f))
+        assertEquals("follows the finger up", 1_720f, up.offset.y, .01f)
+        assertEquals("and not back", 1_720f, up.dragged(area, 2f, Offset(0f, 30f)).offset.y, .01f)
+        assertEquals(1_000f, up.dragged(area, 2f, Offset(0f, -900f)).dragged(area, 2f, Offset(0f, 900f)).offset.y, .01f)
     }
 
     @Test fun turningTheDeviceKeepsThePlaceInTheMiddle() {
-        val zoom = Zoom().moved(area, 1f, 20f, Offset(300f, 800f), by = 10f)
+        val zoom = Zoom().pinched(area, 1f, 20f, Offset(300f, 800f), by = 10f)
         val turned = IntSize(2000, 1000)
         // The picture is fitted to 1000 by 1000 in both.
         same("middle", zoom.under(Offset(500f, 1000f)), zoom.turned(area, turned, 1f, 20f).under(Offset(1000f, 500f), turned))
@@ -88,7 +113,7 @@ class ZoomTest {
         val window = IntSize(2560, 1600)
         for (pixels in listOf(IntSize(45_680, 28_406), IntSize(4_000, 3_000), IntSize(3_000, 4_000), IntSize(50, 70))) repeat(500) {
             val ratio = pixels.width.toFloat() / pixels.height
-            val zoom = Zoom().moved(window, ratio, 200f, Offset(random.nextFloat() * 2560, random.nextFloat() * 1600), by = 1.1f + random.nextFloat() * mostZoom(window, pixels))
+            val zoom = Zoom().pinched(window, ratio, 200f, Offset(random.nextFloat() * 2560, random.nextFloat() * 1600), by = 1.1f + random.nextFloat() * mostZoom(window, pixels))
             val (place, part) = seenPart(window, ratio, zoom.scale, zoom.offset, pixels)!!
             // As the decoders do it.
             val left = floor(part.left * pixels.width)

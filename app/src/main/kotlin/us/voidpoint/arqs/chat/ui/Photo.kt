@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -254,6 +255,7 @@ fun PhotoViewerContent(
     val ratio by rememberUpdatedState(photo?.let { it.width.toFloat() / it.height })
     var sharp by remember { mutableStateOf<Pair<Rect, ImageBitmap>?>(null) }
     var zoom by remember { mutableStateOf(Zoom()) }
+    var fingers by remember { mutableIntStateOf(0) }
     val tap by rememberUpdatedState(onTap)
     var tooSlow by remember { mutableStateOf(false) }
     if (sharpen != null && photo != null && !tooSlow) LaunchedEffect(zoom, area, photo) {
@@ -278,8 +280,11 @@ fun PhotoViewerContent(
                     area = new
                 }
                 .pointerInput(Unit) {
+                    awaitPointerEventScope { while (true) fingers = awaitPointerEvent(PointerEventPass.Initial).changes.count { it.pressed } }
+                }
+                .pointerInput(Unit) {
                     detectTransformGestures { centroid, pan, by, _ ->
-                        ratio?.let { zoom = zoom.moved(area, it, most, centroid, pan, by) }
+                        ratio?.let { zoom = if (fingers > 1) zoom.pinched(area, it, most, centroid, pan, by) else zoom.dragged(area, it, pan) }
                     }
                 }
                 // Cancelled by a drag or a pinch, which the detector above consumes.
@@ -287,7 +292,7 @@ fun PhotoViewerContent(
                     detectTapGestures(
                         onTap = { tap() },
                         onDoubleTap = { place ->
-                            ratio?.let { zoom = if (zoom.scale > 1f) Zoom() else zoom.moved(area, it, most, place, by = 3f) }
+                            ratio?.let { zoom = if (zoom.scale > 1f) Zoom() else zoom.pinched(area, it, most, place, by = 3f) }
                         },
                     )
                 },
@@ -355,28 +360,41 @@ private fun fitted(area: IntSize, ratio: Float): Size {
 /** A picture that was fitted into a window, then enlarged about its middle by [scale] and moved by [offset]. */
 internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero) {
     /**
-     * Enlarged [by] about the place [at] in the [area] and moved by [pan]: what was seen at [at] is then at [at] + [pan],
-     * except where the picture would leave empty space that it can fill.
+     * Enlarged [by] about the place [at] in the [area] and moved by [pan]: what was seen at [at] is then at [at] + [pan].
+     * Beside a picture of another shape than the window is empty space, which the same place would else have to leave as
+     * the picture grows into it. So each edge may stay where it was when the picture was fitted, and never further in.
      */
-    fun moved(area: IntSize, ratio: Float, most: Float, at: Offset, pan: Offset = Offset.Zero, by: Float = 1f): Zoom {
+    fun pinched(area: IntSize, ratio: Float, most: Float, at: Offset, pan: Offset = Offset.Zero, by: Float = 1f): Zoom {
         if (area.width <= 0 || area.height <= 0) return this
         val next = (scale * by).coerceIn(1f, most)
         val from = at - Offset(area.width / 2f, area.height / 2f)
-        return Zoom(next, from + pan - (from - offset) * (next / scale)).within(area, ratio)
+        val to = from + pan - (from - offset) * (next / scale)
+        val room = fitted(area, ratio) * ((next - 1) / 2)
+        return Zoom(next, Offset(to.x.coerceIn(-room.width, room.width), to.y.coerceIn(-room.height, room.height)))
+    }
+
+    /** Moved by one finger. Each edge can be reached; what is empty beyond it never becomes more. */
+    fun dragged(area: IntSize, ratio: Float, pan: Offset): Zoom {
+        val (x, y) = room(area, ratio)
+        val to = offset + pan
+        return copy(offset = Offset(
+            to.x.coerceIn(minOf(-x, offset.x), maxOf(x, offset.x)), to.y.coerceIn(minOf(-y, offset.y), maxOf(y, offset.y)),
+        ))
     }
 
     /** The same place in the middle of a window that has become [new]. */
     fun turned(old: IntSize, new: IntSize, ratio: Float, most: Float): Zoom {
         if (old.width <= 0 || old.height <= 0 || new.width <= 0 || new.height <= 0) return this
-        return Zoom(scale.coerceAtMost(most), offset * (fitted(new, ratio).width / fitted(old, ratio).width)).within(new, ratio)
+        val next = copy(scale = scale.coerceAtMost(most))
+        val (x, y) = next.room(new, ratio)
+        val to = offset * (fitted(new, ratio).width / fitted(old, ratio).width * next.scale / scale)
+        return next.copy(offset = Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y)))
     }
 
-    /** Each edge can be reached and none is passed. A side that fits into the window stays in the middle. */
-    private fun within(area: IntSize, ratio: Float): Zoom {
+    /** How far it can move until an edge is at the window's. A side that fits into the window stays in the middle. */
+    private fun room(area: IntSize, ratio: Float): Offset {
         val shown = fitted(area, ratio) * scale
-        val x = ((shown.width - area.width) / 2).coerceAtLeast(0f)
-        val y = ((shown.height - area.height) / 2).coerceAtLeast(0f)
-        return copy(offset = Offset(offset.x.coerceIn(-x, x), offset.y.coerceIn(-y, y)))
+        return Offset(((shown.width - area.width) / 2).coerceAtLeast(0f), ((shown.height - area.height) / 2).coerceAtLeast(0f))
     }
 }
 
