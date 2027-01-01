@@ -27,6 +27,10 @@ picture is shared only after the user confirms once.
 - **Schema.** Version 3, additive: `installation.avatarRevision`, `installation.shareAvatar`,
   `contact.receivedAvatarRevision`.
 
+## Choosing the part in the circle
+
+Since 0.41.0 a picture is chosen in an editor (`PictureEditor`, `PictureDesk`). `LocalPictures` keeps the square that is shown and, beside it, a whole copy of at most 2048 px without metadata (`.whole`) and the chosen part (`.part`), so that the part can be changed later. Only the square goes into the sent bytes. The whole copy and the part never leave the phone. Choosing another part of a shared picture sends the new square, because the picture is already shared.
+
 ## Parts
 
 | Part | Scope | Who |
