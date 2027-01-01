@@ -36,6 +36,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     if (withLibraries) {
         implementation("us.voidpoint.arqs:arqs-kotlin:0.1.1")
+        implementation("com.squareup.okhttp3:okhttp:4.12.0")
         implementation("us.voidpoint.arqs:arqs-e2ee-android:0.2.0-dev.2")
         implementation("tacr:tacr-kotlin:0.1.0-alpha.2")
         implementation("androidx.room:room-runtime:2.7.2")

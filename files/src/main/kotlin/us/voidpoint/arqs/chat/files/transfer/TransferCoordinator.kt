@@ -671,7 +671,8 @@ class TransferCoordinator(
             // Choosing again after silence asks for many at once: a few lost pieces asked for
             // alone, over and over, would look to the sender like a transfer going nowhere.
             val least = if (asked == null) firstQueued(record.chunkSize) else leastQueued(record.chunkSize)
-            val total = minOf(window(), maxOf(least, arrived))
+            val total = us.voidpoint.arqs.chat.core.limits.Meter.ahead?.let { (it / record.chunkSize).toInt().coerceAtLeast(2) }
+                ?: minOf(window(), maxOf(least, arrived))
             val share = maxOf(1, total / receiving.size)
             val outstanding = maxOf(0, (asked?.target ?: 0) - status.validatedCount)
             if (outstanding > share / 2) continue

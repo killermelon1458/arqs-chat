@@ -283,7 +283,7 @@ private suspend fun enrollImpl(origin: String, nodeName: String?, requireHttps: 
     val client = try {
         ARQSClient(
             origin,
-            transportPolicy = if (requireHttps) TransportPolicy.REQUIRE_HTTPS else TransportPolicy.PREFER_HTTPS,
+            transportPolicy = if (origin.startsWith("http:")) TransportPolicy.ALLOW_HTTP else if (requireHttps) TransportPolicy.REQUIRE_HTTPS else TransportPolicy.PREFER_HTTPS,
             allowLocalHttpAuth = !requireHttps,
         )
     } catch (_: IllegalArgumentException) {
@@ -428,7 +428,7 @@ private fun parseOrigin(origin: String): URI? = try {
 
 private fun isCanonicalHttpsOrigin(origin: String): Boolean {
     val uri = parseOrigin(origin) ?: return false
-    return uri.scheme == "https" && hasOriginShape(uri)
+    return (uri.scheme == "https" || uri.scheme == "http" && uri.host.orEmpty().startsWith("192.168.")) && hasOriginShape(uri)
 }
 
 private fun isLoopbackPlaintextOrigin(origin: String): Boolean {
@@ -467,6 +467,6 @@ private fun secureClient(config: TransportConfig, seconds: Double) = ARQSClient(
     requireCanonicalHttpsOrigin(config.origin),
     config.apiKey.also { require(it.isNotBlank()) { "Credential required" } },
     timeout = seconds,
-    transportPolicy = TransportPolicy.REQUIRE_HTTPS,
+    transportPolicy = if (config.origin.startsWith("http:")) TransportPolicy.ALLOW_HTTP else TransportPolicy.REQUIRE_HTTPS,
     allowLocalHttpAuth = false,
-)
+).metered()

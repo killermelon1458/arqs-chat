@@ -7,6 +7,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import us.voidpoint.arqs.chat.core.ports.Delivery
+import us.voidpoint.arqs.chat.core.limits.Meter
 import us.voidpoint.arqs.chat.core.ports.TransportFailure
 import us.voidpoint.arqs.chat.core.ports.TransportPort
 import us.voidpoint.arqs.chat.core.ports.TransportResult
@@ -61,7 +62,7 @@ class InboundDispatcher(
 
     private suspend fun receive(waitSeconds: Int, requested: Int): PollReport {
         val limit = minOf(requested, maxBatch())
-        val deliveries = when (val result = transport.poll(waitSeconds, limit)) {
+        val deliveries = when (val result = Meter.time("poll", limit) { transport.poll(waitSeconds, limit) }) {
             is TransportResult.Failed -> {
                 // The adapter reports a timeout as Temporary, an over-cap response as Oversize and one
                 // it cannot decode as Invalid. A smaller batch may stop short of what caused it.
@@ -74,7 +75,7 @@ class InboundDispatcher(
             is TransportResult.Ok -> result.value.take(requested)
         }
         unreadable = 0
-        val reports = acknowledge(deliveries) ?: return PollReport.IdentityLost
+        val reports = Meter.time("batch", deliveries.size) { acknowledge(deliveries) } ?: return PollReport.IdentityLost
         adapt(requested, reports)
         return PollReport.Processed(reports)
     }
@@ -90,13 +91,13 @@ class InboundDispatcher(
         // The next envelope is decoded and opened while this one is accepted and stored.
         var ahead: Deferred<ByteArray?>? = null
         deliveries.forEachIndexed { index, delivery ->
-            val envelope = if (index == 0) decode(delivery) else ahead?.await()
+            val envelope = Meter.time("awaitOpen", delivery.packet.id) { if (index == 0) decode(delivery) else ahead?.await() }
             ahead = deliveries.getOrNull(index + 1)?.let { next ->
                 async(Dispatchers.Default) {
-                    decode(next)?.also { runCatching { acceptance.prepare(it) } }
+                    Meter.time("decode", next.packet.id) { decode(next) }?.also { Meter.time("open", next.packet.id) { runCatching { acceptance.prepare(it) } } }
                 }
             }
-            val disposition = dispose(delivery, envelope)
+            val disposition = Meter.time("accept", delivery.packet.id, envelope?.size?.toLong() ?: 0) { dispose(delivery, envelope) }
             if (disposition == InboundDisposition.IdentityLost) {
                 ahead?.cancel()
                 identityLost = true
@@ -104,11 +105,11 @@ class InboundDispatcher(
                 return@coroutineScope null
             }
             // Taking the permit here bounds how far processing runs ahead of the server.
-            gate.acquire()
+            Meter.time("gate", delivery.packet.id) { gate.acquire() }
             reports += async {
                 try {
                     val acknowledged = disposition is InboundDisposition.Release &&
-                        transport.ackReceived(delivery.id) is TransportResult.Ok
+                        Meter.time("ack", delivery.packet.id) { transport.ackReceived(delivery.id) } is TransportResult.Ok
                     DeliveryReport(delivery.id, disposition, acknowledged)
                 } finally {
                     gate.release()

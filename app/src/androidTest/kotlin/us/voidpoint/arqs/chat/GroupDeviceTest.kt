@@ -23,6 +23,7 @@ import us.voidpoint.arqs.chat.ui.PairingScannerActivity
 import us.voidpoint.arqs.chat.ui.logic.PairingCodeReader
 import us.voidpoint.arqs.chat.ui.logic.pairingCodes
 import us.voidpoint.arqs.chat.contract.*
+import us.voidpoint.arqs.chat.core.limits.Meter
 
 /**
  * One step of a group test between installations against the live server, chosen with
@@ -198,6 +199,35 @@ class GroupDeviceTest {
     }
 
     /** Waits until the transfer of [name] is over, reporting how far it is. */
+    private suspend fun follow(to: ConversationId, name: String, direction: Direction, every: Long) {
+        val order = await("$name in the chat") { named(to, name).firstOrNull { it.direction == direction } }.order
+        kotlinx.coroutines.withTimeout(1_500_000) {
+            while (true) {
+                val message = page(to, order + 1, 1).messages.single()
+                val transfer = message.attachment!!.transfer
+                check(transfer?.phase !in setOf(TransferPhase.Failed, TransferPhase.Cancelled)) { "ended as ${transfer?.phase}" }
+                if (if (direction == Direction.Incoming) message.attachment!!.available else transfer?.phase == TransferPhase.Done) break
+                delay(every)
+            }
+        }
+    }
+
+    /** What the Wi-Fi gives this phone just now, in MB/s: from and to a computer on the same network, outside of the app's own code. */
+    private suspend fun plain(lan: String): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fun rate(bytes: Long, block: () -> Unit): String { val t = System.nanoTime(); block(); return "%.1f".format(bytes / 1000.0 / ((System.nanoTime() - t) / 1_000_000.0)) }
+        val buffer = ByteArray(1 shl 16)
+        val size = 24L shl 20
+        val down = rate(size) { java.net.URL("$lan/plain/$size").openStream().use { while (it.read(buffer) >= 0) Unit } }
+        val up = rate(size) {
+            val c = java.net.URL("$lan/plain").openConnection() as java.net.HttpURLConnection
+            c.requestMethod = "POST"; c.doOutput = true; c.setFixedLengthStreamingMode(size)
+            c.outputStream.use { out -> repeat((size / buffer.size).toInt()) { out.write(buffer) } }
+            check(c.responseCode == 200); c.disconnect()
+        }
+        @Suppress("DEPRECATION") val wifi = context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo
+        "down=$down up=$up wifi=${wifi.frequency}MHz ${wifi.rssi}dBm ${wifi.linkSpeed}Mbps"
+    }
+
     private suspend fun follow(to: ConversationId, name: String, direction: Direction) {
         var reported = -1
         val started = System.nanoTime()
@@ -241,6 +271,7 @@ class GroupDeviceTest {
         await("loaded") { engine.loaded.value.takeIf { it } }
         when (step) {
             "setup" -> {
+                Meter.origin = arguments.getString("origin")
                 if (engine.installation.value.identity == IdentityStatus.Uninitialized) {
                     engine.submit(Command.Initialize(arguments.getString("name")!!)).ok()
                 }
@@ -493,6 +524,62 @@ class GroupDeviceTest {
                     report("sha256=${sha256(engine.file(contact.conversation, id, Direction.Incoming)!!)}")
                     delay(8_000)
                 }
+            }
+            // Many measured files one after the other, both sides with the same "plan": name:packetKiB:parallel:aheadMB:sends,
+            // where 0 is what the app does by itself. "from" skips runs that are done.
+            "planSend", "planReceive" -> {
+                val sending = step == "planSend"
+                Meter.sink = java.io.FileOutputStream(File(context.filesDir, "meter.log"), true).bufferedWriter().let { out ->
+                    { line -> synchronized(out) { out.write(line); out.newLine(); if (line.startsWith("run ")) out.flush() } }
+                }
+                val to = await("contact") { contacts()[peers.single()] }.conversation
+                val mib = arguments.getString("mib")!!.toInt()
+                val lan = arguments.getString("lan")!!
+                for (line in arguments.getString("plan")!!.split(',')) {
+                    val (run, packet, parallel, ahead, sends) = line.split(':')
+                    val name = "$run.bin"
+                    // Both must have cut and limited alike before the file is offered.
+                    Meter.parallel = parallel.toInt().takeIf { it > 0 }
+                    Meter.ahead = ahead.toLong().takeIf { it > 0 }?.let { it shl 20 }
+                    engine.submit(Command.SetLimits(packet.toInt().takeIf { it > 0 }, sends.toInt().takeIf { it > 0 })).ok()
+                    val cpu = android.os.Process.getElapsedCpuTime()
+                    peakPssKb = 0; peakHeapKb = 0
+                    if (sending) {
+                        delay(6_000)
+                        val source = File(context.cacheDir, name)
+                        val sha = writeLarge(source, mib)
+                        report("$run plain ${plain(lan)}")
+                        ping(to, "ready $run")
+                        val memory = sampleMemory()
+                        Meter.mark("run", "$line begin", Meter.now())
+                        val began = android.os.Process.getElapsedCpuTime()
+                        engine.sendFile(SendFile(UUID.randomUUID(), to, name, "application/octet-stream", ByteArray(0), source = source, mobileData = true)).ok()
+                        source.delete()
+                        val texts = pings(to, "$run out")
+                        follow(to, name, Direction.Outgoing, 200)
+                        Meter.mark("run", "$line end", Meter.now())
+                        texts.cancel(); memory.cancel()
+                        report("$run cpu=${android.os.Process.getElapsedCpuTime() - began}ms pss=${peakPssKb shr 10} heap=${peakHeapKb shr 10} sha256=$sha")
+                    } else {
+                        val offer = await("offer of $name", 900) {
+                            history(to).lastOrNull { it.direction == Direction.Incoming && it.attachment?.name == name }
+                        }
+                        report("$run plain ${plain(lan)}")
+                        val memory = sampleMemory()
+                        Meter.mark("run", "$line begin", Meter.now())
+                        val began = android.os.Process.getElapsedCpuTime()
+                        engine.submit(Command.DownloadFile(to, offer.id))
+                        val texts = pings(to, "$run in")
+                        follow(to, name, Direction.Incoming, 200)
+                        Meter.mark("run", "$line end", Meter.now())
+                        texts.cancel(); memory.cancel()
+                        val file = engine.file(to, offer.id, Direction.Incoming)!!
+                        report("$run cpu=${android.os.Process.getElapsedCpuTime() - began}ms pss=${peakPssKb shr 10} heap=${peakHeapKb shr 10} sha256=${sha256(file)}")
+                        delay(4_000)
+                    }
+                    named(to, name).forEach { engine.submit(Command.ConfirmDelete(to, it.id, it.order)).ok() }
+                }
+                delay(8_000)
             }
             // A measured file to the one peer named, with texts timed before and during it.
             "measureSend", "offerLarge" -> {

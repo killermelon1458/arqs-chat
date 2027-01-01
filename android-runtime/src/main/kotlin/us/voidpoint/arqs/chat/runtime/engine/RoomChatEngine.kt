@@ -920,7 +920,7 @@ class RoomChatEngine(
                     runtime.lifecycle.setOwnName(name)
                 }
             }
-            ensureServer(DEFAULT_SERVER_ORIGIN)
+            ensureServer(us.voidpoint.arqs.chat.core.limits.Meter.origin ?: DEFAULT_SERVER_ORIGIN)
         }
         refresh()
         runtime.onLocalChange()
@@ -1609,6 +1609,7 @@ internal fun failure(error: Throwable): ChatError {
 internal fun canonicalOrigin(value: String): String? {
     val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return null
     val host = uri.host ?: return null
+    if (uri.scheme == "http" && host.startsWith("192.168.")) return "http://$host:${uri.port}"
     if (!"https".equals(uri.scheme, ignoreCase = true) || uri.userInfo != null || uri.query != null ||
         uri.fragment != null || uri.path.orEmpty() !in setOf("", "/")
     ) return null

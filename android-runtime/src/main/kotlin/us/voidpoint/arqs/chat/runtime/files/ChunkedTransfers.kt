@@ -7,6 +7,7 @@ import us.voidpoint.arqs.chat.core.limits.UploadPace
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import us.voidpoint.arqs.chat.core.limits.Limits
+import us.voidpoint.arqs.chat.core.limits.Meter
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -693,7 +694,7 @@ class ChunkedTransfers(
         // What was on its way when a group, or that member's part in it, ended is not taken any more.
         val key = coordinator.frameOf(bytes)?.let { TransferKey(context, it.first) }
         if (key != null && groupOf(key)?.let { dispatch(it, context) } == Dispatch.End) return reconcile()
-        if (coordinator.onFrame(context, bytes)) history()
+        if (Meter.time("store", "-", bytes.size.toLong()) { coordinator.onFrame(context, bytes) }) Meter.time("history", "-") { history() }
     }
 
     /**
@@ -879,19 +880,29 @@ class ChunkedTransfers(
      * still uploading, with no more in memory than the device allows.
      */
     private suspend fun send(contexts: List<String>): Boolean = coroutineScope {
-        val most = (limits.memoryPayloadBytes / server.current().packetBytes).coerceIn(1L, MAX_PARALLEL).toInt()
+        val fixed = Meter.parallel
+        val most = fixed ?: (limits.memoryPayloadBytes / server.current().packetBytes).coerceIn(1L, MAX_PARALLEL).toInt()
         val finished = Channel<Unit>(Channel.UNLIMITED)
         var uploading = 0
         val started = clock()
         var sent = false
         while (clock() >= pausedUntil && clock() - started in 0 until TICK_MS) {
-            while (uploading >= minOf(most, pace.parallel)) {
+            val full = Meter.now()
+            val held = uploading >= (fixed ?: minOf(most, pace.parallel))
+            while (uploading >= (fixed ?: minOf(most, pace.parallel))) {
                 finished.receive()
                 uploading--
             }
+            if (held) Meter.mark("slot", uploading, full)
             val outgoing = synchronized(this@ChunkedTransfers) {
                 if (clock() < pausedUntil) null else waiting() ?: next(contexts)
-            } ?: break
+            }
+            if (outgoing == null) {
+                if (Meter.sink != null) store.all().filter { it.sending && it.state == TransferState.Active }.forEach {
+                    Meter.mark("nothing", "$uploading:${it.chunkSends}/${it.chunkCount}", Meter.now())
+                }
+                break
+            }
             sent = true
             uploading++
             launch {
@@ -921,20 +932,28 @@ class ChunkedTransfers(
         for (context in contexts) {
             val path = path(context) ?: continue
             if (!outbound.chargeFileSend() && !(noPiecesToSend() && outbound.chargeFileControl())) {
+                Meter.mark("limited", "-", Meter.now())
                 if (clock() - limitedNotedAt >= QUIET_LIMIT_MS) {
                     limitedNotedAt = clock()
                     note("waiting for the send limit")
                 }
                 return null
             }
+            val began = Meter.now()
             val frame = coordinator.poll(context)
+            val read = Meter.now()
             val sealed = frame?.let { sealer.seal(context, FileFrame.encodeTransfer(it)) as? SealResult.Sealed }
+            val closed = Meter.now()
             if (sealed == null) {
                 outbound.refundFileSend()
                 continue
             }
             val (id, kind) = coordinator.frameOf(frame) ?: continue
-            return Outgoing(TransferKey(context, id), kind, path, outbound.framePacket(path, sealed.envelope))
+            return Outgoing(TransferKey(context, id), kind, path, outbound.framePacket(path, sealed.envelope)).also {
+                Meter.mark("read", "$kind:${it.packet.id}", began, frame.size.toLong(), read)
+                Meter.mark("seal", "$kind:${it.packet.id}", read, 0, closed)
+                Meter.mark("pack", "$kind:${it.packet.id}", closed)
+            }
         }
         return null
     }
@@ -948,7 +967,7 @@ class ChunkedTransfers(
     private suspend fun submit(outgoing: Outgoing): Boolean {
         // The last step before the network. A request already handed to it may finish.
         if (!synchronized(this) { allowed(outgoing) }) return false
-        val result = transport.submit(outgoing.packet) as? TransportResult.Failed
+        val result = Meter.time("submit", "${outgoing.kind}:${outgoing.packet.id}", outgoing.packet.base64Body.length.toLong()) { transport.submit(outgoing.packet) } as? TransportResult.Failed
         if (result == null) {
             taken++
             synchronized(this) {
