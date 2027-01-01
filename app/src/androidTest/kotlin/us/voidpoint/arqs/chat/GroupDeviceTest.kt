@@ -224,8 +224,7 @@ class GroupDeviceTest {
             c.outputStream.use { out -> repeat((size / buffer.size).toInt()) { out.write(buffer) } }
             check(c.responseCode == 200); c.disconnect()
         }
-        @Suppress("DEPRECATION") val wifi = context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo
-        "down=$down up=$up wifi=${wifi.frequency}MHz ${wifi.rssi}dBm ${wifi.linkSpeed}Mbps"
+        "down=$down up=$up"
     }
 
     private suspend fun follow(to: ConversationId, name: String, direction: Direction) {
@@ -561,7 +560,7 @@ class GroupDeviceTest {
                         texts.cancel(); memory.cancel()
                         report("$run cpu=${android.os.Process.getElapsedCpuTime() - began}ms pss=${peakPssKb shr 10} heap=${peakHeapKb shr 10} sha256=$sha")
                     } else {
-                        val offer = await("offer of $name", 900) {
+                        val offer = await("offer of $name", 240) {
                             history(to).lastOrNull { it.direction == Direction.Incoming && it.attachment?.name == name }
                         }
                         report("$run plain ${plain(lan)}")
