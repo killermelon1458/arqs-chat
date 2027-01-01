@@ -142,8 +142,8 @@ class ZoomDeviceTest {
         try {
             for (one in all) {
                 instrumentation.runOnMainSync { now = one }
-                SystemClock.sleep(900)
-                val first = spot(true)!!
+                // A slow phone takes its time for the first one.
+                val first = (1..12).firstNotNullOfOrNull { SystemClock.sleep(900); spot(true) }!!
                 fun far(what: String, spot: Spot?, x: Float, y: Float, most: Float) {
                     val by = spot?.let { hypot(it.x - x, it.y - y) } ?: 9999f
                     tell("${one.kind}: $what: %.1f pixels off".format(by))
