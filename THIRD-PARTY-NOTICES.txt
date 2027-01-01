@@ -1,4 +1,4 @@
-THIRD-PARTY NOTICES FOR ARQS CHAT 0.37.5
+THIRD-PARTY NOTICES FOR ARQS CHAT
 
 ARQS Chat itself is licensed under the GNU General Public License, version 3
 only (GPL-3.0-only); see LICENSE. The app contains the libraries below, unchanged.

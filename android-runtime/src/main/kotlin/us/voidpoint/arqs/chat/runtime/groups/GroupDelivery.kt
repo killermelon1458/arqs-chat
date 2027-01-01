@@ -28,7 +28,9 @@ private val ENDED_BY_CHOICE = listOf("ByUser", "ByPeer", "PacketSize", "ArrivedF
 
 /** What the one history row of an own group message says about all its recipients. */
 internal fun ChatStore.saveDelivery(delivery: GroupDeliveryEntity) {
-    groupDao().save(delivery)
+    val news = delivery.evidence == Evidence.Read &&
+        groupDao().delivery(delivery.member, delivery.messageId)?.evidence != Evidence.Read
+    groupDao().save(if (news) delivery.copy(readAtMs = delivery.updatedAtMs) else delivery)
     summarize(delivery.localIdentity, delivery.messageId)
 }
 

@@ -63,6 +63,23 @@ fun routeContext(trust: Trust, route: Route): String? = when {
     else -> "Disconnected"
 }
 
+/** The page where what stops a chat can be solved. */
+fun solve(help: RouteHelp, contact: ContactId): Screen = when (help) {
+    RouteHelp.FixLink -> Screen.FixLink(contact)
+    RouteHelp.ReviewTrust -> Screen.ChatConnection(contact)
+    RouteHelp.Unblock, RouteHelp.None -> Screen.Contact(contact)
+}
+
+fun trustText(trust: Trust) = when (trust) {
+    Trust.Unverified -> "Not verified"
+    Trust.Verified -> "Verified by you"
+    Trust.ReplacementRequired -> "Identity change needs review"
+    Trust.Revoked -> "Revoked"
+}
+
+/** A new pairing is needed without trust, and unblocking comes first. */
+fun canFixLink(contact: ContactView) = contact.trust == Trust.Verified && !contact.blocked
+
 fun routeDescription(route: Route) = when (route) {
     Route.Missing -> "No link"
     Route.Pending -> "Link pending, not confirmed"
@@ -85,17 +102,6 @@ fun fixResultText(result: LinkFixResult, name: String) = when (result) {
         "$name's app did not confirm the link. The code may come from someone else, or ARQS Chat was closed there. Try " +
             "again with a new code. If $name lost their identity, you have to pair again with New contact."
     LinkFixResult.NoServer -> "The server could not be reached. Try again."
-}
-
-/** How long a code still works, or null once it has run out. */
-fun codeTimeLeft(expiresAt: Instant, now: Instant): String? {
-    val seconds = java.time.Duration.between(now, expiresAt).seconds
-    return when {
-        seconds <= 0 -> null
-        seconds < 60 -> "Less than a minute left"
-        seconds < 120 -> "1 minute left"
-        else -> "${seconds / 60} minutes left"
-    }
 }
 
 fun errorText(error: ChatError): String = when (error.code) {

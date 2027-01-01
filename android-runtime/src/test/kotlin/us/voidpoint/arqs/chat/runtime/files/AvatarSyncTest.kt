@@ -97,6 +97,52 @@ class AvatarSyncTest {
         assertNotNull(bob.contactOf(alice).receivedAvatarRef)
     }
 
+    /** Red is what the circle shows. Nothing of the green around it may arrive, also of a picture set in 0.37.5. */
+    @Test
+    fun onlyTheSquareIsSentAndAdjustingSendsItAgain() = runBlocking {
+        fun striped(width: Int, height: Int) = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+            val side = minOf(width, height)
+            it.eraseColor(android.graphics.Color.GREEN)
+            val x = (width - side) / 2f
+            val y = (height - side) / 2f
+            android.graphics.Canvas(it).drawRect(x, y, x + side, y + side, android.graphics.Paint().apply { color = android.graphics.Color.RED })
+        }.let { made -> ByteArrayOutputStream().also { made.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray() }
+        val alice = node()
+        val bob = node()
+        connect(alice, bob)
+        for ((width, height) in listOf(1600 to 400, 300 to 900, 4000 to 3000)) {
+            alice.runtime.pictures.setOwn(AvatarInput(striped(width, height)))
+            settle(alice, bob)
+            val got = BitmapFactory.decodeFile(bob.runtime.pictures.file(bob.contactOf(alice).receivedAvatarRef!!)!!.path)
+            assertEquals("$width x $height", minOf(width, height, 512), got.width)
+            assertEquals(got.width, got.height)
+            for (x in 4 until got.width - 4 step 7) for (y in listOf(4, got.height / 2, got.height - 5)) {
+                assertEquals("$width x $height at $x $y", true, android.graphics.Color.green(got.getPixel(x, y)) < 60)
+            }
+        }
+        val before = bob.contactOf(alice).receivedAvatarRevision
+        alice.runtime.pictures.setOwn(AvatarInput(striped(300, 300), striped(900, 300), us.voidpoint.arqs.chat.contract.PicturePart.Middle), adjusted = true)
+        settle(alice, bob)
+        assertEquals(before + 1, bob.contactOf(alice).receivedAvatarRevision)
+        assertEquals(300, bob.width(bob.contactOf(alice).receivedAvatarRef!!))
+    }
+
+    @Test
+    fun adjustingAPictureThatWasNeverSharedDoesNotShareIt() = runBlocking {
+        val alice = node()
+        val bob = node()
+        connect(alice, bob)
+        alice.runtime.pictures.setOwn(picture(64))
+        val dao = alice.chat.installationDao()
+        dao.updateInstallation(dao.installation()!!.copy(shareAvatar = false, avatarRevision = 0))
+        alice.runtime.pictures.setOwn(picture(65), adjusted = true)
+        settle(alice, bob)
+        assertNull(bob.contactOf(alice).receivedAvatarRef)
+        alice.runtime.pictures.shareOwn()
+        settle(alice, bob)
+        assertEquals(65, bob.width(bob.contactOf(alice).receivedAvatarRef!!))
+    }
+
     @Test
     fun aContactOnAnOlderBuildOrABlockedOneGetsOrKeepsNothing() = runBlocking {
         val alice = node()

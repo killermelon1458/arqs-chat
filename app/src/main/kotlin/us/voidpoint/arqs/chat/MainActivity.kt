@@ -27,7 +27,10 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import java.util.UUID
+import us.voidpoint.arqs.chat.contract.Direction
 import us.voidpoint.arqs.chat.contract.IdentityStatus
+import us.voidpoint.arqs.chat.contract.MessageId
 import us.voidpoint.arqs.chat.ui.AppViewModel
 import us.voidpoint.arqs.chat.ui.ChatApp
 import us.voidpoint.arqs.chat.ui.logic.Screen
@@ -46,6 +49,8 @@ class MainActivity : ComponentActivity() {
     /** The conversation of a tapped notification, until it has been opened. */
     private var requested by mutableStateOf<String?>(null)
 
+    private var requestedPicture: String? = null
+
     private lateinit var model: AppViewModel
 
     private val engine get() = (application as ChatApplication).engine
@@ -60,7 +65,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val engine = engine
         model = ViewModelProvider(this, viewModelFactory {
-            initializer { AppViewModel(engine, createSavedStateHandle()) }
+            initializer { AppViewModel(engine, createSavedStateHandle(), (application as ChatApplication).largePictures) }
         })[AppViewModel::class.java]
         setContent {
             val loaded by engine.loaded.collectAsStateWithLifecycle()
@@ -79,13 +84,16 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(requested) {
                 val target = requested ?: return@LaunchedEffect
                 // The contacts and the groups load separately.
+                val picture = requestedPicture?.split('/')?.let { MessageId(UUID.fromString(it[0])) to Direction.valueOf(it[1]) }
+                requestedPicture = null
                 val found = combine(engine.conversations, engine.groups) { rows, groups ->
-                    rows.find { it.id.value.toString() == target }?.let { Screen.Chat(it.id, it.contact) }
+                    rows.find { it.id.value.toString() == target }?.let { Screen.Chat(it.id, it.contact, picture?.first) }
                         ?: groups.find { it.conversation.value.toString() == target }
-                            ?.let { Screen.Group(it.conversation) }
+                            ?.let { Screen.Group(it.conversation, picture?.first) }
                 }.filterNotNull().first()
                 model.home()
                 model.navigate(found)
+                model.openPicture = picture
                 requested = null
             }
             // Not before there is an identity: Settings, where this can be turned off, comes after setup.
@@ -106,7 +114,10 @@ class MainActivity : ComponentActivity() {
     /** Also covers a tap while this activity was behind another one of the app. */
     override fun onResume() {
         super.onResume()
-        NotificationOpen.take()?.let { requested = it }
+        NotificationOpen.take()?.let {
+            requestedPicture = NotificationOpen.takePicture()
+            requested = it
+        }
         // Shown once the app is set up.
         ShareInto.take()?.let(model::share)
     }

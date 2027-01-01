@@ -22,6 +22,7 @@ fun ChatApp(model: AppViewModel) {
     val installation by model.engine.installation.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val playback = remember(context) { Playback.of(context) }
+    LaunchedEffect(model) { model.pictures.tidy(context) }
     SideEffect {
         playback.showNames = preferences.notificationPreviews
         model.onDeleted = {
@@ -86,11 +87,16 @@ private fun Screens(model: AppViewModel) {
                 Screen.Search -> SearchScreen(model)
                 Screen.NewChat -> NewChatScreen(model)
                 Screen.Settings -> SettingsScreen(model)
+                is Screen.SettingsOf -> SettingsSection(model, screen.section)
+                is Screen.Downloads -> DownloadsScreen(model, screen)
                 Screen.ShareTo -> ShareScreen(model)
                 is Screen.Chat -> ChatScreen(model, screen)
                 is Screen.Contact -> ContactScreen(model, screen.id)
+                is Screen.ChatSettings -> ChatSettingsScreen(model, screen.contact)
+                is Screen.ChatConnection -> ChatConnectionScreen(model, screen.contact)
                 is Screen.Group -> GroupScreen(model, screen)
                 is Screen.GroupDetails -> GroupDetailsScreen(model, screen.id)
+                is Screen.GroupSettings -> GroupSettingsScreen(model, screen.id)
                 is Screen.NewGroup -> NewGroupScreen(model, screen.preselected)
                 is Screen.FixLink -> FixLinkScreen(model, screen.contact)
                 is Screen.Pairing -> PairingScreen(model, screen.session)

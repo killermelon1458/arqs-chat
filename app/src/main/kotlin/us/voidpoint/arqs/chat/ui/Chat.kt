@@ -15,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -76,7 +77,6 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
     val scope = rememberCoroutineScope()
     var delete by remember { mutableStateOf<Message?>(null) }
     var resending by remember { mutableStateOf<Message?>(null) }
-    var menu by remember { mutableStateOf(false) }
     // The message whose menu is open and where its bubble was.
     var held by remember { mutableStateOf<Pair<String, IntRect>?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
@@ -117,7 +117,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 colors = barColors(),
                 title = {
                     Row(
-                        Modifier.fillMaxWidth().clickable(onClickLabel = "Contact details") {
+                        Modifier.fillMaxWidth().clickable(onClickLabel = "Open the contact") {
                             model.navigate(Screen.Contact(screen.contact))
                         }.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -128,15 +128,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     }
                 },
                 navigationIcon = { BackButton(model::back) },
-                actions = {
-                    IconButton(onClick = { menu = true }, Modifier.size(48.dp)) { Icon(Icons.Default.MoreVert, "Chat options") }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem({ Label("Contact details") }, {
-                            menu = false
-                            model.navigate(Screen.Contact(screen.contact))
-                        })
-                    }
-                },
+                actions = { SettingsButton("Chat settings") { model.navigate(Screen.ChatSettings(screen.contact)) } },
             )
         },
         bottomBar = {
@@ -144,11 +136,8 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 gate.reason?.let { reason ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(reason, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                        val fix = gate.help == RouteHelp.FixLink
-                        TextButton(onClick = {
-                            model.navigate(if (fix) Screen.FixLink(screen.contact) else Screen.Contact(screen.contact))
-                        }) {
-                            Label(if (fix) "Fix link" else if (gate.help == RouteHelp.Unblock) "Unblock" else "Details")
+                        TextButton(onClick = { model.navigate(solve(gate.help, screen.contact)) }) {
+                            Label(if (gate.help == RouteHelp.FixLink) "Fix link" else if (gate.help == RouteHelp.Unblock) "Unblock" else "Details")
                         }
                     }
                 }
@@ -159,7 +148,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 ComposerBar(
                     text = composer.text,
                     reply = replyTo?.let { original?.text ?: "Original message" },
-                    replyThumbnail = original?.let { rememberPhoto(model, screen.id, it) },
+                    replyThumbnail = original?.let { rememberPhoto(model, screen.id, it)?.image },
                     canSend = if (pending.isEmpty()) canSend(gate, composer.text, composer.inFlight)
                     else gate.live && acceptsFiles && !composer.inFlight && pending.all { it.ready },
                     onText = { model.edit(screen.id, it, composer.replyTo) },
@@ -174,6 +163,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                     },
                     waiting = pending,
                     onRemove = { model.removeAttachment(screen.id, it) },
+                    onSendLocation = { model.sendWithLocation(screen.id, it) },
                     voice = rememberVoice(model, screen.id),
                 )
             }
@@ -205,7 +195,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     highlighted = highlighted == message.order.toString(),
                                     sendAllowed = gate.live,
                                     onRetry = { model.submit(Command.RetryMessage(screen.id, message.id)) },
-                                    onRepair = { model.navigate(if (gate.help == RouteHelp.FixLink) Screen.FixLink(screen.contact) else Screen.Contact(screen.contact)) },
+                                    onRepair = { model.navigate(solve(gate.help, screen.contact)) },
                                     onJump = { jumpTo = it.value.toString() },
                                     onMenu = { held = key to it },
                                     onRemoveReaction = {
@@ -217,6 +207,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                                     quoted = quotedPhoto(model, screen.id, shown.messages, message),
                                     onOpenPhoto = { files.view(message) },
                                     onOpenFile = { menu -> files.open(message, menu) },
+                                    large = files.large(message),
                                     onDownload = { files.download(message) },
                                     onUseMobileData = { files.useMobileData(message) },
                                     onPause = { files.pause(message) },
@@ -259,6 +250,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
                 onResend = { resending = message },
                 onCancelSending = { files.cancel(message) },
                 onDelete = { delete = message },
+                large = files.large(message),
             ),
             { held = null },
             reactionRow(message) { held = null },
@@ -296,7 +288,7 @@ fun ChatScreen(model: AppViewModel, screen: Screen.Chat) {
 @Composable
 internal fun quotedPhoto(model: AppViewModel, conversation: ConversationId, messages: List<Message>, message: Message): Quoted? {
     val target = message.reply?.let { reply -> messages.singleOrNull { it.id == reply.target } } ?: return null
-    return rememberPhoto(model, conversation, target)?.let { Quoted(it) }
+    return rememberPhoto(model, conversation, target)?.let { Quoted(it.image) }
 }
 
 /** Follows new messages only while the user is already at the newest one. */
@@ -391,6 +383,7 @@ fun ComposerBar(
     onAttachUnavailable: () -> Unit = {},
     waiting: List<PendingAttachment> = emptyList(),
     onRemove: (UUID) -> Unit = {},
+    onSendLocation: (UUID) -> Unit = {},
     replyThumbnail: ImageBitmap? = null,
     /** False where files cannot be sent at all, as in a group. */
     attachments: Boolean = true,
@@ -432,7 +425,7 @@ fun ComposerBar(
                     if (waiting.isNotEmpty()) {
                         // Scrolls, so that many of them leave room for the text and the chat.
                         Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-                            waiting.forEach { key(it.id) { AttachmentPreview(it) { onRemove(it.id) } } }
+                            waiting.forEach { key(it.id) { AttachmentPreview(it, { onSendLocation(it.id) }) { onRemove(it.id) } } }
                         }
                         if (waiting.size > 1) {
                             Text(
@@ -467,11 +460,16 @@ private fun mayBeDrawing(attachment: PendingAttachment) = Svg.drawer != null &&
     (attachment.mediaType == "image/svg+xml" || attachment.name.endsWith(".svg", ignoreCase = true))
 
 @Composable
-private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Unit) {
-    val thumbnail by produceState<ImageBitmap?>(null, attachment.id, attachment.ready) {
-        value = if (!attachment.photo && !mayBeDrawing(attachment)) null else {
-            val bytes = attachment.bytes ?: withContext(Dispatchers.IO) { runCatching { attachment.source?.readBytes() }.getOrNull() }
-            bytes?.let { decodeImage(it, 256) }
+private fun AttachmentPreview(attachment: PendingAttachment, onSendLocation: () -> Unit, onRemove: () -> Unit) {
+    val thumbnail by produceState<ImageBitmap?>(null, attachment.id, attachment.prepared) {
+        value = when {
+            mayBeDrawing(attachment) ->
+                (attachment.bytes ?: withContext(Dispatchers.IO) { runCatching { attachment.source?.readBytes() }.getOrNull() })
+                    ?.let { decodeImage(it, 256) }
+            !attachment.photo || !attachment.prepared -> null
+            else -> withContext(Dispatchers.IO) {
+                runCatching { StoredPhoto(attachment.source, attachment.bytes).open()?.whole(256)?.asImageBitmap() }.getOrNull()
+            }
         }
     }
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp)) {
@@ -483,7 +481,7 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
                         picture, "Photo to send", Modifier.height(96.dp).widthIn(max = 160.dp),
                         contentScale = ContentScale.Fit,
                     )
-                    !attachment.ready && attachment.error == null ->
+                    !attachment.prepared && attachment.error == null ->
                         CircularProgressIndicator(Modifier.size(32.dp))
                     attachment.voice != null -> VoicePreview(attachment, attachment.voice)
                     else -> Text("${shortName(attachment.name)}, ${formatSize(attachment.size)}", maxLines = 3)
@@ -493,6 +491,18 @@ private fun AttachmentPreview(attachment: PendingAttachment, onRemove: () -> Uni
                 if (attachment.voice != null) Icon(Icons.Default.Delete, "Delete recording")
                 else Icon(Icons.Default.Close, "Remove attachment")
              }
+        }
+        attachment.location?.let { location ->
+            Text(
+                if (location == LocationLeft.Certain) "This photo holds its location, which cannot be removed."
+                else "The location cannot be removed from this photo, if it holds one.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            // Alike and one under the other, as the message box is narrow and neither is suggested.
+            Column(Modifier.fillMaxWidth().padding(end = 12.dp)) {
+                OutlinedButton(onSendLocation, Modifier.fillMaxWidth()) { Label("Send it with its location") }
+                OutlinedButton(onRemove, Modifier.fillMaxWidth()) { Label("Do not send") }
+            }
         }
         attachment.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

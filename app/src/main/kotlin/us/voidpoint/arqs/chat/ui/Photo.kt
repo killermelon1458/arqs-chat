@@ -1,6 +1,5 @@
 package us.voidpoint.arqs.chat.ui
 
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
@@ -9,7 +8,9 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -19,6 +20,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.viewModelScope
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.Image
@@ -42,15 +44,23 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.*
 import us.voidpoint.arqs.chat.svg.*
@@ -61,44 +71,20 @@ private const val DRAWING_SIDE = 2048
 
 data class PhotoKey(val conversation: ConversationId, val message: MessageId, val direction: Direction)
 
-/** A drawing too, in builds that show them. Of a photo the bounds are checked before decoding, and one frame is decoded. */
+/** A drawing too, in builds that show them. Of a photo the header is checked before decoding, and one frame is decoded. */
 suspend fun decodeImage(bytes: ByteArray, maxSide: Int): ImageBitmap? = withContext(Dispatchers.Default) {
     if (Svg.shows(bytes)) return@withContext Svg.draw(bytes, SvgAsk(minOf(maxSide, DRAWING_SIDE)))?.asImageBitmap()
-    if (!looksLikeImage(bytes)) return@withContext null
-    runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (!imageBoundsAllowed(bounds.outWidth, bounds.outHeight)) null
-        else previewBitmap(bytes, maxSide)?.asImageBitmap()
-    }.getOrNull() // includes running out of memory
-}
-
-/** Aside, because a file made for it can take a moment. */
-private suspend fun isDrawing(bytes: ByteArray) = withContext(Dispatchers.Default) { Svg.shows(bytes) }
-
-/** Photos and drawings, each with a queue of its own: a drawing that takes long never holds up a photo. */
-class PictureCache(private val read: suspend (PhotoKey) -> ByteArray?) {
-    private val found = mutableSetOf<PhotoKey>()
-    private val photos = LoadCache<PhotoKey, ImageBitmap>(12) { key ->
-        val bytes = read(key)
-        if (bytes != null && isDrawing(bytes)) null.also { found += key } else bytes?.let { decodeImage(it, 1024) }
-    }
-    private val drawings = LoadCache<PhotoKey, ImageBitmap>(12) { key -> read(key)?.let { decodeImage(it, 1024) } }
-
-    fun peek(key: PhotoKey): ImageBitmap? = photos.peek(key) ?: drawings.peek(key)
-
-    suspend fun get(key: PhotoKey): ImageBitmap? =
-        peek(key) ?: (if (key in found) null else photos.get(key)) ?: if (key in found) drawings.get(key) else null
+    runCatching { PhotoFile.of(bytes)?.whole(maxSide)?.asImageBitmap() }.getOrNull() // includes running out of memory
 }
 
 /** The picture of a message, or null when it is not a displayable image. */
 @Composable
-fun rememberPhoto(model: AppViewModel, conversation: ConversationId, message: Message): ImageBitmap? {
+fun rememberPhoto(model: AppViewModel, conversation: ConversationId, message: Message): ChatPhoto? {
     val attachment = message.attachment
     // A video is never a picture, and need not be read into memory to find that out.
     val video = canPlay(message)
     val key = PhotoKey(conversation, message.id, message.direction)
-    val photo by produceState(model.photos.peek(key), key, attachment?.available) {
+    val photo by produceState(model.photos.peek(key), key, attachment?.available, model.photos.renewed[key]) {
         value = if (attachment?.available == true && !video) model.photos.get(key) else null
     }
     return photo
@@ -106,9 +92,14 @@ fun rememberPhoto(model: AppViewModel, conversation: ConversationId, message: Me
 
 class PhotoActions(
     val onReply: () -> Unit, val onSave: () -> Unit, val onInfo: () -> Unit, val onDelete: () -> Unit,
-    /** Offered for a drawing, which other apps may show better. */
+    /** Offered for a drawing, which other apps may show better, and for a raw photo, which they can develop. */
     val onOpenElsewhere: () -> Unit = {},
 )
+
+/** At most so many pixels on the longer side; the part on the screen is read anew when it is enlarged. */
+private const val WHOLE = 4096
+
+private class OpenedPhoto(val whole: ImageBitmap?, val drawing: ByteArray?, val photo: PictureParts?)
 
 /** A full screen window of its own: Back closes it and the chat behind stays where it was. */
 @Composable
@@ -118,14 +109,30 @@ fun PhotoViewer(
     message: Message,
     actions: PhotoActions,
     onClose: () -> Unit,
+    large: LargeSlot? = null,
 ) {
     val attachment = message.attachment ?: return
-    var drawing by remember { mutableStateOf<ByteArray?>(null) }
-    val full by produceState<ImageBitmap?>(null, messageKey(message)) {
-        val bytes = model.engine.fileBytes(conversation, message.id, message.direction) ?: return@produceState
-        drawing = bytes.takeIf { isDrawing(it) }
-        // One that is too much at this size is still there as the chat shows it.
-        value = decodeImage(bytes, 4096) ?: model.photos.peek(PhotoKey(conversation, message.id, message.direction))
+    val key = PhotoKey(conversation, message.id, message.direction)
+    val reading = remember { Mutex() }
+    val opened by produceState<OpenedPhoto?>(null, messageKey(message)) {
+        // What the chat shows, until there is something better.
+        model.photos.peek(key)?.let { value = OpenedPhoto(it.image, null, null) }
+        val stored = model.engine.storedPhoto(key) ?: return@produceState
+        val drawing = withContext(Dispatchers.IO) { runCatching { stored.drawing() }.getOrNull() }
+        var photo: PictureParts? = null
+        try {
+            // Kept from in there, so that it is closed also when the viewer is left before it was opened.
+            if (drawing == null) withContext(Dispatchers.IO) { photo = runCatching { stored.parts() }.getOrNull() }
+            val whole = if (drawing != null) decodeImage(drawing, WHOLE) else withContext(Dispatchers.IO) {
+                // Half of it is still sharp on most screens when there is not enough memory for more.
+                listOf(WHOLE, WHOLE / 2).firstNotNullOfOrNull { runCatching { photo?.whole(it) }.getOrNull() }?.asImageBitmap()
+            }
+            // One that is too much at this size is still there as the chat shows it.
+            value = OpenedPhoto(whole ?: model.photos.peek(key)?.image, drawing, photo)
+            awaitCancellation()
+        } finally {
+            photo?.let { model.viewModelScope.launch(Dispatchers.IO) { reading.withLock { it.close() } } }
+        }
     }
     Window(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var shown by rememberSaveable { mutableStateOf(true) }
@@ -133,8 +140,42 @@ fun PhotoViewer(
         val visible = shown || exploring
         ViewerWindow(visible)
         PhotoViewerContent(
-            full, attachment.name, attachment.size, visible, { if (!exploring) shown = !shown }, actions, onClose,
-            drawing?.let { bytes -> { part -> Svg.draw(bytes, SvgAsk(0, part))?.asImageBitmap() } },
+            opened?.whole, attachment.name, attachment.size, visible, { if (!exploring) shown = !shown }, actions, onClose,
+            opened?.let { now ->
+                now.drawing?.let { bytes -> { part -> Svg.draw(bytes, SvgAsk(0, part))?.asImageBitmap() } }
+                    ?: now.photo?.let { photo ->
+                        { part ->
+                            // Waits for the one before it, which cannot be stopped while it is decoded.
+                            reading.withLock {
+                                withContext(Dispatchers.IO) {
+                                    val asked = coroutineContext
+                                    runCatching {
+                                        photo.part(Part(part.left, part.top, part.right, part.bottom), part.width, part.height) { asked.isActive }
+                                    }.getOrNull()?.asImageBitmap()
+                                }
+                            }
+                        }
+                    }
+            },
+            first = opened?.photo?.let { photo ->
+                { part ->
+                    reading.withLock {
+                        withContext(Dispatchers.IO) {
+                            runCatching { photo.quick(Part(part.left, part.top, part.right, part.bottom), part.width, part.height) }.getOrNull()?.asImageBitmap()
+                        }
+                    }
+                }
+            },
+            pixels = opened?.photo?.size?.let { IntSize(it.width, it.height) },
+            raw = opened?.photo?.raw == true,
+            large = large?.let { slot ->
+                when (val state = slot.state) {
+                    is LargeState.Offered -> Triple("View picture", Icons.Default.ZoomIn) { onClose(); slot.onView() }
+                    // It ends here before it is taken away.
+                    is LargeState.Ready -> Triple(freeLabel(state), Icons.Default.CleaningServices) { onClose(); slot.onFree() }
+                    else -> null
+                }
+            },
         )
     }
 }
@@ -197,21 +238,32 @@ fun PhotoViewerContent(
     onTap: () -> Unit,
     actions: PhotoActions,
     onClose: () -> Unit,
-    /** Draws one part of a drawing anew, so that it stays sharp when enlarged. Null for a photo. */
+    /** Draws or reads one part anew, so that it is sharp when enlarged. */
     sharpen: (suspend (SvgPart) -> ImageBitmap?)? = null,
+    /** How large a photo is; null for a drawing, which has no pixels. */
+    pixels: IntSize? = null,
+    /** The picture inside a raw photo is what is seen. */
+    raw: Boolean = false,
+    /** What can be done with a very large picture. */
+    large: Triple<String, ImageVector, () -> Unit>? = null,
+    /** Something less sharp until [sharpen] is done, where that takes long. */
+    first: (suspend (SvgPart) -> ImageBitmap?)? = null,
 ) {
-    val most = if (sharpen == null) 8f else 20f
     var area by remember { mutableStateOf(IntSize.Zero) }
+    val most by rememberUpdatedState(if (pixels == null) if (sharpen == null) 8f else 20f else mostZoom(area, pixels))
+    // As it was fitted into the window. A better picture that arrives meanwhile does not interrupt the fingers.
+    val ratio by rememberUpdatedState(photo?.let { it.width.toFloat() / it.height })
     var sharp by remember { mutableStateOf<Pair<Rect, ImageBitmap>?>(null) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var zoom by remember { mutableStateOf(Zoom()) }
+    var fingers by remember { mutableIntStateOf(0) }
     val tap by rememberUpdatedState(onTap)
     var tooSlow by remember { mutableStateOf(false) }
-    if (sharpen != null && photo != null && !tooSlow) LaunchedEffect(scale, offset, area, photo) {
+    if (sharpen != null && photo != null && !tooSlow) LaunchedEffect(zoom, area, photo) {
         // Not while fingers are still moving.
         delay(150)
-        val seen = seenPart(area, photo.width.toFloat() / photo.height, scale, offset) ?: return@LaunchedEffect
+        val seen = seenPart(area, photo.width.toFloat() / photo.height, zoom.scale, zoom.offset, pixels) ?: return@LaunchedEffect
         // One part that fails is enough: the enlarged picture stays, without another wait at each movement.
+        first?.invoke(seen.second)?.let { sharp = seen.first to it }
         val part = sharpen(seen.second)
         if (part == null) tooSlow = true else sharp = seen.first to part
     }
@@ -220,24 +272,27 @@ fun PhotoViewerContent(
     val insets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
-            Modifier.fillMaxSize().clipToBounds().testTag("photo").onSizeChanged { area = it }
-                .pointerInput(most) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, most)
-                        val limit = Offset(this.size.width * (scale - 1) / 2f, this.size.height * (scale - 1) / 2f)
-                        offset = Offset(
-                            (offset.x + pan.x).coerceIn(-limit.x, limit.x),
-                            (offset.y + pan.y).coerceIn(-limit.y, limit.y),
-                        )
+            Modifier.fillMaxSize().clipToBounds().testTag("photo")
+                .onSizeChanged { new ->
+                    // The same place stays in the middle when the device is turned.
+                    ratio?.let { zoom = zoom.turned(area, new, it, most) }
+                    if (new != area) sharp = null // Its place was in the window as it was.
+                    area = new
+                }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope { while (true) fingers = awaitPointerEvent(PointerEventPass.Initial).changes.count { it.pressed } }
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { centroid, pan, by, _ ->
+                        ratio?.let { zoom = if (fingers > 1) zoom.pinched(area, it, most, centroid, pan, by) else zoom.dragged(area, it, pan) }
                     }
                 }
                 // Cancelled by a drag or a pinch, which the detector above consumes.
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { tap() },
-                        onDoubleTap = {
-                            scale = if (scale > 1f) 1f else 3f
-                            offset = Offset.Zero
+                        onDoubleTap = { place ->
+                            ratio?.let { zoom = if (zoom.scale > 1f) Zoom() else zoom.pinched(area, it, most, place, by = 3f) }
                         },
                     )
                 },
@@ -247,14 +302,14 @@ fun PhotoViewerContent(
             else Image(
                 photo, "Picture: $name",
                 Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
+                    scaleX = zoom.scale
+                    scaleY = zoom.scale
+                    translationX = zoom.offset.x
+                    translationY = zoom.offset.y
                 }.drawWithContent {
                     drawContent()
                     val (place, picture) = sharp ?: return@drawWithContent
-                    if (scale > 1f) withTransform({
+                    if (zoom.scale > 1f) withTransform({
                         translate(place.left, place.top)
                         scale(place.width / picture.width, place.height / picture.height, Offset.Zero)
                     }) { drawImage(picture) }
@@ -272,7 +327,7 @@ fun PhotoViewerContent(
             IconButton(onClick = onClose, Modifier.size(48.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(shortName(name), color = Color.White, maxLines = 2)
-                Text(formatSize(size), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                Text((if (raw) "RAW, " else "") + formatSize(size), color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
         }
         Row(
@@ -281,33 +336,98 @@ fun PhotoViewerContent(
         ) {
             Control("Reply", Icons.AutoMirrored.Filled.Reply, actions.onReply)
             Control("Save", Icons.Default.Download, actions.onSave)
-            if (sharpen != null) Control("Open in another app", Icons.AutoMirrored.Filled.OpenInNew, actions.onOpenElsewhere)
+            if (sharpen != null && pixels == null || raw) Control("Open in another app", Icons.AutoMirrored.Filled.OpenInNew, actions.onOpenElsewhere)
+            large?.let { (label, icon, run) -> Control(label, icon, run) }
             Control("Info", Icons.Default.Info, actions.onInfo)
             Control("Delete from this device", Icons.Default.Delete, actions.onDelete)
         }
     }
 }
 
+/** Enough to see each pixel of a photo as a small square, and at least as much as for a small one. */
+internal fun mostZoom(area: IntSize, pixels: IntSize): Float {
+    if (area.width <= 0 || area.height <= 0) return 8f
+    val fitted = minOf(area.width.toFloat(), area.height * pixels.width.toFloat() / pixels.height)
+    return (2 * pixels.width / fitted).coerceIn(8f, 200f)
+}
+
+/** How large a picture with this [ratio] is when it just fits into [area]. */
+private fun fitted(area: IntSize, ratio: Float): Size {
+    val width = minOf(area.width.toFloat(), area.height * ratio)
+    return Size(width, width / ratio)
+}
+
+/** A picture that was fitted into a window, then enlarged about its middle by [scale] and moved by [offset]. */
+internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero) {
+    /**
+     * Enlarged [by] about the place [at] in the [area] and moved by [pan]: what was seen at [at] is then at [at] + [pan].
+     * Beside a picture of another shape than the window is empty space, which the same place would else have to leave as
+     * the picture grows into it. So each edge may stay where it was when the picture was fitted, and never further in.
+     */
+    fun pinched(area: IntSize, ratio: Float, most: Float, at: Offset, pan: Offset = Offset.Zero, by: Float = 1f): Zoom {
+        if (area.width <= 0 || area.height <= 0) return this
+        val next = (scale * by).coerceIn(1f, most)
+        val from = at - Offset(area.width / 2f, area.height / 2f)
+        val to = from + pan - (from - offset) * (next / scale)
+        val room = fitted(area, ratio) * ((next - 1) / 2)
+        return Zoom(next, Offset(to.x.coerceIn(-room.width, room.width), to.y.coerceIn(-room.height, room.height)))
+    }
+
+    /** Moved by one finger. Each edge can be reached; what is empty beyond it never becomes more. */
+    fun dragged(area: IntSize, ratio: Float, pan: Offset): Zoom {
+        val (x, y) = room(area, ratio)
+        val to = offset + pan
+        return copy(offset = Offset(
+            to.x.coerceIn(minOf(-x, offset.x), maxOf(x, offset.x)), to.y.coerceIn(minOf(-y, offset.y), maxOf(y, offset.y)),
+        ))
+    }
+
+    /** The same place in the middle of a window that has become [new]. */
+    fun turned(old: IntSize, new: IntSize, ratio: Float, most: Float): Zoom {
+        if (old.width <= 0 || old.height <= 0 || new.width <= 0 || new.height <= 0) return this
+        val next = copy(scale = scale.coerceAtMost(most))
+        val (x, y) = next.room(new, ratio)
+        val to = offset * (fitted(new, ratio).width / fitted(old, ratio).width * next.scale / scale)
+        return next.copy(offset = Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y)))
+    }
+
+    /** How far it can move until an edge is at the window's. A side that fits into the window stays in the middle. */
+    private fun room(area: IntSize, ratio: Float): Offset {
+        val shown = fitted(area, ratio) * scale
+        return Offset(((shown.width - area.width) / 2).coerceAtLeast(0f), ((shown.height - area.height) / 2).coerceAtLeast(0f))
+    }
+}
+
 /**
  * What an [area] shows of a picture with this [ratio] that was fitted into it and then enlarged about
- * its middle: its place in the area before enlarging, and the same part for drawing it anew.
+ * its middle: its place in the area before enlarging, and the same part for drawing it anew. Of a photo with so
+ * many [pixels] it is made of whole ones, as only those can be cut out: otherwise it would move a little when it is sharp.
  */
-internal fun seenPart(area: IntSize, ratio: Float, scale: Float, offset: Offset): Pair<Rect, SvgPart>? {
+internal fun seenPart(area: IntSize, ratio: Float, scale: Float, offset: Offset, pixels: IntSize? = null): Pair<Rect, SvgPart>? {
     if (scale <= 1f || area.width <= 0 || area.height <= 0) return null
-    val width = minOf(area.width.toFloat(), area.height * ratio)
-    val height = width / ratio
+    val (width, height) = fitted(area, ratio)
     val middle = Offset(area.width / 2f, area.height / 2f)
     val whole = Rect(middle - Offset(width / 2, height / 2), Size(width, height))
     val corner = middle - (middle + offset) / scale
     val seen = whole.intersect(Rect(corner, Size(area.width / scale, area.height / scale)))
     if (seen.width <= 0 || seen.height <= 0) return null
-    return seen to SvgPart(
-        (seen.left - whole.left) / width, (seen.top - whole.top) / height,
-        (seen.right - whole.left) / width, (seen.bottom - whole.top) / height,
-        (seen.width * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
-        (seen.height * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
+    val exact = pixels?.let {
+        val one = Size(width / it.width, height / it.height)
+        fun column(x: Float, round: (Float) -> Float) = whole.left + round((x - whole.left) / one.width).coerceIn(0f, it.width.toFloat()) * one.width
+        fun row(y: Float, round: (Float) -> Float) = whole.top + round((y - whole.top) / one.height).coerceIn(0f, it.height.toFloat()) * one.height
+        Rect(column(seen.left, ::floor), row(seen.top, ::floor), column(seen.right, ::ceil), row(seen.bottom, ::ceil))
+    } ?: seen
+    // A little inside of those pixels, so that rounding does not add the next ones.
+    val inside = if (pixels == null) Offset.Zero else Offset(INSIDE / pixels.width, INSIDE / pixels.height)
+    return exact to SvgPart(
+        (exact.left - whole.left) / width + inside.x, (exact.top - whole.top) / height + inside.y,
+        (exact.right - whole.left) / width - inside.x, (exact.bottom - whole.top) / height - inside.y,
+        (exact.width * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
+        (exact.height * scale).roundToInt().coerceIn(1, SvgDrawing.MAX_SIDE),
     )
 }
+
+private const val INSIDE = .1f
 
 @Composable
 internal fun RowScope.Control(label: String, icon: ImageVector, onClick: () -> Unit) {

@@ -138,6 +138,8 @@ data class PairingSession(
      * server change replaces. Null without an account then, and in sessions from earlier builds.
      */
     val accountRef: String? = null,
+    /** The end of the invitation as the inviter states it, when that is plausible. Only for showing the time. */
+    val statedEnd: Instant? = null,
 ) {
 
     /** Contract-facing view of this session. */
@@ -157,6 +159,8 @@ data class PairingSession(
         awaitingPeer = peerConfirmation == PeerConfirmation.Awaited && !routeAbandoned,
         peerConfirmed = peerConfirmation == PeerConfirmation.Confirmed ||
             peerConfirmation == PeerConfirmation.Announced,
+        statedEnd = statedEnd,
+        approvalRecorded = approval != null && isPending(),
     )
 
     /** Whether this session is still in a pending (non-terminal) stage. */

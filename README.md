@@ -8,12 +8,14 @@ ARQS Chat is an Android app for private, end-to-end encrypted chats with people 
 
 - Messages with replies, emoji reactions, delivery and read marks, drafts and search
 - Voice messages
-- Photos, videos, audio and files of any type, never shrunk or compressed. A file of 1 GB has been sent between real phones. Transfers can be paused, go on after an interruption, and follow the limits you set for Wi-Fi and mobile data
+- Photos, videos, audio and files of any type, never shrunk or compressed. The location is removed from photos before they are sent. A file of 1.3 GB has been sent between real phones. Transfers can be paused, go on after an interruption, and follow the limits you set for Wi-Fi and mobile data
+- Photos up to about 200 megapixels, sharp when enlarged, and raw photos (DNG) with the picture the camera stored in them. Even larger JPEGs open after a tap on **View picture**
 - Video and audio playback inside the app
 - SVG drawings, shown like pictures
-- Group chats of 3 to 16 people, with everything above
+- Group chats of 3 to 16 people, with everything above, and who has read a message
 - Sharing text, pictures and files into a chat from other apps
-- Color themes, light and dark, mute, block, nicknames and pictures that stay on your phone
+- A profile picture, of which only the part you choose is sent, and only if you share it
+- Color themes, light and dark, mute, block, nicknames and pictures of contacts that stay on your phone
 - **Fix link**, which reconnects two people who already trust each other, without pairing again
 
 ## Install

@@ -14,14 +14,18 @@ internal object HeifCleaner {
         "mdcv", "cclv", "rloc", "lsel", "oinf", "tols", "a1op", "a1lx",
     )
 
-    private class Box(val type: String, val start: Int, val body: Int, val end: Int)
-    private class Extent(val from: Int, val to: Int)
-    private class Refused : RuntimeException()
+    private const val MOST = 100_000
 
-    fun clean(bytes: ByteArray): ByteArray = Cleaning(bytes.copyOf()).run()
+    private class Box(val type: String, val start: Long, val body: Long, val end: Long)
+    private class Extent(val from: Long, val to: Long)
 
-    private class Cleaning(private val b: ByteArray) {
-        fun run(): ByteArray {
+    fun clean(bytes: PhotoBytes): CleanedSource = Cleaning(bytes).run()
+
+    private class Cleaning(private val b: PhotoBytes) {
+        /** What is read is always the photo as it came. */
+        private val out = Overwrites(b)
+
+        fun run(): CleanedSource {
             val top = boxes(0, b.size, tolerateTail = true)
             if (top.firstOrNull()?.type != "ftyp" || top.any { it.type == "moov" }) throw Refused()
             val meta = top.singleOrNull { it.type == "meta" } ?: throw Refused()
@@ -66,18 +70,16 @@ internal object HeifCleaner {
                 else -> erase(box)
             }
             // Anything after the last whole box is dropped.
-            return b.copyOf(top.last().end)
+            return out.result(top.last().end)
         }
 
-        private fun u8(at: Int) = b[at].toInt() and 0xff
+        private fun u8(at: Long) = b.u8(at)
 
-        private fun number(at: Int, length: Int): Long = (0 until length).fold(0L) { v, i -> v shl 8 or u8(at + i).toLong() }
+        private fun number(at: Long, length: Int): Long = b.number(at, length)
 
-        private fun int(at: Int, length: Int): Int = number(at, length).also { if (it < 0 || it > Int.MAX_VALUE) throw Refused() }.toInt()
+        private fun text(at: Long) = b.text(at, 4)
 
-        private fun text(at: Int) = String(b, at, 4, Charsets.ISO_8859_1)
-
-        private fun boxes(from: Int, to: Int, tolerateTail: Boolean = false): List<Box> {
+        private fun boxes(from: Long, to: Long, tolerateTail: Boolean = false): List<Box> {
             val found = ArrayList<Box>()
             var at = from
             while (at < to) {
@@ -87,28 +89,29 @@ internal object HeifCleaner {
                     size = number(at + 8, 8)
                     header = 16
                 } else if (size == 0L) {
-                    size = (to - at).toLong()
+                    size = to - at
                 }
                 if (size < header || size > to - at) {
                     // Appended data that is not a box, such as a vendor trailer.
                     if (tolerateTail && found.any { it.type == "mdat" }) break
                     throw Refused()
                 }
-                found += Box(text(at + 4), at, at + header, at + size.toInt())
-                at += size.toInt()
+                found += Box(text(at + 4), at, at + header, at + size)
+                at += size
+                if (found.size > MOST) throw Refused()
             }
             return found
         }
 
-        private fun zero(from: Int, to: Int) = b.fill(0, from, to)
+        private fun zero(from: Long, to: Long) = out.zero(from, to)
 
         /** Turns a box into free space of the same length, so that nothing moves. */
         private fun erase(box: Box) {
-            "free".forEachIndexed { i, c -> b[box.start + 4 + i] = c.code.toByte() }
+            out.write(box.start + 4, "free".toByteArray())
             zero(box.body, box.end)
         }
 
-        private fun blank(box: Box, from: Int) {
+        private fun blank(box: Box, from: Long) {
             if (box.body + from < box.end) zero(box.body + from, box.end)
         }
 
@@ -136,7 +139,8 @@ internal object HeifCleaner {
                 types[id] = text(typeAt)
                 // Item names may hold file names.
                 var at = typeAt + 4
-                while (at < entry.end && b[at] != 0.toByte()) b[at++] = ' '.code.toByte()
+                while (at < entry.end && u8(at) != 0) at++
+                if (at > typeAt + 4) out.write(typeAt + 4, ByteArray((at - typeAt - 4).toInt()) { ' '.code.toByte() })
             }
             return types
         }
@@ -156,19 +160,20 @@ internal object HeifCleaner {
             }
             val idLength = if (version < 2) 2 else 4
             val count = next(idLength)
+            if (count > MOST) throw Refused()
             val found = HashMap<Long, List<Extent>>()
             for (i in 0 until count) {
                 val id = next(idLength)
                 val method = if (version > 0) (next(2) and 0x0f).toInt() else 0
                 if (method > 1 || next(2) != 0L) throw Refused()
                 val base = next(baseSize)
-                val origin = if (method == 1) (idat ?: throw Refused()).body.toLong() else 0L
+                val origin = if (method == 1) (idat ?: throw Refused()).body else 0L
                 found[id] = (0 until next(2)).map {
                     next(indexSize)
                     val from = origin + base + next(offsetSize)
                     val length = next(lengthSize)
                     if (length <= 0 || from < 0 || length > b.size - from) throw Refused()
-                    Extent(from.toInt(), (from + length).toInt())
+                    Extent(from, from + length)
                 }
             }
             return found
@@ -179,12 +184,7 @@ internal object HeifCleaner {
 
         /** The Exif item with nothing but the orientation, padded with zeros to its old length. */
         private fun minimalExif(extents: List<Extent>): ByteArray {
-            val old = ByteArray(extents.sumOf { it.to - it.from })
-            var at = 0
-            for (extent in extents) {
-                b.copyInto(old, at, extent.from, extent.to)
-                at += extent.to - extent.from
-            }
+            val old = extents.fold(ByteArray(0)) { all, extent -> all + b.copy(extent.from, extent.to) }
             val block = ByteArray(old.size)
             val orientation = runCatching {
                 val header = (0 until 4).fold(0) { v, i -> v shl 8 or (old[i].toInt() and 0xff) }
@@ -199,8 +199,8 @@ internal object HeifCleaner {
         private fun write(extents: List<Extent>, block: ByteArray) {
             var at = 0
             for (extent in extents) {
-                val length = extent.to - extent.from
-                block.copyInto(b, extent.from, at, at + length)
+                val length = (extent.to - extent.from).toInt()
+                out.write(extent.from, block.copyOfRange(at, at + length))
                 at += length
             }
         }

@@ -2,6 +2,85 @@
 
 One entry per APK given out. Each version from 0.6.0 is the commit tagged `v<version>` (`git rev-list -n1 v0.6.0`); its hash is also shown in Settings and filled in here by the next commit. Versions 0.1.0 to 0.5.0 were numbered afterwards: those APKs say `0.0.0`, have the commit hash in their file names and were not rebuilt or renamed.
 
+## 0.43.5 (2026-12-31, `4c679cb`)
+
+- The same for a wide photo on an upright screen and a tall one on a wide screen: 0.43.4 pulled it to the middle while it was enlarged.
+
+## 0.43.4 (2026-12-31, `ee7dc4e`)
+
+- In the photo viewer two fingers enlarge what is between them, and a double tap the place that was tapped. The picture can be moved to each of its edges and not past them.
+
+## 0.43.3 (2026-12-31, `4c3e71e`)
+
+- Quotation marks inside a name can no longer make one reader look like several.
+
+## 0.43.2 (2026-12-31, `dd30619`)
+
+Fixes from the review before the release:
+
+- A damaged or hostile picture can no longer hold up a chat or fill the memory when the chat is opened.
+- A raw photo shared from another app loses its location, or is asked about, whatever type the other app gives.
+- With full storage no damaged preview is kept, and each very large picture checks the free storage before it starts.
+- A very large HEIC as a profile picture needs enough free memory.
+- A name like "everyone" stands in quotation marks in the line that says who has read a message.
+- JPEGs with stray bytes between their parts are shown again.
+
+## 0.43.1 (2026-12-31, `ae650d6`)
+
+- A very large HEIC photo is only shown while the phone has enough free memory for it.
+- Very large pictures become sharp faster at medium zoom.
+
+## 0.43.0 (2026-12-31, `865bd3e`)
+
+- A very large JPEG gets **View picture**. It is prepared only then, with progress and Cancel, also in the background, and can afterwards be enlarged down to each pixel.
+- What was prepared can be deleted under the message, in its menu, in the viewer and in Settings, Files and playback.
+- Photos appear before their previews are written.
+
+## 0.42.1 (2026-12-31, `2000828`)
+
+- The question about a location shows both answers in full.
+- Large photos appear faster.
+
+## 0.42.0 (2026-12-31, `58769fd`)
+
+- Photos up to 210 megapixels are shown by themselves, and what is on the screen is loaded in full detail when enlarged.
+- Previews are made once and kept, and deleted with the message.
+- Raw photos (DNG) are sent, shown with the picture the camera stored inside, and saved unchanged except for the location.
+- Photos are cleaned and sent without reading them into memory. When a location cannot be removed, the app asks.
+
+## 0.41.1 (2026-12-31, `90a205c`)
+
+- Picture editor: the picture keeps up with fast fingers.
+
+## 0.41.0 (2026-12-31, `0873fda`)
+
+- Profile pictures: choose which part is in the circle, by moving and zooming. "Adjust picture" changes it later. The same for a contact's picture on this device and in the first setup.
+- Only the part in the circle is sent. The whole picture stays on the phone, for adjusting it.
+- Large photos can be used. Until now more than 8 MB or 4096 pixels was refused.
+
+## 0.40.1 (2026-12-31, `35f7398`)
+
+- Settings: clearer icons on what needs your attention, and no broken words at large text on a narrow phone.
+
+## 0.40.0 (2026-12-31, `1019c40`)
+
+- The gear in a chat opens its settings at once; tapping the name or picture opens the contact. Groups work the same way.
+- Chat settings, contact, connection, group and group settings are pages of their own, in the look of the new settings.
+- Unblock, Fix link and Details lead to the page where the problem is solved.
+
+## 0.39.0 (2026-12-31, `9df73c3`)
+
+- New settings: the first page is a list of rows with their present state, and each opens a page of its own. What needs you stands at the top.
+- Leaving a page with text that was not saved asks first.
+- About shows the source code address, the license and the third-party notices.
+
+## 0.38.0 (2026-12-31, `8d65996`)
+
+- Pairing and Fix link count down the time that is left beside the title, on both phones and on the chat list. In the last minute the countdown stands out.
+- An invitation now says when it ends, so that the second phone can show the same time. It is only for showing; 0.37.5 ignores it.
+- When the time is over, the review page says so too, instead of offering an approval that fails.
+- Group messages say who has read them, for example "Read by Tirzah +5" or "Read by everyone". A tap opens the list, with when each read receipt arrived.
+
 ## 0.37.5 (2026-12-30, `b8e0438`)
 
 The first public beta. The app is the same as 0.37.4.

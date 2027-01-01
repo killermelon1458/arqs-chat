@@ -119,9 +119,6 @@ class FilesTest {
         assertTrue(looksLikeImage(byteArrayOf(0, 0, 0, 24) + "ftypheic".toByteArray()))
         assertFalse(looksLikeImage(byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray()))
         assertFalse(looksLikeImage(ByteArray(0)))
-        assertTrue(imageBoundsAllowed(4000, 3000))
-        assertFalse(imageBoundsAllowed(20_000, 1))
-        assertFalse(imageBoundsAllowed(16_000, 16_000))
     }
 
     @Test

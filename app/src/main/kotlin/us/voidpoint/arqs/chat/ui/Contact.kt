@@ -1,26 +1,28 @@
 package us.voidpoint.arqs.chat.ui
 
-import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.voidpoint.arqs.chat.contract.*
-import us.voidpoint.arqs.chat.ui.logic.Screen
-import us.voidpoint.arqs.chat.ui.logic.errorText
-import us.voidpoint.arqs.chat.ui.logic.groupsEndedWith
-import us.voidpoint.arqs.chat.ui.logic.nameProblem
-import us.voidpoint.arqs.chat.ui.logic.routeDescription
+import us.voidpoint.arqs.chat.ui.logic.*
 
-private enum class Ask { Disconnect, Block, Remove, History }
+private enum class Ask { Block, Remove }
 
+/** In dialogs and the first setup. The settings pages have [SwitchTile]. */
 @Composable
 fun SwitchRow(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
@@ -33,118 +35,83 @@ fun SwitchRow(label: String, checked: Boolean, enabled: Boolean = true, onChange
     }
 }
 
+/** Everything about the person. What applies to the chat is in the chat settings. */
 @Composable
 fun ContactScreen(model: AppViewModel, id: ContactId) {
     val load by remember(id) { model.engine.contact(id) }.collectAsStateWithLifecycle(Load.Loading)
-    Page("Contact details", model::back) { modifier ->
-        Column(
-            modifier.verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            when (val current = load) {
-                Load.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                is Load.Failed -> Text("This contact is no longer available.")
-                is Load.Data -> ContactContent(model, current.value)
-            }
-        }
+    val contact = (load as? Load.Data)?.value ?: return SettingsPage("Contact", model::back) {
+        if (load is Load.Loading) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text("This contact is no longer available.")
     }
+    WithPictureEditor(model, id.value.toString(), contact.label) { pick -> ContactPage(model, contact, pick) }
 }
 
 @Composable
-private fun ContactContent(model: AppViewModel, contact: ContactView) {
+private fun ContactPage(model: AppViewModel, contact: ContactView, pick: () -> Unit) {
+    val id = contact.id
+    val context = LocalContext.current
     var ask by remember { mutableStateOf<Ask?>(null) }
-    var deleteHistory by remember { mutableStateOf(false) }
-    var nickname by remember(contact.nickname) { mutableStateOf(contact.nickname.orEmpty()) }
-    var nicknameError by remember { mutableStateOf<String?>(null) }
+    val saved = contact.nickname.orEmpty()
+    var nickname by rememberSaveable(saved) { mutableStateOf(saved) }
+    var refused by remember { mutableStateOf<String?>(null) }
+    fun saveNickname(value: String?) = model.submitHandling(Command.SetNickname(id, value)) { refused = errorText(it) }
+    SettingsPage("Contact", rememberLeave(model, nickname.trim() != saved) { nickname = saved }) {
+        BigAvatar(contact.avatar, contact.label)
+        Text(
+            contact.label, Modifier.fillMaxWidth().semantics { heading() }, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center,
+        )
+        Tiles("Person") {
+            row { InfoRow("Name they share: " + (contact.peerName ?: "none"), icon = Icons.Outlined.Person) }
+            row { InfoRow("Trust: " + trustText(contact.trust), icon = Icons.Outlined.VerifiedUser) }
+            row { Fingerprint("Identity fingerprint", contact.fingerprint) }
+        }
+        Tiles("Only on this device", "Nickname and picture stay on this device.") {
+            row {
+                ContentRow {
+                    SettingsField("Nickname on this device", nickname, refused ?: nickname.takeIf { it.isNotEmpty() }?.let(::nameProblem)) {
+                        nickname = it
+                        refused = null
+                    }
+                    WideOutlinedButton(
+                        "Save nickname", enabled = nickname.trim() != saved && nickname.isNotBlank() && nameProblem(nickname) == null,
+                    ) { saveNickname(nickname.trim()) }
+                }
+            }
+            if (contact.nickname != null) row {
+                ActionRow("Clear nickname", icon = Icons.AutoMirrored.Outlined.Backspace) { saveNickname(null) }
+            }
+            val own = contact.avatar.takeIf { contact.ownChoice }
+            if (own != null) row {
+                ActionRow("Adjust picture", icon = Icons.Outlined.Crop) { model.pictures.adjust(context, own, id.value.toString()) }
+            }
+            row { ActionRow(if (own == null) "Set local picture" else "Change local picture", icon = Icons.Outlined.PhotoCamera, onClick = pick) }
+            if (own != null) row {
+                ActionRow("Clear picture", icon = Icons.Outlined.HideImage) { model.submit(Command.SetContactAvatar(id, null)) }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Tiles {
+            row {
+                ActionRow(if (contact.blocked) "Unblock" else "Block", icon = Icons.Outlined.Block) {
+                    if (contact.blocked) model.submit(Command.SetBlocked(id, false)) else ask = Ask.Block
+                }
+            }
+            row { ActionRow("Remove contact", icon = Icons.Outlined.PersonRemove, destroys = true) { ask = Ask.Remove } }
+        }
+    }
+    ask?.let { ContactQuestion(model, contact, it) { ask = null } }
+}
+
+@Composable
+private fun ContactQuestion(model: AppViewModel, contact: ContactView, ask: Ask, dismiss: () -> Unit) {
     val name = contact.label
-    val pick = rememberPicturePicker(
-        { input, _ -> model.submit(Command.SetContactAvatar(contact.id, input)) { model.message = "Picture saved." } },
-        { model.message = it },
-    )
-    Avatar(contact.avatar, name, 72)
-    Heading(name)
-    Text("Name they share: " + (contact.peerName ?: "none"))
-    Text("Trust: " + when (contact.trust) {
-        Trust.Unverified -> "Not verified"
-        Trust.Verified -> "Verified by you"
-        Trust.ReplacementRequired -> "Identity change needs review"
-        Trust.Revoked -> "Revoked"
-    })
-    Text("Identity fingerprint")
-    Text(contact.fingerprint ?: "Unavailable")
-
-    OutlinedTextField(
-        nickname, { nickname = it; nicknameError = null }, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Label("Nickname on this device") }, isError = nicknameError != null,
-        supportingText = nicknameError?.let { message -> { Text(message) } },
-    )
-    fun saveNickname(value: String?) {
-        model.submitNickname(contact.id, value) { nicknameError = it }
-    }
-    WideOutlinedButton(
-        "Save nickname",
-        enabled = nickname.trim() != contact.nickname.orEmpty() && nickname.isNotBlank() && nameProblem(nickname) == null,
-    ) { saveNickname(nickname.trim()) }
-    if (contact.nickname != null) TextButton(onClick = { saveNickname(null) }) { Label("Clear nickname") }
-    WideOutlinedButton(if (contact.avatar == null) "Set local picture" else "Change local picture", onClick = pick)
-    if (contact.avatar != null) {
-        TextButton(onClick = { model.submit(Command.SetContactAvatar(contact.id, null)) }) { Label("Clear picture") }
-    }
-    Note("Nickname and picture stay on this device.")
-
-    HorizontalDivider()
-    Heading("Automatic downloads")
-    val diagnostics by model.engine.diagnostics.collectAsStateWithLifecycle()
-    val own = diagnostics.chatDownloads[contact.conversation]
-    Option("Use the settings for all chats", own == null) { model.submit(Command.SetDownloadLimits(contact.conversation, null)) }
-    Option("Choose for this chat", own != null) {
-        if (own == null) model.submit(Command.SetDownloadLimits(contact.conversation, diagnostics.downloads))
-    }
-    own?.let { limits -> DownloadChoices(limits) { model.submit(Command.SetDownloadLimits(contact.conversation, it)) } }
-    Heading("Connection")
-    Text("Status: " + routeDescription(contact.route))
-    Text("Server: " + (contact.routeOrigin ?: "none"))
-    if (contact.route == Route.CleanupPending) {
-        WideOutlinedButton("Retry server cleanup") { model.submit(Command.RetryCleanup(contact.id)) }
-    }
-    if (contact.trust != Trust.Verified) {
-        Note("To write to this person again, pair with them again with New contact.")
-    } else if (!contact.blocked) {
-        val fix = { model.navigate(Screen.FixLink(contact.id)) }
-        if (contact.route == Route.Active) WideOutlinedButton("Fix link", onClick = fix) else WideButton("Fix link", onClick = fix)
-        Note("If messages no longer arrive, Fix link connects you again without a new pairing.")
-    }
-    if (contact.route == Route.Active || contact.route == Route.Pending || contact.route == Route.Unavailable) {
-        WideOutlinedButton("Disconnect") { ask = Ask.Disconnect }
-    }
-    SwitchRow("Mute notifications", contact.muted) { model.submit(Command.SetMute(contact.id, it)) }
-
-    HorizontalDivider()
-    WideOutlinedButton(if (contact.blocked) "Unblock" else "Block") {
-        if (contact.blocked) model.submit(Command.SetBlocked(contact.id, false)) else ask = Ask.Block
-    }
-    WideOutlinedButton("Delete local history") { ask = Ask.History }
-    WideOutlinedButton("Remove contact") { deleteHistory = false; ask = Ask.Remove }
-
+    var deleteHistory by remember { mutableStateOf(false) }
     val groups by model.engine.groups.collectAsStateWithLifecycle()
     val leaving = groupsEndedWith(groups, contact.id).takeIf { it.isNotEmpty() }
         ?.let { " You will also leave: ${it.joinToString(", ")}." }.orEmpty()
-    val dismiss = { ask = null }
     when (ask) {
-        null -> Unit
-        Ask.Disconnect -> Confirm(
-            "Disconnect?",
-            "Sending stops now and history is kept. If the server cannot be reached, cleanup stays pending and the " +
-                "other side is not confirmed disconnected.",
-            "Disconnect", { model.submit(Command.Disconnect(contact.id)) }, dismiss,
-        )
         Ask.Block -> Confirm(
             "Block $name?", "Sending and receiving stop. History is kept.$leaving", "Block",
             { model.submit(Command.SetBlocked(contact.id, true)) }, dismiss,
-        )
-        Ask.History -> Confirm(
-            "Delete history?", "Messages are deleted from this device only. The other person keeps their copy.",
-            "Delete", { model.submit(Command.ConfirmDelete(contact.conversation, null)) }, dismiss,
         )
         Ask.Remove -> AlertDialog(
             onDismissRequest = dismiss,
@@ -164,8 +131,4 @@ private fun ContactContent(model: AppViewModel, contact: ContactView) {
             dismissButton = { TextButton(onClick = dismiss) { Label("Cancel") } },
         )
     }
-}
-
-private fun AppViewModel.submitNickname(id: ContactId, value: String?, onError: (String) -> Unit) {
-    submitHandling(Command.SetNickname(id, value)) { onError(errorText(it)) }
 }

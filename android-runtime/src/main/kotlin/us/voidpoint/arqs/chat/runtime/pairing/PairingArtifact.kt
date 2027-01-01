@@ -53,6 +53,8 @@ sealed interface PairingArtifact {
         /** Null only for route-only offers, which establish no trust. */
         override val e2eeArtifact: String?,
         override val route: RouteSection?,
+        /** When the invitation ends, in epoch seconds by the inviter's clock. Only for showing the time. */
+        val endsAt: Long? = null,
     ) : PairingArtifact
 
     data class Response(
@@ -99,6 +101,8 @@ class PairingArtifactCodec {
                     route.linkCode?.let { put("link_code", JsonPrimitive(it)) }
                 })
             }
+            // Versions up to 0.37.5 ignore it.
+            (artifact as? PairingArtifact.Invitation)?.endsAt?.let { put("ends", JsonPrimitive(it)) }
         }
         val jsonText = obj.toString()
         require(jsonText.byteSize() <= PAIRING_WRAPPER_MAX_BYTES) {
@@ -185,6 +189,8 @@ class PairingArtifactCodec {
                 e2eeArtifact = e2eeArtifact
                     ?: throw PairingArtifactException("Missing e2ee_artifact for invitation"),
                 route = route,
+                // A hint that never decides anything, so a malformed one is no reason to refuse.
+                endsAt = (obj["ends"] as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toLongOrNull(),
             )
             "response" -> PairingArtifact.Response(
                 exchangeId = exchangeId,

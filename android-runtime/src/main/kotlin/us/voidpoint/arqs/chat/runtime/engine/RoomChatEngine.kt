@@ -385,6 +385,14 @@ class RoomChatEngine(
         }
     }
 
+    override suspend fun avatarSource(ref: AvatarRef): AvatarSource? = withContext(io) {
+        try {
+            runtime.pictures.source(ref.value)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // Observation
 
     override fun contact(id: ContactId): Flow<Load<ContactView>> = observe(
@@ -571,15 +579,25 @@ class RoomChatEngine(
     }
 
     override suspend fun file(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? =
-        withContext(io) {
-            try {
-                chat.fileDao().inConversation(
-                    conversation.value.toString(), message.value.toString(), StoredDirection.valueOf(direction.name),
-                )?.localName?.let { runtime.files.file(it) }
-            } catch (_: Exception) {
-                null
-            }
+        stored(conversation, message, direction) { runtime.files.file(it) }
+
+    /** Where all that the app made of files is kept, each in the folder that [kept] gives. */
+    val keptFiles: java.io.File get() = runtime.files.keptRoot
+
+    override suspend fun kept(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? =
+        stored(conversation, message, direction) { name -> runtime.files.kept(name).takeIf { runtime.files.file(name) != null } }
+
+    private suspend fun <T> stored(
+        conversation: ConversationId, message: MessageId, direction: Direction, use: (String) -> T?,
+    ): T? = withContext(io) {
+        try {
+            chat.fileDao().inConversation(
+                conversation.value.toString(), message.value.toString(), StoredDirection.valueOf(direction.name),
+            )?.localName?.let(use)
+        } catch (_: Exception) {
+            null
         }
+    }
 
     private class Refused(val result: Admission<MessageId>) : RuntimeException()
 
@@ -741,7 +759,7 @@ class RoomChatEngine(
                 group { runtime.groupChats.messages.setMuted(it, command.conversation.value.toString(), command.muted) }
             is Command.SetOwnName -> runtime.lifecycle.setOwnName(command.name).also { if (it is Admission.Accepted) kick() }
             is Command.SetOwnAvatar ->
-                runtime.pictures.setOwn(command.avatar).also { if (it is Admission.Accepted) kick() }
+                runtime.pictures.setOwn(command.avatar, command.adjusted).also { if (it is Admission.Accepted) kick() }
             Command.ShareAvatar -> runtime.pictures.shareOwn().also { if (it is Admission.Accepted) kick() }
             is Command.SetContactAvatar ->
                 runtime.pictures.setContact(command.contact.value.toString(), command.avatar)

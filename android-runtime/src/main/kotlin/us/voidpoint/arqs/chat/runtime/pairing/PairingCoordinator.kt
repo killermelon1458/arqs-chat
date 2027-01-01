@@ -96,6 +96,9 @@ internal const val CODE_LIFETIME_SECONDS = 600L
 /** How far two clocks may differ before a code counts as run out. */
 internal const val CODE_SKEW_SECONDS = 120L
 
+/** How far an inviter's stated end may lie outside what this phone's clock allows, and still be shown. */
+private const val CLOCK_ALLOWANCE_MS = 30_000L
+
 /** Aborts a transaction, so that nothing of it is kept, with the reason for the caller. */
 private class RouteRefusal(val error: ChatError) : Exception()
 
@@ -292,6 +295,7 @@ class PairingCoordinator(
                 e2eeArtifact = session.invitationText
                     ?: return Admission.Rejected(wrong(ErrorCode.Invalid, "no invitation to export")),
                 route = route,
+                endsAt = session.expiresAt?.epochSecond,
             )
         } else {
             PairingArtifact.Response(
@@ -415,8 +419,8 @@ class PairingCoordinator(
             val session = when (artifact) {
                 is PairingArtifact.Invitation -> PairingSession(
                     id = SessionId(UUID.randomUUID()), mode = artifact.mode, role = PairingRole.Responder, stage = stage,
-                    // The wrapper carries no expiry and the E2EE engine only enforces it on the
-                    // initiator, so bound the responder's review window locally.
+                    // The E2EE engine only enforces the expiry on the initiator, and the end in the
+                    // wrapper is unsigned, so bound the responder's review window locally.
                     expiresAt = Instant.ofEpochMilli(now + invitationLifetimeMillis),
                     fingerprint = peerIdentityId, source = source, review = review, route = Route.Missing,
                     remoteCompletionKnown = false, displayHint = displayNameOf(artifact),
@@ -433,6 +437,7 @@ class PairingCoordinator(
                     offeredEndpoint = routeOf(artifact)?.endpoint?.toString(),
                     offeredFingerprint = routeOf(artifact)?.fingerprint,
                     accountRef = accountRef(),
+                    statedEnd = plausibleEnd(artifact.endsAt, now),
                 )
                 is PairingArtifact.Response -> requireNotNull(initiation).copy(
                     stage = stage,
@@ -467,6 +472,16 @@ class PairingCoordinator(
     private fun answersAnotherInvitation(session: PairingSession?, inspected: InspectedArtifact): Boolean {
         val own = session?.invitationId ?: return false
         return inspected is InspectedResponse && inspected.invitationId.toHex() != own.toHex()
+    }
+
+    /**
+     * The inviter's [endsAt] if it can be shown: from now until a full lifetime from now, give or take
+     * what two phones' clocks usually differ, and never later than this phone's own limit.
+     */
+    private fun plausibleEnd(endsAt: Long?, now: Long): Instant? {
+        val latest = now + invitationLifetimeMillis
+        if (endsAt == null || endsAt !in (now - CLOCK_ALLOWANCE_MS) / 1000..(latest + CLOCK_ALLOWANCE_MS) / 1000) return null
+        return Instant.ofEpochMilli(minOf(endsAt * 1000, latest))
     }
 
     /**

@@ -67,11 +67,22 @@ fun looksLikeImage(bytes: ByteArray): Boolean {
         (matches(0, 0x52, 0x49, 0x46, 0x46) && matches(8, 0x57, 0x45, 0x42, 0x50))
 }
 
-const val MAX_IMAGE_SIDE = 16_384
-const val MAX_IMAGE_PIXELS = 100_000_000L
+/** A TIFF file, which most raw photos are, or one of the other raw formats. */
+fun looksLikeRaw(bytes: ByteArray): Boolean = String(bytes, Charsets.ISO_8859_1).let { start ->
+    listOf("II*\u0000", "MM\u0000*", "II+\u0000", "MM\u0000+", "IIU\u0000", "IIRO", "IIRS", "MMOR", "FUJIFILMCCD-RAW", "FOVb", "\u0000MRM")
+        .any { start.startsWith(it) } || start.startsWith("ftypcrx ", 4)
+}
 
-fun imageBoundsAllowed(width: Int, height: Int): Boolean =
-    width in 1..MAX_IMAGE_SIDE && height in 1..MAX_IMAGE_SIDE && width.toLong() * height <= MAX_IMAGE_PIXELS
+private val RAW_NAMES = setOf(
+    "dng", "nef", "nrw", "cr2", "cr3", "crw", "arw", "sr2", "srf", "srw", "raf", "orf", "rw2", "rwl", "pef", "x3f", "3fr", "fff", "iiq",
+    "erf", "mrw", "dcr", "kdc", "gpr", "mef", "mos",
+)
+
+/** Whether [name] ends as cameras name their raw photos, which hold where they were taken. */
+fun isRawPhotoName(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in RAW_NAMES
+
+/** A raw photo in the one format whose picture is shown. */
+fun isRawName(name: String): Boolean = name.endsWith(".dng", ignoreCase = true)
 
 /**
  * Everything has been sent or has arrived, but the transfer is not finished: the receiver still

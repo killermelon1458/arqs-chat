@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import us.voidpoint.arqs.chat.contract.*
-import us.voidpoint.arqs.chat.ui.logic.codeTimeLeft
+import us.voidpoint.arqs.chat.ui.logic.countdown
 import us.voidpoint.arqs.chat.ui.logic.fixResultText
 
 /** One contact's broken server link: one person gets a code, the other enters it. */
@@ -76,7 +76,7 @@ fun FixLinkContent(
     var entering by rememberSaveable { mutableStateOf(false) }
     var typed by rememberSaveable { mutableStateOf("") }
     val code = fix?.code
-    val left = fix?.codeExpiresAt?.let { codeTimeLeft(it, now) }
+    val left = fix?.codeExpiresAt?.takeIf { now < it }?.let { countdown(it, now) }
     when {
         fix?.result == LinkFixResult.Fixed -> {
             Heading("Link fixed")
@@ -111,7 +111,7 @@ fun FixLinkContent(
             TextButton(onClick = { entering = false }) { Label("Get a code instead") }
         }
         code != null && left != null -> {
-            Heading("Your code")
+            TimedHeading("Your code", left)
             SelectionContainer {
                 Text(
                     code, Modifier.semantics { contentDescription = "Code " + code.toList().joinToString(" ") },
@@ -122,7 +122,7 @@ fun FixLinkContent(
                 "Tell $name this code, for example on the phone. $name opens their chat with you, taps Fix link, then " +
                     "Enter a code. Keep ARQS Chat open on both phones.",
             )
-            Note("$left. It works once.")
+            Note("It works once.")
             val context = LocalContext.current
             WideOutlinedButton("Copy code") { copyText(context, "ARQS Chat link code", code, sensitive = true) }
             WideOutlinedButton("Stop using this code", onClick = onCancel)

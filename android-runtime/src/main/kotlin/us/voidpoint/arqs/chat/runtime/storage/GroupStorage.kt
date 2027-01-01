@@ -156,6 +156,8 @@ data class GroupDeliveryEntity(
     val acceptedFrame: Long? = null,
     /** This user paused the file for this member. */
     @ColumnInfo(defaultValue = "0") val paused: Boolean = false,
+    /** When this phone learned that the member has read it; null also for what was read before version 10. */
+    val readAtMs: Long? = null,
 )
 
 @Dao

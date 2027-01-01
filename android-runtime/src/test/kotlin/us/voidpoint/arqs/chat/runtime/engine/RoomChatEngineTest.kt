@@ -4,6 +4,7 @@ import us.voidpoint.arqs.chat.core.lifecycle.CleanupKind
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import java.io.File
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.time.Instant
@@ -257,7 +258,14 @@ private class Device(private val network: Network, private val groups: Boolean =
     /** Trust left with nothing that shows it: neither a contact nor the record of its approval. */
     fun loseContactAndSessions() {
         val database = chatStore.supportDatabase()
-        for (table in listOf("conversation", "contact", "pairing_session")) database.execSQL("DELETE FROM $table")
+        // At once, as the running app would make the contact anew from a session that is still there.
+        database.beginTransaction()
+        try {
+            for (table in listOf("conversation", "contact", "pairing_session")) database.execSQL("DELETE FROM $table")
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
     }
 
     /** Two listings far enough apart to confirm that a link is missing. */
@@ -1074,8 +1082,21 @@ class RoomChatEngineTest {
         assertArrayEquals(bytes, bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
         assertArrayEquals(bytes, alice.engine.fileBytes(conversation, id, Direction.Outgoing))
 
+        // What the app made of it stays as long as the file does, and goes with it.
+        val kept = bob.engine.kept(bobConversation, received.id, Direction.Incoming)!!
+        assertFalse(kept.exists())
+        File(kept, "preview").apply { parentFile!!.mkdirs() }.writeText("small")
+        val left = File(kept.parentFile, "f-${UUID.randomUUID()}").apply { mkdirs() }
+        bob.engine.runtime.maintain()
+        assertTrue(File(kept, "preview").exists())
+        assertFalse("made of a file that is gone", left.exists())
+        assertNull("unknown", bob.engine.kept(bobConversation, MessageId(UUID.randomUUID()), Direction.Incoming))
+
         bob.engine.submit(Command.ConfirmDelete(bobConversation, received.id, received.order)).ok()
         assertNull(bob.engine.fileBytes(bobConversation, received.id, Direction.Incoming))
+        assertNull(bob.engine.kept(bobConversation, received.id, Direction.Incoming))
+        bob.engine.runtime.maintain()
+        assertFalse(kept.exists())
     }
 
     @Test fun aCaptionAndItsFileAreQueuedTogetherOrNotAtAll() = runBlocking<Unit> {
@@ -1210,7 +1231,8 @@ class RoomChatEngineTest {
             await { device.engine.finishingPairing.value != null }
             device.engine.setFinishingPairing(true)
         }
-        alice.engine.submit(Command.RetryPairingRoute(first)).ok()
+        // Refused when the app has finished it by itself meanwhile.
+        alice.engine.submit(Command.RetryPairingRoute(first))
         await { alice.engine.confirmedPairings.value == listOf(first) && bob.engine.confirmedPairings.value == listOf(scanned) }
         await { alice.engine.finishingPairing.value == null && bob.engine.finishingPairing.value == null }
     }

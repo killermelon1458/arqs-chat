@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import javax.net.ssl.HttpsURLConnection
@@ -19,7 +20,9 @@ import us.voidpoint.arqs.chat.core.connect.connectionReport
 
 /** Tries [origin] step by step. It sends no key, and what can be copied names no identity or contact. */
 @Composable
-fun ConnectionTest(origin: String?, own: (suspend () -> OwnConnection)? = null) {
+fun ConnectionTest(
+    origin: String?, own: (suspend () -> OwnConnection)? = null, problem: Color = MaterialTheme.colorScheme.error,
+) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val versions = remember { ConnectionCheck().versions }
@@ -56,14 +59,14 @@ fun ConnectionTest(origin: String?, own: (suspend () -> OwnConnection)? = null) 
         results.forEach {
             Text(
                 (if (it.passed) "✓ " else "✗ ") + it.step.label + ": " + it.note,
-                color = if (it.passed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                color = if (it.passed) MaterialTheme.colorScheme.onSurface else problem,
             )
         }
         outcome?.let { Text(it) }
         app?.let {
             Text(
                 (if (it.passed) "✓ " else "✗ ") + "This app's own connection: " + it.note,
-                color = if (it.passed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                color = if (it.passed) MaterialTheme.colorScheme.onSurface else problem,
             )
         }
         if (running == null && results.isNotEmpty() && origin != null) {

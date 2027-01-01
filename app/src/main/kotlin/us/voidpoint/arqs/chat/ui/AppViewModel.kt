@@ -37,7 +37,11 @@ class PairingUiState {
     var busy by mutableStateOf(false)
 }
 
-class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
+class AppViewModel(
+    val engine: ChatEngine, private val saved: SavedStateHandle = SavedStateHandle(),
+    /** Null where a very large picture is a file like any other. */
+    val large: LargePictures? = null,
+) : ViewModel() {
     var stack by mutableStateOf(
         saved.get<ArrayList<String>>(STACK)?.mapNotNull(::decode)?.takeIf { it.isNotEmpty() }
             ?: listOf<Screen>(Screen.Conversations),
@@ -57,6 +61,9 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         attachments[id] = attachments[id].orEmpty() + item
     }
 
+    /** The picture being chosen or adjusted. */
+    val pictures = PictureDesk(engine, saved, viewModelScope) { message = it }
+
     fun isAttached(id: ConversationId, item: UUID) = attachments[id].orEmpty().any { it.id == item }
 
     /** Puts [result] in the place of [item], or takes the item away for null. False when the user already did. */
@@ -66,6 +73,10 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
         setAttachments(id, waiting.mapNotNull { if (it.id == item) result else it })
         return true
     }
+
+    /** The user agreed that this one goes with its location. */
+    fun sendWithLocation(id: ConversationId, item: UUID) =
+        setAttachments(id, attachments[id].orEmpty().map { if (it.id == item) it.withLocation() else it })
 
     fun removeAttachment(id: ConversationId, item: UUID) {
         attachments[id].orEmpty().find { it.id == item }?.source?.delete()
@@ -102,7 +113,17 @@ class AppViewModel(val engine: ChatEngine, private val saved: SavedStateHandle =
     }
 
     /** Decoded pictures of the chat, so that scrolling does not decode them again. */
-    val photos = PictureCache { key -> engine.fileBytes(key.conversation, key.message, key.direction) }
+    val photos = PictureCache { engine.storedPhoto(it) }
+    /** A picture that a notification asked for, until its chat has opened it. */
+    var openPicture by mutableStateOf<Pair<MessageId, Direction>?>(null)
+
+    init {
+        large?.let { all ->
+            viewModelScope.launch { all.finished.collect { photos.forget(it) } }
+            viewModelScope.launch { all.notices.collect { message = it } }
+        }
+    }
+
     val videos = LoadCache<PhotoKey, VideoPreview>(24) { key ->
         engine.file(key.conversation, key.message, key.direction)?.let { readVideoPreview(it) }
     }

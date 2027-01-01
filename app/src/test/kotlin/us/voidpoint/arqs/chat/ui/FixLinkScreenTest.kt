@@ -19,7 +19,6 @@ import org.robolectric.annotation.Config
 import us.voidpoint.arqs.chat.contract.ContactId
 import us.voidpoint.arqs.chat.contract.LinkFix
 import us.voidpoint.arqs.chat.contract.LinkFixResult
-import us.voidpoint.arqs.chat.ui.logic.codeTimeLeft
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w400dp-h900dp-xhdpi")
@@ -46,7 +45,10 @@ class FixLinkScreenTest {
         compose.onNodeWithText("Get a code").performClick()
         fix = state("ABC123", left = 540)
         compose.onNodeWithText("ABC123").assertIsDisplayed()
-        compose.onNodeWithText("9 minutes left", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Expires in 9 minutes").assertIsDisplayed()
+        compose.onNodeWithText("It works once.").assertIsDisplayed()
+        fix = state("ABC123", left = 30)
+        compose.onNodeWithContentDescription("Expires in less than a minute").assertIsDisplayed()
         compose.onNodeWithText("Copy code").assertIsDisplayed()
         compose.onNodeWithText("Stop using this code").performClick()
         fix = state("ABC123", left = 0)
@@ -78,12 +80,5 @@ class FixLinkScreenTest {
         show()
         compose.onNodeWithText("used by somebody else, not by Ada", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Get a code").assertIsEnabled()
-    }
-
-    @Test fun theTimeLeftNeverSaysZeroMinutes() {
-        assertEquals("10 minutes left", codeTimeLeft(now.plusSeconds(600), now))
-        assertEquals("1 minute left", codeTimeLeft(now.plusSeconds(119), now))
-        assertEquals("Less than a minute left", codeTimeLeft(now.plusSeconds(1), now))
-        assertNull(codeTimeLeft(now, now))
     }
 }

@@ -30,8 +30,11 @@ private val ACCEPTED_TYPES = setOf("image/png", "image/jpeg", "image/webp")
  * The picture as it may be sent to another person: upright, at most 512 px, re-encoded as JPEG so
  * that nothing else of the source file (EXIF, location, comments) goes with it. Null if [source] is
  * not an acceptable picture or cannot be made to fit [maxBytes].
+ *
+ * [square]: only the middle square, which is all the circle shows. A picture set before a part could be
+ * chosen is stored whole, and what lies outside must not be sent.
  */
-fun prepareSharedAvatar(source: ByteArray, maxBytes: Int): ByteArray? {
+fun prepareSharedAvatar(source: ByteArray, maxBytes: Int, square: Boolean = false): ByteArray? {
     if (maxBytes <= 0) return null
     var bitmap: Bitmap? = null
     return try {
@@ -41,13 +44,20 @@ fun prepareSharedAvatar(source: ByteArray, maxBytes: Int): ByteArray? {
         if (mime !in ACCEPTED_TYPES || bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         if (bounds.outWidth > MAX_SOURCE_SIDE || bounds.outHeight > MAX_SOURCE_SIDE) return null
         val options = BitmapFactory.Options().apply {
-            inSampleSize = inSampleSize(bounds.outWidth, bounds.outHeight, MAX_OUTPUT_SIDE)
+            inSampleSize = inSampleSize(
+                if (square) minOf(bounds.outWidth, bounds.outHeight) else maxOf(bounds.outWidth, bounds.outHeight), MAX_OUTPUT_SIDE,
+            )
         }
         val decoded = BitmapFactory.decodeByteArray(source, 0, source.size, options) ?: return null
         bitmap = decoded
         val oriented = applyExifOrientation(decoded, source)
         bitmap = oriented
-        encodeJpeg(oriented, maxBytes)
+        if (square && oriented.width != oriented.height) {
+            val side = minOf(oriented.width, oriented.height)
+            bitmap = Bitmap.createBitmap(oriented, (oriented.width - side) / 2, (oriented.height - side) / 2, side, side)
+            oriented.recycle()
+        }
+        encodeJpeg(bitmap, maxBytes)
     } catch (t: Throwable) {
         null
     } finally {
@@ -127,9 +137,8 @@ private fun scaleDown(bitmap: Bitmap, maxSide: Int): Bitmap {
     }
 }
 
-private fun inSampleSize(width: Int, height: Int, limit: Int): Int {
+private fun inSampleSize(side: Int, limit: Int): Int {
     var sample = 1
-    val longer = maxOf(width, height)
-    while (longer / (sample * 2) >= limit) sample *= 2
+    while (side / (sample * 2) >= limit) sample *= 2
     return sample
 }

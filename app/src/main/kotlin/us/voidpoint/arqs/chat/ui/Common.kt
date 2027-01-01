@@ -1,5 +1,10 @@
 package us.voidpoint.arqs.chat.ui
 
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import us.voidpoint.arqs.chat.ui.logic.Countdown
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -36,34 +41,29 @@ import us.voidpoint.arqs.chat.contract.AvatarRef
 import android.net.Uri
 import android.os.PersistableBundle
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import us.voidpoint.arqs.chat.contract.AvatarInput
 import us.voidpoint.arqs.chat.ui.logic.LoadCache
 import us.voidpoint.arqs.chat.ui.logic.initials
-
-const val MAX_AVATAR_BYTES = 8_388_608
 
 /** Scaffold with a back arrow. The title is a heading for screen readers. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,9 +98,48 @@ fun BackButton(onBack: () -> Unit) {
     IconButton(onClick = onBack, Modifier.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
 }
 
+/** In the bar of a chat. A gear, as it opens a page and not a menu. */
+@Composable
+fun SettingsButton(description: String, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.size(48.dp)) { Icon(Icons.Default.Settings, description) }
+}
+
 @Composable
 fun Heading(text: String) {
     Text(text, Modifier.fillMaxWidth().semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+}
+
+/** [title] and what is left of its time on one line, or below each other where that does not fit. */
+@Composable
+fun Timed(countdown: Countdown?, title: @Composable (Modifier) -> Unit) {
+    if (countdown == null) return title(Modifier)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        title(Modifier.align(Alignment.CenterVertically).padding(end = 12.dp))
+        CountdownText(countdown, Modifier.align(Alignment.CenterVertically))
+    }
+}
+
+@Composable
+fun TimedHeading(text: String, countdown: Countdown?) = Timed(countdown) {
+    Text(text, it.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+}
+
+/** In the last minute it also gets a clock, bold digits and a background of its own. */
+@Composable
+private fun CountdownText(countdown: Countdown, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    // Digits of equal width, so that nothing moves.
+    val style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+    val spoken = modifier.testTag("countdown").clearAndSetSemantics { contentDescription = countdown.spoken }
+    if (!countdown.urgent) return Text(countdown.text, spoken, color = colors.onSurfaceVariant, style = style)
+    Row(
+        spoken.background(colors.errorContainer, MaterialTheme.shapes.small).padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Timer, null, Modifier.size(with(LocalDensity.current) { 16.sp.toDp() }), tint = colors.onErrorContainer)
+        Spacer(Modifier.width(4.dp))
+        Text(countdown.text, color = colors.onErrorContainer, fontWeight = FontWeight.Bold, style = style)
+    }
 }
 
 @Composable
@@ -174,7 +213,14 @@ fun Initials(name: String, size: Int = 40) {
         Modifier.size(size.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
             .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
-    ) { Text(initials(name), color = MaterialTheme.colorScheme.onSecondaryContainer) }
+    ) {
+        // As large as the circle, not as the text around it, so that it is never cut off.
+        val letters = with(LocalDensity.current) { (size * .4f).dp.toSp() }
+        Text(
+            initials(name), color = MaterialTheme.colorScheme.onSecondaryContainer,
+            style = LocalTextStyle.current.copy(fontSize = letters, lineHeight = letters * 1.2f),
+        )
+    }
 }
 
 @Composable
@@ -246,14 +292,14 @@ fun previewBitmap(bytes: ByteArray, maxSide: Int = 512): Bitmap? {
     val bitmap = BitmapFactory.decodeByteArray(
         bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
     ) ?: return null
-    return upright(bitmap, bytes)
+    return upright(bitmap, runCatching { ExifInterface(ByteArrayInputStream(bytes)) }.getOrNull())
 }
 
 /** Android 8 has only BitmapFactory, so the camera's rotation is applied here. */
-private fun upright(bitmap: Bitmap, bytes: ByteArray): Bitmap {
-    val orientation = runCatching {
-        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
-    }.getOrDefault(1)
+internal fun upright(bitmap: Bitmap, exif: ExifInterface?): Bitmap =
+    upright(bitmap, exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) ?: 1)
+
+internal fun upright(bitmap: Bitmap, orientation: Int): Bitmap {
     val matrix = Matrix()
     when (orientation) {
         2 -> matrix.postScale(-1f, 1f)
@@ -266,29 +312,4 @@ private fun upright(bitmap: Bitmap, bytes: ByteArray): Bitmap {
         else -> return bitmap
     }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-}
-
-/** Opens the system photo picker and returns a bounded, decodable image. Nothing is sent anywhere. */
-@Composable
-fun rememberPicturePicker(onPicked: (AvatarInput, Bitmap) -> Unit, onProblem: (String) -> Unit): () -> Unit {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBounded(MAX_AVATAR_BYTES) } }
-            }
-            val data = bytes.getOrNull()
-            val preview = data?.takeIf { it.isNotEmpty() }
-                ?.let { withContext(Dispatchers.Default) { previewBitmap(it) } }
-            when {
-                bytes.isFailure -> onProblem("That picture could not be read.")
-                data == null -> onProblem("That picture is larger than 8 MB.")
-                preview == null -> onProblem("That picture format is not supported.")
-                else -> onPicked(AvatarInput(data), preview)
-            }
-        }
-    }
-    return { launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 }

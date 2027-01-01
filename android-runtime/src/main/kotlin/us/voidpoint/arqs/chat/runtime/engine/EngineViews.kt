@@ -98,6 +98,7 @@ internal class EngineViews(
                 routeOrigin = server?.origin,
                 blocked = contact.blocked,
                 muted = contact.muted,
+                ownChoice = contact.avatarRef != null,
             ),
         )
     }
@@ -213,6 +214,7 @@ internal class EngineViews(
                     leftBeforeArrival = it.gone && it.evidence.name != Evidence.PeerAccepted.name &&
                         it.evidence.name != Evidence.Read.name,
                     transfer = if (isFile) copy(it, relationships[it.member]) else null,
+                    readAt = it.readAtMs?.let(Instant::ofEpochMilli),
                 )
             }
         }

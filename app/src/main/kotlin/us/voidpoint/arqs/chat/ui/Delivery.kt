@@ -15,6 +15,8 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -30,7 +32,7 @@ private const val BATTERY_NOTE =
 private const val DELAY_NOTE =
     "Instant delivery is off, so messages may be delayed: while the app is closed they are checked about every " +
         "15 minutes, and Android can delay that much longer."
-private const val NOTIFICATIONS_OFF = "Notifications are off. You will not be told about new messages."
+internal const val NOTIFICATIONS_OFF = "Notifications are off. You will not be told about new messages."
 
 /** False when the app or its message channel may not post. */
 fun notificationsAllowed(context: Context): Boolean {
@@ -47,7 +49,7 @@ private fun Context.activity(): Activity? =
 
 /** Reads [read] again each time the screen resumes, such as after a system settings screen. */
 @Composable
-private fun rememberOnResume(read: (Context) -> Boolean): State<Boolean> {
+internal fun rememberOnResume(read: (Context) -> Boolean): State<Boolean> {
     val context = LocalContext.current
     val state = remember { mutableStateOf(read(context)) }
     LifecycleResumeEffect(Unit) {
@@ -94,25 +96,39 @@ fun SetupDelivery(instant: Boolean, onInstant: (Boolean) -> Unit) {
     if (!instant) Note(DELAY_NOTE)
 }
 
+/** Whether a message is told about at all, how much of it is shown, and how fast it arrives. */
 @Composable
-fun DeliverySettings() {
+fun NotificationSettings(previews: Boolean, onPreviews: (Boolean) -> Unit) {
     val context = LocalContext.current
     val allowed by rememberOnResume(::notificationsAllowed)
     val exempt by rememberOnResume(::ignoresBatteryOptimization)
     var instant by remember { mutableStateOf(InstantDelivery.enabled(context)) }
     val request = rememberNotificationRequest()
-    if (!allowed) Notice(NOTIFICATIONS_OFF, "Allow notifications", request)
-    TextButton(onClick = { openNotificationSettings(context) }) { Label("Notification settings") }
-    SwitchRow("Instant delivery", instant) {
-        instant = it
-        InstantDelivery.set(context, it)
+    if (!allowed) Tiles(urgent = true) {
+        row { NavRow("Allow notifications", NOTIFICATIONS_OFF, icon = Icons.Outlined.NotificationsOff, onClick = request) }
     }
-    Note(BATTERY_NOTE)
-    if (!instant) {
-        Note(DELAY_NOTE)
-    } else if (!exempt) {
-        Note("If messages still arrive late with the screen off, stop Android from optimizing this app's battery use.")
-        WideOutlinedButton("Allow unrestricted battery use") { requestBatteryExemption(context) }
+    Tiles {
+        row { SwitchTile("Show sender and message in notifications", previews, icon = Icons.Outlined.Visibility, onChange = onPreviews) }
+        row {
+            NavRow("Notification settings", "Sound and more, in Android's settings", icon = Icons.Outlined.Tune) {
+                openNotificationSettings(context)
+            }
+        }
+    }
+    Tiles("Delivery", note = if (instant) null else DELAY_NOTE) {
+        row {
+            SwitchTile("Instant delivery", instant, BATTERY_NOTE, icon = Icons.Outlined.Bolt) {
+                instant = it
+                InstantDelivery.set(context, it)
+            }
+        }
+        if (instant && !exempt) row {
+            NavRow(
+                "Allow unrestricted battery use",
+                "If messages still arrive late with the screen off, stop Android from optimizing this app's battery use.",
+                icon = Icons.Outlined.BatteryAlert,
+            ) { requestBatteryExemption(context) }
+        }
     }
 }
 

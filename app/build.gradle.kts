@@ -16,6 +16,19 @@ if (voice) androidComponents.onVariants { it.sources.manifests.addStaticManifest
 val svg = providers.gradleProperty("svg").isPresent
 if (svg) androidComponents.onVariants { it.sources.manifests.addStaticManifestFile("src/svg/AndroidManifest.xml") }
 
+/** The license and the notices of the repository, for About. */
+abstract class LegalTexts : DefaultTask() {
+    @get:InputFiles abstract val texts: ConfigurableFileCollection
+    @get:OutputDirectory abstract val folder: DirectoryProperty
+    @TaskAction fun copy() = texts.forEach { it.copyTo(folder.get().file(it.name).asFile, overwrite = true) }
+}
+androidComponents.onVariants { variant ->
+    val legal = tasks.register<LegalTexts>("legalTexts" + variant.name.replaceFirstChar(Char::uppercase)) {
+        texts.from(rootProject.file("LICENSE"), rootProject.file("THIRD-PARTY-NOTICES.txt"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(legal, LegalTexts::folder)
+}
+
 android {
     namespace = "us.voidpoint.arqs.chat"
     compileSdk = 36
@@ -24,8 +37,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Raise both for every APK given out; see AGENTS.md and CHANGELOG.md.
-        versionCode = 52
-        versionName = "0.37.5"
+        versionCode = 66
+        versionName = "0.43.5"
         buildConfigField("String", "COMMIT", "\"$commit\"")
         // Group chats are off unless -Pgroups is given, until their security review passes.
         buildConfigField("boolean", "GROUPS", providers.gradleProperty("groups").isPresent.toString())
@@ -40,8 +53,10 @@ android {
         buildConfigField("boolean", "VOICE", voice.toString())
         // SVG drawings are ordinary files unless -Psvg is given.
         buildConfigField("boolean", "SVG", svg.toString())
+        // Very large pictures are ordinary files unless -PlargePictures is given.
+        buildConfigField("boolean", "LARGE_PICTURES", providers.gradleProperty("largePictures").isPresent.toString())
         // Read by scripts/release-check.py, which says what an APK contains.
-        manifestPlaceholders["features"] = listOf("groups", "reactions", "voice", "groupFiles", "svg")
+        manifestPlaceholders["features"] = listOf("groups", "reactions", "voice", "groupFiles", "svg", "largePictures")
             .filter { providers.gradleProperty(it).isPresent }.joinToString(" ").ifEmpty { "none" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

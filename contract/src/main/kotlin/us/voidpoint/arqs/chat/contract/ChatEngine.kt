@@ -183,6 +183,8 @@ data class RecipientDelivery(
     val leftBeforeArrival: Boolean,
     /** For a file, how its copy for this member stands; null before it is offered. */
     val transfer: TransferState? = null,
+    /** When this phone learned that the member has read it; null for what was read before that was kept. */
+    val readAt: Instant? = null,
 )
 
 data class ContactView(
@@ -199,6 +201,8 @@ data class ContactView(
     val muted: Boolean,
     /** What to call this contact everywhere: the same label as the list and notifications. */
     val label: String = nickname ?: peerName ?: "Unnamed contact",
+    /** [avatar] was set on this device and is not the one the contact shares. */
+    val ownChoice: Boolean = false,
 )
 
 /** Someone blocked, or removed with cleanup still unfinished. */
@@ -483,6 +487,13 @@ data class PairingView(
     val peerConfirmed: Boolean = false,
     /** The contact exists, so it can only be removed; the pairing can no longer be discarded. */
     val published: Boolean = false,
+    /**
+     * When the invitation ends as the other phone states it, by that phone's clock. Unsigned and only for
+     * showing the time; [expiresAt] is this phone's own limit. Null when it was not said or is not plausible.
+     */
+    val statedEnd: Instant? = null,
+    /** The user has approved and that is being recorded. It may count already, whatever the time. */
+    val approvalRecorded: Boolean = false,
 )
 
 /** [canFinish] while the recorded approval that explains this trust is still readable. */
@@ -494,11 +505,33 @@ class PairingBytes(bytes: ByteArray) {
     fun copyBytes(): ByteArray = data.copyOf()
 }
 
-class AvatarInput(bytes: ByteArray) {
-    init { require(bytes.size in 1..8_388_608) }
-    private val data = bytes.copyOf()
-    fun copyBytes(): ByteArray = data.copyOf()
+/**
+ * The square part of a picture that is shown: its middle as fractions of the width and height, and how
+ * often its side goes into the shorter side of the picture.
+ */
+data class PicturePart(val x: Float, val y: Float, val zoom: Float) {
+    init { require(x in 0f..1f && y in 0f..1f && zoom >= 1f && zoom.isFinite()) }
+
+    companion object { val Middle = PicturePart(.5f, .5f, 1f) }
 }
+
+/** A picture to show and share. [whole] is kept on this device only, for choosing another [part] of it later. */
+class AvatarInput(bytes: ByteArray, whole: ByteArray? = null, val part: PicturePart? = null) {
+    init {
+        require(bytes.size in 1..MAX_BYTES)
+        require(whole == null || whole.size in 1..MAX_BYTES)
+        require((whole == null) == (part == null))
+    }
+    private val data = bytes.copyOf()
+    private val all = whole?.copyOf()
+    fun copyBytes(): ByteArray = data.copyOf()
+    fun copyWhole(): ByteArray? = all?.copyOf()
+
+    companion object { const val MAX_BYTES = 8_388_608 }
+}
+
+/** What a picture set earlier was made from. [part] is null for one set before parts could be chosen: [picture] is then the original. */
+class AvatarSource(val picture: ByteArray, val part: PicturePart?)
 
 data class SendText(
     val requestId: UUID,
@@ -537,6 +570,8 @@ interface ChatEngine {
     val linkFixes: StateFlow<List<LinkFix>> get() = NO_LINK_FIXES
     /** The bytes of a stored local picture, or null when it cannot be read. */
     suspend fun avatar(ref: AvatarRef): ByteArray? = null
+    /** For adjusting a picture set on this device, or null when it cannot be read. */
+    suspend fun avatarSource(ref: AvatarRef): AvatarSource? = null
     suspend fun send(action: SendText): Admission<MessageId>
     /** The largest file of this name and type that can be sent now. */
     suspend fun fileAllowance(conversation: ConversationId, name: String, mediaType: String): Admission<FileAllowance> =
@@ -549,6 +584,11 @@ interface ChatEngine {
     suspend fun fileBytes(conversation: ConversationId, message: MessageId, direction: Direction): ByteArray? = null
     /** The app's own copy of a message's file, to stream it; null when there is none. */
     suspend fun file(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? = null
+    /**
+     * A folder for what the app makes of a message's file to show it sooner. It need not exist. What is in it is
+     * never backed up and is deleted together with the file. Null when there is no file.
+     */
+    suspend fun kept(conversation: ConversationId, message: MessageId, direction: Direction): java.io.File? = null
     suspend fun importPairing(input: PairingBytes, source: PairingSource): Admission<SessionId>
     suspend fun exportPairing(id: SessionId): Admission<PairingBytes>
     suspend fun <T> submit(command: Command<T>): Admission<T>

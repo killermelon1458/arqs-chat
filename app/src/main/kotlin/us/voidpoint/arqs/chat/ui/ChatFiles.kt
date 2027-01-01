@@ -2,6 +2,13 @@ package us.voidpoint.arqs.chat.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import us.voidpoint.arqs.chat.PictureService
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +32,9 @@ import us.voidpoint.arqs.chat.ui.logic.cancelFileAlreadyAcceptedNotice
 import us.voidpoint.arqs.chat.ui.logic.cancelLabel
 import us.voidpoint.arqs.chat.ui.logic.formatSize
 import us.voidpoint.arqs.chat.ui.logic.messageKey
+
+/** Nothing smaller can be a very large picture. */
+private const val SMALL = 1_000_000L
 
 private class MobileAsk(val question: String, val useMobile: () -> Unit, val wait: () -> Unit)
 
@@ -92,9 +102,45 @@ internal class ChatFiles(
         return { AudioPlayer(model, clip) }
     }
 
+    /** What can be done with a very large picture; null for all others. */
+    @Composable
+    fun large(message: Message): LargeSlot? {
+        val all = model.large ?: return null
+        val attachment = message.attachment ?: return null
+        if (!attachment.available || attachment.size < SMALL || canPlay(message)) return null
+        val key = PhotoKey(id, message.id, message.direction)
+        LaunchedEffect(key) { all.look(key) }
+        val state by remember(key) { all.states.map { it[key] }.distinctUntilChanged() }.collectAsState(all.states.value[key])
+        return state?.let { LargeSlot(it, { all.prepare(key) }, { all.cancel(key) }, { all.free(key) }) }
+    }
+
+    /** Opens a picture that a notification asked for, or that was made ready while the user waited here. */
+    @Composable
+    private fun OpenReady(messages: List<Message>) {
+        val now by rememberUpdatedState(messages)
+        val wanted = model.openPicture
+        LaunchedEffect(wanted, messages) {
+            val found = messages.find { it.id == wanted?.first && it.direction == wanted.second } ?: return@LaunchedEffect
+            model.openPicture = null
+            view(found)
+        }
+        val context = LocalContext.current
+        val owner = LocalLifecycleOwner.current
+        val all = model.large ?: return
+        LaunchedEffect(all) {
+            all.finished.collect { key ->
+                val message = now.find { it.id == key.message && it.direction == key.direction }
+                val waiting = owner.lifecycle.currentState == Lifecycle.State.RESUMED && viewing.value == null && model.composer(id).text.isEmpty()
+                if (key.conversation == id && message != null && waiting) view(message)
+            }
+        }
+        if (viewing.value != null) LaunchedEffect(Unit) { PictureService.clearReady(context.applicationContext) }
+    }
+
     /** The open photo or video, and the questions that wait for an answer. */
     @Composable
     fun Windows(messages: List<Message>, onReply: (Message) -> Unit, onInfo: (Message) -> Unit, onDelete: (Message) -> Unit) {
+        OpenReady(messages)
         mobile.value?.let { ask ->
             MobileDataDialog(
                 ask.question, { ask.useMobile(); mobile.value = null }, { ask.wait(); mobile.value = null },
@@ -110,7 +156,7 @@ internal class ChatFiles(
                 onOpenElsewhere = { open(message) {} },
             )
             if (canPlay(message)) VideoViewer(model, id, message, actions) { viewing.value = null }
-            else PhotoViewer(model, id, message, actions) { viewing.value = null }
+            else PhotoViewer(model, id, message, actions, { viewing.value = null }, large(message))
         }
         cancelling.value?.let { chosen ->
             val decline = cancelLabel(chosen) == "Decline"

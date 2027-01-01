@@ -70,6 +70,28 @@ class PairingCodesTest {
         assertTrue("$single", single <= 81)
     }
 
+    /** 0.38.0 added the end of the invitation. The figures are for the server nearly everyone uses. */
+    @Test fun theEndOfTheInvitationMakesTheCodeHardlyFiner() {
+        val lines = listOf(0, 4, 8, 16, 32, 64).flatMap { length ->
+            (1..5).map { seed ->
+                val before = pairing(seed * 100 + length, "n".repeat(length)).let { old ->
+                    val json = String(Base64.getUrlDecoder().decode(old.removePrefix("arqschat1:"))).replace("https://chat.example.org", "https://arqs.voidpoint.us")
+                    json
+                }
+                val after = before.removeSuffix("}") + ""","ends":${1_798_718_400 + seed * 7_919}}"""
+                fun text(json: String) = "arqschat1:" + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+                val (old, new) = text(before) to text(after)
+                fun size(t: String) = Triple(pairingCode(t)!!.length, modules(pairingCode(t)!!, ErrorCorrectionLevel.L), pairingCodes(t)!!.size)
+                Triple(length, size(old), size(new))
+            }
+        }
+        lines.forEach { println("end of invitation: name of ${it.first}: characters, modules, series ${it.second} -> ${it.third}") }
+        lines.forEach { (_, old, new) ->
+            assertTrue("at most one QR version", new.second - old.second in 0..4)
+            assertTrue(new.second <= 81)
+        }
+    }
+
     @Test fun theSingleCodeIsDrawnSoThatItCanBeRead() {
         var plain = 0
         (100..220).forEach { seed ->

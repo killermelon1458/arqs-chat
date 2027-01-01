@@ -52,11 +52,11 @@ Both can be installed side by side and share nothing. Test builds up to 0.31.0 s
 2. Build the unsigned APK from a clean checkout of the tag, with the [environment for builds](build.md), and copy it to a folder outside the repository.
 
    ```sh
-   ./gradlew --offline --no-daemon -Pgroups -Preactions -Pvoice -PgroupFiles -Psvg -ParqsMaven="$CHAT_MAVEN" :app:assembleRelease
+   ./gradlew --offline --no-daemon -Pgroups -Preactions -Pvoice -PgroupFiles -Psvg -PlargePictures -ParqsMaven="$CHAT_MAVEN" :app:assembleRelease
    cp app/build/outputs/apk/release/app-release-unsigned.apk <folder>/arqs-chat-<version>-unsigned.apk
    ```
 
-   Leave out the switch of a feature that is not to be in the release: `-Preactions`, `-Pvoice`, `-PgroupFiles` or `-Psvg`. Each works without the others.
+   Leave out the switch of a feature that is not to be in the release: `-Preactions`, `-Pvoice`, `-PgroupFiles`, `-Psvg` or `-PlargePictures`. Each works without the others.
 
 3. Write `update.json` beside it. Test the build on devices with a throwaway key, including an update of the version before it: chats, contacts, trust and files must stay.
 4. The owner signs it, in a terminal, from the checkout of the tag:

@@ -2,6 +2,7 @@ package us.voidpoint.arqs.chat.ui
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -9,12 +10,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewModelScope
+import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +28,8 @@ import kotlinx.coroutines.withContext
 import us.voidpoint.arqs.chat.contract.ConversationId
 import us.voidpoint.arqs.chat.contract.FileAllowance
 import us.voidpoint.arqs.chat.files.PhotoCleaner
+import us.voidpoint.arqs.chat.files.PhotoSource
+import us.voidpoint.arqs.chat.files.RawPhotos
 import us.voidpoint.arqs.chat.svg.Svg
 import us.voidpoint.arqs.chat.svg.looksLikeSvg
 import us.voidpoint.arqs.chat.ui.logic.*
@@ -39,28 +47,23 @@ class PendingAttachment(
     val source: File? = null,
     /** Set for a recording made here. */
     val voice: Voice? = null,
+    /** Asked about before it can be sent; the user has not answered yet. */
+    val location: LocationLeft? = null,
 ) {
-    val ready: Boolean get() = bytes != null || source != null
+    /** It was read, and can be sent once nothing is asked any more. */
+    val prepared: Boolean get() = bytes != null || source != null
+    val ready: Boolean get() = prepared && location == null
+
+    fun withLocation() = PendingAttachment(id, photo, name, mediaType, size, bytes, error, source, voice)
 }
+
+/** Whether a photo whose location could not be removed is known to hold one. */
+enum class LocationLeft { Certain, Possible }
 
 /** Above this the engine gets a file rather than bytes, because it may have to send it in parts. */
 private const val AS_FILE_ABOVE = 100_000
 
 private const val DAY_MS = 24L * 60 * 60 * 1000
-
-/** A photo to clean may be much larger than what can be sent, but not unbounded. */
-private const val MAX_PHOTO_SOURCE = 48 * 1024 * 1024
-
-/** A photo without its location, or null when that could not be done. The source is not changed. */
-class CleanedPhoto(val bytes: ByteArray, val name: String, val mediaType: String)
-
-/**
- * JPEG, PNG, WebP, GIF and HEIC keep their pixels and lose their metadata. Nothing is ever compressed again
- * (product rule), so any other format, and any damaged file, is refused.
- */
-fun cleanPhoto(source: ByteArray, name: String, mediaType: String): CleanedPhoto? = runCatching {
-    PhotoCleaner.clean(source)?.let { CleanedPhoto(it, name, mediaType) }
-}.getOrNull() // includes running out of memory
 
 private fun describe(context: Context, uri: Uri): Pair<String, Long?> = context.contentResolver.query(
     uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null,
@@ -109,33 +112,10 @@ private suspend fun prepare(
     var size = described?.second ?: 0
     fun refused(error: String) = PendingAttachment(id, picked, name, type, size, error = error)
     if (described == null) return refused("That file could not be read.")
-
-    suspend fun read(limit: Long) = withContext(Dispatchers.IO) {
-        runCatching {
-            context.contentResolver.openInputStream(uri)!!
-                .use { it.readBounded(limit.coerceAtMost(Int.MAX_VALUE - 1L).toInt()) }
-        }
-    }
-    var bytes: ByteArray? = null
-    if (picked) {
-        val source = read(MAX_PHOTO_SOURCE.toLong())
-        val data = source.getOrNull()
-            ?: return refused(if (source.isFailure) "That photo could not be read." else "That photo is too large to prepare.")
-        val cleaned = withContext(Dispatchers.Default) { cleanPhoto(data, name, type) }
-            ?: return refused(
-                if (looksLikeImage(data)) "The location could not be removed from this photo, so it cannot be sent."
-                else "Only JPEG, PNG, WebP, GIF and HEIC photos can be sent as photos. Photos are never recompressed.",
-            )
-        bytes = cleaned.bytes
-        name = cleaned.name
-        type = cleaned.mediaType
-        size = cleaned.bytes.size.toLong()
-    }
+    if (picked) return preparePhoto(context, id, uri, name, type, allowed)
     // The limit applies to what is actually sent.
     val allowance = allowed(name, type) ?: return null
     if (size > allowance.maxBytes) return refused(tooLargeText(allowance))
-    val cleaned = bytes
-    if (cleaned != null && cleaned.size <= AS_FILE_ABOVE) return PendingAttachment(id, true, name, type, size, cleaned)
     // The copy here and the engine's own copy both need room.
     if (size > context.cacheDir.usableSpace / 3) return refused("There is not enough free space to send that file.")
     val copy = File(outgoing(context), id.toString())
@@ -144,13 +124,8 @@ private suspend fun prepare(
     try {
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                if (cleaned != null) {
-                    copy.writeBytes(cleaned)
-                    cleaned.size.toLong()
-                } else {
-                    context.contentResolver.openInputStream(uri)!!.use { input ->
-                        copy.outputStream().use { input.copyBounded(it, allowance.maxBytes) }
-                    }
+                context.contentResolver.openInputStream(uri)!!.use { input ->
+                    copy.outputStream().use { input.copyBounded(it, allowance.maxBytes) }
                 }
             }
         }
@@ -167,6 +142,100 @@ private suspend fun prepare(
     }
 }
 
+/**
+ * A photo loses its location and other metadata and keeps its pixels: nothing is ever compressed again or changed
+ * to another format. It is read from where it is and written to a copy, and never held as a whole. When that
+ * cannot be done, the user is asked whether it may go as it is.
+ */
+internal suspend fun preparePhoto(
+    context: Context, id: UUID, uri: Uri, name: String, type: String, allowed: suspend (String, String) -> FileAllowance?,
+): PendingAttachment? {
+    fun refused(error: String) = PendingAttachment(id, true, name, type, 0, error = error)
+    val allowance = allowed(name, type) ?: return null
+    val copy = File(outgoing(context), id.toString())
+    val unread = File(copy.path + ".in")
+    var kept = false
+    try {
+        val made = withContext(Dispatchers.IO) {
+            runCatching {
+                PhotoInput.open(context, uri, unread, allowance.maxBytes).use { input ->
+                    val source = input.source ?: return@use refused(tooLargeText(allowance))
+                    val cleaned = PhotoCleaner.clean(source)
+                    val size = cleaned?.size ?: source.size
+                    if (size > allowance.maxBytes) return@use refused(tooLargeText(allowance))
+                    // The copy here and the engine's own copy both need room.
+                    if (size > context.cacheDir.usableSpace / 3) return@use refused("There is not enough free space to send that file.")
+                    val location = when {
+                        cleaned != null || type.lowercase() in WITHOUT_LOCATION -> null
+                        else -> when (RawPhotos.holdsLocation(source)) {
+                            true -> LocationLeft.Certain
+                            false -> null
+                            null -> LocationLeft.Possible
+                        }
+                    }
+                    copy.outputStream().use { out ->
+                        if (cleaned != null) cleaned.writeTo(out) { ensureActive() } else input.copyTo(out) { ensureActive() }
+                    }
+                    if (size <= AS_FILE_ABOVE) PendingAttachment(id, true, name, type, size, copy.readBytes(), location = location)
+                    else PendingAttachment(id, true, name, type, size, source = copy, location = location)
+                }
+            }
+        }
+        val result = made.getOrElse { if (it is CancellationException) throw it else refused("That photo could not be read.") }
+        kept = result.source != null
+        return result
+    } finally {
+        unread.delete()
+        if (!kept) copy.delete()
+    }
+}
+
+/** A photo where it lies, or a copy of it when it comes from an app that only gives it from start to end. */
+private class PhotoInput(private val stream: FileInputStream?, val source: PhotoSource?) : AutoCloseable {
+    fun copyTo(out: OutputStream, onPart: () -> Unit) {
+        val buffer = ByteArray(1 shl 16)
+        var at = 0L
+        while (at < source!!.size) {
+            val count = minOf(buffer.size.toLong(), source.size - at).toInt()
+            source.read(at, buffer, 0, count)
+            out.write(buffer, 0, count)
+            at += count
+            onPart()
+        }
+    }
+
+    override fun close() { stream?.close() }
+
+    companion object {
+        /** Its source is null when there is more than [limit]. */
+        fun open(context: Context, uri: Uri, copy: File, limit: Long): PhotoInput {
+            // The size decides, as a pipe has none and can be read only once.
+            runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()?.let { descriptor ->
+                val stream = ParcelFileDescriptor.AutoCloseInputStream(descriptor)
+                val size = runCatching { stream.channel.size() }.getOrDefault(0)
+                if (size > 0 && size == descriptor.statSize && runCatching { stream.channel.position(0) }.isSuccess) {
+                    return PhotoInput(stream, stream.source(size))
+                }
+                stream.close()
+            }
+            val size = context.contentResolver.openInputStream(uri)!!.use { input -> copy.outputStream().use { input.copyBounded(it, limit) } }
+                ?: return PhotoInput(null, null)
+            val stream = copy.inputStream()
+            return PhotoInput(stream, stream.source(size))
+        }
+
+        private fun FileInputStream.source(length: Long) = object : PhotoSource {
+            override val size = length
+            override fun read(at: Long, into: ByteArray, offset: Int, count: Int) {
+                val buffer = ByteBuffer.wrap(into, offset, count)
+                while (buffer.hasRemaining()) {
+                    if (channel.read(buffer, at + buffer.position() - offset) < 0) throw EOFException()
+                }
+            }
+        }
+    }
+}
+
 private suspend fun outgoing(context: Context): File = withContext(Dispatchers.IO) {
     File(context.cacheDir, "outgoing").apply {
         mkdirs()
@@ -177,12 +246,13 @@ private suspend fun outgoing(context: Context): File = withContext(Dispatchers.I
 /** Images that hold no location. They cannot be shown as photos, so they go as files. */
 private val WITHOUT_LOCATION = setOf("image/svg+xml", "image/bmp", "image/x-ms-bmp", "image/x-icon", "image/vnd.microsoft.icon")
 
-/** Told from its type or its first bytes, so that a photo shared as a plain file loses its location too. */
+/** Told from its type, its name or its first bytes, so that a photo shared as a plain file loses its location too. */
 private suspend fun isPhoto(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
     runCatching {
         val type = context.contentResolver.getType(uri)?.lowercase().orEmpty()
         type.startsWith("image/") && type !in WITHOUT_LOCATION ||
-            context.contentResolver.openInputStream(uri)!!.use { looksLikeImage(it.readFirst(16)) }
+            isRawPhotoName(describe(context, uri).first) ||
+            context.contentResolver.openInputStream(uri)!!.use { input -> input.readFirst(16).let { looksLikeImage(it) || looksLikeRaw(it) } }
     }.getOrDefault(false)
 }
 

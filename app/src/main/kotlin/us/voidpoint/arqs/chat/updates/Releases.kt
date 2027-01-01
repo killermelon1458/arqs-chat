@@ -29,6 +29,7 @@ data class Release(val version: AppVersion, val kinds: Set<UpdateKind>)
 /** The one repository that is asked, and the only place that is ever opened. No address comes from an answer. */
 object Repository {
     const val NAME = "killermelon1458/arqs-chat"
+    const val HOME = "https://github.com/$NAME"
     const val PAGE_SIZE = 30
     const val KINDS_FILE = "update.json"
 

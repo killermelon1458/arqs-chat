@@ -9,6 +9,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.test.core.app.ApplicationProvider
@@ -77,6 +78,28 @@ class ThemeTest {
                 if (found < 3) wrong += "$name: $what %.2f".format(found)
             }
             for ((where, ground) in scheme.grounds() - "own" - "selection") need("outline on $where", scheme.outline, ground)
+        }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+    }
+
+    /** The rows of the settings, with their second line a little fainter and their icons in a tinted circle. */
+    @Test fun settingsRowsCanBeRead() {
+        val wrong = mutableListOf<String>()
+        each { name, scheme, dark ->
+            fun need(what: String, on: Color, ground: Color, least: Float = 4.5f) {
+                val found = contrast(on.compositeOver(ground), ground)
+                if (found < least) wrong += "$name: $what %.2f".format(found)
+            }
+            with(scheme) {
+                need("second line", onSurface.copy(alpha = .8f), surfaceContainerHigh)
+                need("second line of what needs the user", onTertiaryContainer.copy(alpha = .8f), tertiaryContainer)
+                need("group heading", primary, surface)
+                need("red row", error, surfaceContainerHigh)
+                for ((what, tint, ground) in listOf(
+                    Triple("icon", primary, surfaceContainerHigh), Triple("red icon", error, surfaceContainerHigh),
+                    Triple("icon of what needs the user", onTertiaryContainer, tertiaryContainer),
+                )) need(what, tint, tint.copy(alpha = if (dark) .2f else .14f).compositeOver(ground), 3f)
+            }
         }
         assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
     }

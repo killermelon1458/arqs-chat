@@ -22,6 +22,7 @@ import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_5_6
 import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_6_7
 import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_7_8
 import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_8_9
+import us.voidpoint.arqs.chat.runtime.storage.MIGRATION_9_10
 import us.voidpoint.arqs.chat.runtime.files.AndroidStorageSpace
 import us.voidpoint.arqs.e2ee.android.AndroidE2eeClock
 import us.voidpoint.arqs.e2ee.android.AndroidKeystoreKeyProtector
@@ -43,7 +44,7 @@ object AndroidChatRuntime {
     ): RuntimeDependencies {
         val app = context.applicationContext
         val chat = ChatStore(Room.databaseBuilder(app, ChatDatabase::class.java, ChatDatabase.DATABASE_NAME)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build())
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build())
         val protector = AndroidKeystoreKeyProtector.create(app)
         val store = ChatE2eeSecurityStore(chat)
         val clock = AndroidE2eeClock.create(app)

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalFocusManager
@@ -54,6 +55,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.dp
@@ -99,7 +101,7 @@ fun MessageBubble(
     picture: PictureSlot = PictureSlot.None,
     avatar: AvatarRef? = null,
     name: String = "",
-    photo: ImageBitmap? = null,
+    photo: ChatPhoto? = null,
     video: VideoPreview? = null,
     quoted: Quoted? = null,
     onOpenPhoto: () -> Unit = {},
@@ -115,6 +117,8 @@ fun MessageBubble(
     audio: (@Composable () -> Unit)? = null,
     onOpenFile: (menu: () -> Unit) -> Unit = { it() },
     onRemoveReaction: () -> Unit = {},
+    /** For a picture that is too large to be shown by itself. */
+    large: LargeSlot? = null,
 ) {
     val outgoing = message.direction == Direction.Outgoing
     val status = delivery(message)
@@ -182,6 +186,7 @@ fun MessageBubble(
                     TextButton(onClick = onCancel) { Label(cancelLabel(message)) }
                 }
             }
+            large?.let { LargeLine(it, outgoing) }
             if (canSendAgain(message)) TextButton(onClick = onSendAgain) { Label("Send again") }
             attachmentNote(message)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -233,7 +238,7 @@ fun MessageBubble(
 fun BubbleBody(
     message: Message,
     highlighted: Boolean,
-    photo: ImageBitmap?,
+    photo: ChatPhoto?,
     quoted: Quoted?,
     onJump: (MessageId) -> Unit,
     onMenu: ((IntRect) -> Unit)?,
@@ -306,13 +311,22 @@ fun BubbleBody(
                 Spacer(Modifier.height(2.dp))
             }
             if (photo != null) {
-                val ratio = photo.width.toFloat() / photo.height
+                val ratio = photo.image.width.toFloat() / photo.image.height
                 val width = minOf(PHOTO_WIDTH, PHOTO_HEIGHT * ratio)
-                Image(
-                    photo, (if (outgoing) "Your photo" else "Received photo"),
-                    Modifier.width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.large).then(press),
-                    contentScale = ContentScale.Crop,
-                )
+                Box {
+                    Image(
+                        photo.image, (if (outgoing) "Your photo" else "Received photo") + if (photo.raw) ", RAW" else "",
+                        Modifier.width(width).aspectRatio(ratio).clip(MaterialTheme.shapes.large).then(press),
+                        contentScale = ContentScale.Crop,
+                    )
+                    // Told with the picture, so not read out twice.
+                    if (photo.raw) Label(
+                        "RAW",
+                        Modifier.align(Alignment.BottomEnd).padding(8.dp).clearAndSetSemantics {}
+                            .background(Color.Black.copy(alpha = 0.6f), MaterialTheme.shapes.small).padding(horizontal = 6.dp, vertical = 2.dp),
+                        color = Color.White, style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             } else if (still != null) {
                 VideoStill(still, message.attachment!!.name, press)
             }
@@ -329,7 +343,10 @@ fun BubbleBody(
                     Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null)
                     Column {
                         Label(shortName(attachment.name), maxLines = 3)
-                        Label(formatSize(attachment.size), style = MaterialTheme.typography.labelSmall)
+                        Label(
+                            (if (isRawName(attachment.name)) "RAW photo, " else "") + formatSize(attachment.size),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
                 audio?.invoke()
@@ -337,6 +354,34 @@ fun BubbleBody(
                 MessageText(message, inChat = onMenu != null)
             }
         }
+    }
+}
+
+/** What a very large picture offers, below its message. */
+class LargeSlot(val state: LargeState, val onView: () -> Unit, val onCancel: () -> Unit, val onFree: () -> Unit)
+
+internal fun freeLabel(state: LargeState.Ready) = "Free up ${formatSize(state.bytes)}"
+
+@Composable
+private fun LargeLine(large: LargeSlot, outgoing: Boolean) {
+    when (val state = large.state) {
+        is LargeState.Offered -> {
+            Text(
+                "${pixelText(state.width, state.height)}. Viewing it takes about ${formatSize(state.estimate)} of storage.",
+                style = MaterialTheme.typography.bodySmall, textAlign = if (outgoing) TextAlign.End else TextAlign.Start,
+            )
+            TextButton(onClick = large.onView) { Label("View picture") }
+        }
+        is LargeState.Waiting, is LargeState.Preparing -> {
+            val fraction = (state as? LargeState.Preparing)?.fraction
+            if (fraction == null) LinearProgressIndicator(Modifier.width(160.dp)) else LinearProgressIndicator({ fraction }, Modifier.width(160.dp))
+            Text(
+                if (fraction == null) "Waiting for another picture" else "Preparing the picture, ${(fraction * 100).toInt()}%",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = large.onCancel) { Label("Cancel") }
+        }
+        is LargeState.Ready -> TextButton(onClick = large.onFree) { Label(freeLabel(state)) }
     }
 }
 

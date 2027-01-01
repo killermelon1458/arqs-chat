@@ -159,6 +159,7 @@ class GroupMessagingTest {
         }
         assertEquals(Evidence.PeerAccepted, a.row("hello").evidence)
         assertEquals(SendStatus.Settled, a.row("hello").sendStatus)
+        assertTrue("nobody has read it", a.deliveries(id).values.all { it.readAtMs == null })
         assertNull("the bytes are not kept", a.chat.groupDao().message(a.identity, id.toString())!!.payload)
         assertTrue(nodes.all { n -> n.history().size == 1 })
         assertTrue(a.history(b).isEmpty() && b.history(a).isEmpty())
@@ -168,8 +169,14 @@ class GroupMessagingTest {
         assertEquals(0, b.view().unread)
         assertEquals(Evidence.Read, a.deliveries(id).getValue(b.identity).evidence)
         assertEquals("not read by all", Evidence.PeerAccepted, a.row("hello").evidence)
+        val first = a.deliveries(id).getValue(b.identity).readAtMs!!
+        assertNull(a.deliveries(id).getValue(c.identity).readAtMs)
         c.read()
         settle()
+        assertEquals("the first time counts", first, a.deliveries(id).getValue(b.identity).readAtMs)
+        assertTrue(a.deliveries(id).getValue(c.identity).readAtMs!! >= first)
+        a.chat.inTransaction { a.chat.saveDelivery(a.deliveries(id).getValue(b.identity).copy(updatedAtMs = first + 9_000)) }
+        assertEquals("nor does a later change move it", first, a.deliveries(id).getValue(b.identity).readAtMs)
         assertEquals(Evidence.Read, a.row("hello").evidence)
     }
 

@@ -170,6 +170,30 @@ class ShareTest {
         assertEquals("", model.composer(engine.conversations.value.first { it.title == "Sam" }.id).text)
     }
 
+    @Test fun aRawPhotoIsOneWhateverTheOtherAppCallsIt() {
+        // Two fields: where it was taken, and that it is a DNG.
+        fun n(value: Int, size: Int) = ByteArray(size) { (value shr 8 * it).toByte() }
+        val raw = "II*\u0000".toByteArray() + n(8, 4) + n(2, 2) +
+            n(34853, 2) + n(4, 2) + n(1, 4) + n(38, 4) + n(50706, 2) + n(1, 2) + n(4, 4) + n(1, 4) + n(0, 4) +
+            n(1, 2) + n(1, 2) + n(2, 2) + n(2, 4) + "N\u0000\u0000\u0000".toByteArray() + n(0, 4)
+        model.share(Shared(null, listOf(
+            shared("a.dng", raw, "application/octet-stream"), shared("b", raw, null),
+            shared("c.CR3", ByteArray(50), "application/octet-stream"), shared("d.bin", ByteArray(50), "application/octet-stream"),
+        )))
+        show()
+        compose.onNodeWithText("Sam").performClick()
+        waitFor { model.attachments.values.flatten().let { items -> items.size == 4 && items.all { it.prepared || it.error != null } } }
+        val (cleaned, unnamed, unknown, file) = model.attachments.values.flatten()
+        for (item in listOf(cleaned, unnamed)) {
+            assertTrue(item.photo && item.ready)
+            assertEquals(raw.size, item.bytes!!.size)
+            assertFalse("N" in String(item.bytes!!, Charsets.ISO_8859_1))
+        }
+        assertEquals("one that cannot be read is asked about", LocationLeft.Possible, unknown.location)
+        assertFalse(unknown.ready)
+        assertTrue(!file.photo && file.ready)
+    }
+
     @Test fun whatCouldNotBeQueuedStays() {
         engine.refuseAfter = 1
         model.share(Shared(null, (1..3).map { shared("$it.txt", "$it".toByteArray(), "text/plain") }))
