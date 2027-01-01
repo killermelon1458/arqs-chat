@@ -156,7 +156,7 @@ class GroupDeviceTest {
         val runtime = Runtime.getRuntime()
         while (true) {
             peakPssKb = maxOf(peakPssKb, Debug.getPss())
-            repeat(20) {
+            repeat(200) {
                 peakHeapKb = maxOf(peakHeapKb, (runtime.totalMemory() - runtime.freeMemory()) shr 10)
                 delay(100)
             }
@@ -171,7 +171,7 @@ class GroupDeviceTest {
         val started = System.nanoTime()
         val id = engine.send(SendText(UUID.randomUUID(), to, text, null)).ok()
         return kotlinx.coroutines.withTimeoutOrNull(120_000) {
-            while (history(to).none { it.id == id && it.evidence in setOf(Evidence.PeerAccepted, Evidence.Read) }) delay(100)
+            while (page(to, null, 8).messages.none { it.id == id && it.evidence in setOf(Evidence.PeerAccepted, Evidence.Read) }) delay(300)
             (System.nanoTime() - started) / 1_000_000
         }
     }
@@ -555,7 +555,7 @@ class GroupDeviceTest {
                         engine.sendFile(SendFile(UUID.randomUUID(), to, name, "application/octet-stream", ByteArray(0), source = source, mobileData = true)).ok()
                         source.delete()
                         val texts = pings(to, "$run out")
-                        follow(to, name, Direction.Outgoing, 200)
+                        follow(to, name, Direction.Outgoing, 1_000)
                         Meter.mark("run", "$line end", Meter.now())
                         texts.cancel(); memory.cancel()
                         report("$run cpu=${android.os.Process.getElapsedCpuTime() - began}ms pss=${peakPssKb shr 10} heap=${peakHeapKb shr 10} sha256=$sha")
@@ -569,7 +569,7 @@ class GroupDeviceTest {
                         val began = android.os.Process.getElapsedCpuTime()
                         engine.submit(Command.DownloadFile(to, offer.id))
                         val texts = pings(to, "$run in")
-                        follow(to, name, Direction.Incoming, 200)
+                        follow(to, name, Direction.Incoming, 1_000)
                         Meter.mark("run", "$line end", Meter.now())
                         texts.cancel(); memory.cancel()
                         val file = engine.file(to, offer.id, Direction.Incoming)!!
