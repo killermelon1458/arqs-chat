@@ -258,7 +258,14 @@ private class Device(private val network: Network, private val groups: Boolean =
     /** Trust left with nothing that shows it: neither a contact nor the record of its approval. */
     fun loseContactAndSessions() {
         val database = chatStore.supportDatabase()
-        for (table in listOf("conversation", "contact", "pairing_session")) database.execSQL("DELETE FROM $table")
+        // At once, as the running app would make the contact anew from a session that is still there.
+        database.beginTransaction()
+        try {
+            for (table in listOf("conversation", "contact", "pairing_session")) database.execSQL("DELETE FROM $table")
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
     }
 
     /** Two listings far enough apart to confirm that a link is missing. */
