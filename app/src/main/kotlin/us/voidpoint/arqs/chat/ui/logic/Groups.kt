@@ -91,9 +91,13 @@ fun recipientGroups(message: Message): List<Pair<String, List<RecipientDelivery>
     return listOf("Read by" to readers(message), "Delivered to" to has, "Not delivered to" to others).filter { it.second.isNotEmpty() }
 }
 
-/** In quotation marks when the name could be read as one of the app's own words for several people. */
+private val QUOTES = Regex("[\"\u201C-\u201F\u00AB\u00BB]")
+private val LIKE_SEVERAL = Regex("(?i)\\beveryone\\b|\\s(and|&)\\s|\\+\\s*\\d")
+
+/** In quotation marks, with none inside, when the name could be read as the app's own words for several people. */
 private fun reader(name: String): String = shortPerson(name).let {
-    if (Regex("(?i)\\beveryone\\b|\\s(and|&)\\s|\\+\\s*\\d").containsMatchIn(name.replace('\u00A0', ' '))) "“$it”" else it
+    val several = LIKE_SEVERAL.containsMatchIn(name.replace('\u00A0', ' ')) || QUOTES.containsMatchIn(name)
+    if (several) "“${it.replace(QUOTES, "'")}”" else it
 }
 
 /** The line under an own message of a group; null for anything else. */

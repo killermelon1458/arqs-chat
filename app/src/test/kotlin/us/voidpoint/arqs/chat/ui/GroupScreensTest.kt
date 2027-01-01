@@ -146,6 +146,8 @@ class GroupScreensTest {
         fun named(name: String) = lineFor(person(name, Evidence.Read), person("A", Evidence.PeerAccepted), person("B", Evidence.PeerAccepted))
         for (name in listOf("everyone", "Kim +5", "Kim and Jo")) assertEquals("one with a name like several", "Read by “$name”", named(name))
         assertEquals("Read by Andy", named("Andy"))
+        assertEquals("Read by “Kim' and 'Jo”", named("Kim” and “Jo"))
+        assertEquals("Read by “Kim'\u00A0+5”", named("Kim”\u00A0+5"))
         assertEquals("nobody has it", "Delivered to 0 of 2", lineFor(person("A", Evidence.Queued), person("B", Evidence.ServerAccepted)))
     }
 
