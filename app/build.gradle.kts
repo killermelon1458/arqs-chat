@@ -67,9 +67,9 @@ android {
         // -Plab makes a second one beside it, for device tests; never given out.
         debug {
             val lab = providers.gradleProperty("lab").isPresent
-            applicationIdSuffix = if (lab) ".lab" else ".debug"
+            applicationIdSuffix = ""
             manifestPlaceholders["icon"] = "@mipmap/ic_debug"
-            manifestPlaceholders["appLabel"] = if (lab) "ARQS Chat Lab" else "ARQS Chat Test"
+            manifestPlaceholders["appLabel"] = "ARQS Chat Measure"
         }
         // Unsigned; the owner signs it, see docs/implementation/RELEASING.md. Only tests use a throwaway key.
         release {
